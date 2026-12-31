@@ -1,0 +1,78 @@
+namespace engine_platform
+
+/// An SDL3 window with an OpenGL 4.5 core context, closed when its `provide` block ends.
+pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.Renderer, engine_core.Input
+    needs { Sdl, Gl } fails { engine_render.RenderError } {
+    let win: Window = open_window(title, size)?
+    defer close_window(move win)
+    let ctx: GlContext = open_context(win)?
+    defer close_context(move ctx)
+    let common: Common = create_common()?
+    defer destroy_common(common)
+
+    fn poll() -> engine_core.InputState { poll_input() }
+
+    fn create_mesh(vertices: [f32], indices: [u32]) -> engine_render.Mesh fails { engine_render.RenderError } {
+        upload_mesh(vertices, indices)?
+    }
+    fn destroy_mesh(move mesh: engine_render.Mesh) {
+        let raw = engine_render.Mesh.into_raw(move mesh)
+        Gl.delete_vertex_arrays(1, [raw.object])
+        Gl.delete_buffers(1, [raw.buffer])
+    }
+    fn create_shader(vert: str, frag: str) -> engine_render.Shader fails { engine_render.RenderError } {
+        link(vert, frag)?
+    }
+    fn destroy_shader(move shader: engine_render.Shader) {
+        Gl.delete_program(engine_render.Shader.into_raw(move shader))
+    }
+    fn create_texture(size: engine_render.Size, rgba: [u8]) -> engine_render.Texture fails { engine_render.RenderError } {
+        upload_texture(size, rgba)?
+    }
+    fn destroy_texture(move texture: engine_render.Texture) {
+        Gl.delete_textures(1, [engine_render.Texture.into_raw(move texture)])
+    }
+    fn create_target(size: engine_render.Size) -> engine_render.Target fails { engine_render.RenderError } {
+        build_target(size)?
+    }
+    fn destroy_target(move target: engine_render.Target) {
+        destroy_raw_target(engine_render.Target.into_raw(move target))
+    }
+
+    fn window_size() -> engine_render.Size { framebuffer_size(win) }
+    fn begin_frame(clear: math.Vec3) { start_pass(0, framebuffer_size(win), clear) }
+    fn begin_pass(target: engine_render.Target, clear: math.Vec3) {
+        start_pass(target.raw.draw_buffer, target.raw.size, clear)
+    }
+    fn set_frame(params: engine_render.FrameParams) { Gl.buffer_write_frame(common.frame, 0, FRAME_BYTES, params) }
+    fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, params: engine_render.ObjectParams) {
+        // ponytail: one small upload per draw; batch or instance when scenes reach thousands of objects.
+        Gl.buffer_write_object(common.object, 0, OBJECT_BYTES, params)
+        // Mirroring a model turns its triangles the other way round.
+        Gl.front_face(if params.model.determinant() < 0.0 { CLOCKWISE } else { COUNTER_CLOCKWISE })
+        Gl.use_program(shader.raw)
+        Gl.bind_texture_unit(0, albedo.raw)
+        Gl.bind_vertex_array(mesh.raw.object)
+        Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
+    }
+    fn draw_fullscreen(shader: engine_render.Shader, source: engine_render.Target) {
+        resolve_target(source.raw)
+        Gl.disable(DEPTH_TEST)
+        Gl.front_face(COUNTER_CLOCKWISE)
+        Gl.use_program(shader.raw)
+        Gl.bind_texture_unit(0, source.raw.color)
+        Gl.bind_vertex_array(common.no_vertices)
+        Gl.draw_arrays(TRIANGLES, 0, 3)
+        Gl.enable(DEPTH_TEST)
+    }
+
+    fn read_rgba() -> Vec<u8> fails { engine_render.RenderError } {
+        let now = framebuffer_size(win)
+        let out: Vec<u8> = Vec.filled(now.width.to_u64() * now.height.to_u64() * 4, 0u8)
+        Gl.bind_framebuffer(FRAMEBUFFER, 0)
+        Gl.read_pixels(0, 0, now.width.to_i32(), now.height.to_i32(), RGBA, UNSIGNED_BYTE, mut out)
+        check_gl("drawing")?
+        out
+    }
+    fn present() { let _ = Sdl.gl_swap_window(win.ptr) }
+}

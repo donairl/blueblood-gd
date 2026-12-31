@@ -1,0 +1,172 @@
+namespace engine_render
+
+/// A framebuffer or texture side in pixels.
+pub type Extent = u32 where self > 0 && self <= 16384
+
+/// Floats per vertex: position, normal and linear RGB colour (3 each), then UV (2), where V = 0 is
+/// the top of a texture.
+pub const VERTEX_FLOATS: u64 = 11
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: Extent, pub height: Extent }
+
+pub fn Size.aspect(s: Size) -> f32 { s.width.to_f32() / s.height.to_f32() }
+
+@derive(Eq, Show)
+pub enum RenderError {
+    OutOfMemory
+    Shader { log: str }
+    Window { reason: str }
+    /// The caller's data cannot be used.
+    Invalid { what: str }
+    /// The graphics driver reported an error.
+    Device { what: str, code: u32 }
+}
+
+/// One line for people.
+pub fn RenderError.message(e: RenderError) -> str {
+    match e {
+        .OutOfMemory => "out of GPU memory"
+        .Shader { log } => "shader error: $log"
+        .Window { reason } => "cannot open a window: $reason"
+        .Invalid { what } => what.clone()
+        .Device { what, code } => "graphics driver error $code: $what"
+    }
+}
+
+/// The backend's names for a mesh's GPU objects.
+@derive(Copy)
+pub struct RawMesh { pub object: u32, pub buffer: u32, pub index_count: u32, pub index_offset: u64 }
+
+/// The backend's names for an offscreen target's GPU objects.
+@derive(Copy)
+pub struct RawTarget {
+    pub size: Size
+    /// Drawn into, with several samples per pixel.
+    pub draw_buffer: u32
+    pub draw_color: u32
+    pub draw_depth: u32
+    /// Holds the smoothed result, for shaders to read.
+    pub resolve_buffer: u32
+    pub color: u32
+}
+
+// GPU resources are linear: the checker refuses code that forgets to give one back to `Renderer`.
+
+/// GPU geometry.
+pub linear struct Mesh { pub raw: RawMesh }
+
+/// A linked vertex + fragment program.
+pub linear struct Shader { pub raw: u32 }
+
+/// An sRGB image with mipmaps, which shaders read as linear colour.
+pub linear struct Texture { pub raw: u32 }
+
+/// An offscreen picture in linear HDR colour, to draw into and then read from a shader.
+pub linear struct Target { pub raw: RawTarget }
+
+// `from_raw` and `into_raw` are for `Renderer` layers: everything else goes through the service.
+pub fn Mesh.from_raw(raw: RawMesh) -> Mesh { Mesh { raw } }
+pub fn Mesh.into_raw(move mesh: Mesh) -> RawMesh {
+    let Mesh { raw } = move mesh
+    raw
+}
+pub fn Shader.from_raw(raw: u32) -> Shader { Shader { raw } }
+pub fn Shader.into_raw(move shader: Shader) -> u32 {
+    let Shader { raw } = move shader
+    raw
+}
+pub fn Texture.from_raw(raw: u32) -> Texture { Texture { raw } }
+pub fn Texture.into_raw(move texture: Texture) -> u32 {
+    let Texture { raw } = move texture
+    raw
+}
+pub fn Target.from_raw(raw: RawTarget) -> Target { Target { raw } }
+pub fn Target.into_raw(move target: Target) -> RawTarget {
+    let Target { raw } = move target
+    raw
+}
+
+/// What every object in a pass shares. The layout is the `Frame` uniform block's (std140).
+@repr(C)
+pub struct FrameParams {
+    pub view_proj: math.Mat4
+    /// Unit vector from the surface towards the light, in world space.
+    pub to_light: math.Vec3
+    pub ambient: f32
+    pub light_color: math.Vec3
+    pub pad: f32 = 0.0
+}
+
+/// What differs between objects. The layout is the `Object` uniform block's (std140).
+@repr(C)
+pub struct ObjectParams {
+    pub model: math.Mat4
+    pub tint: math.Vec3
+    pub pad: f32 = 0.0
+}
+
+/// Every op after `begin_frame` or `begin_pass` applies to that pass, until the next one begins.
+pub service Renderer {
+    /// Fails `Invalid` unless `check_mesh` accepts the data.
+    fn create_mesh(vertices: [f32], indices: [u32]) -> Mesh fails { RenderError };
+    fn destroy_mesh(move mesh: Mesh);
+    fn create_shader(vert: str, frag: str) -> Shader fails { RenderError };
+    fn destroy_shader(move shader: Shader);
+    /// `rgba` is sRGB, 4 bytes per pixel, top row first. Fails `Invalid` unless `check_texture` accepts it.
+    fn create_texture(size: Size, rgba: [u8]) -> Texture fails { RenderError };
+    fn destroy_texture(move texture: Texture);
+    fn create_target(size: Size) -> Target fails { RenderError };
+    fn destroy_target(move target: Target);
+
+    /// The window's current size, which follows resizing.
+    fn window_size() -> Size;
+    /// Clears the window and draws to it.
+    fn begin_frame(clear: math.Vec3);
+    /// Clears `target` and draws to it instead of the window.
+    fn begin_pass(target: Target, clear: math.Vec3);
+    fn set_frame(params: FrameParams);
+    /// `albedo` is texture unit 0.
+    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, params: ObjectParams);
+    /// Runs `shader` once for every pixel of the pass, with `source`'s picture as texture unit 0.
+    fn draw_fullscreen(shader: Shader, source: Target);
+
+    /// RGBA8 rows of the window's frame, bottom row first. Call before `present`. Fails `Device` if
+    /// anything since the last check went wrong on the GPU.
+    fn read_rgba() -> Vec<u8> fails { RenderError };
+    fn present();
+}
+
+/// Refuses geometry that would make the GPU read outside its buffers.
+pub fn check_mesh(vertices: [f32], indices: [u32]) fails { RenderError } {
+    if vertices.len() == 0 || vertices.len() % VERTEX_FLOATS != 0 { fail RenderError.Invalid { what: "mesh: incomplete vertex data" } }
+    if indices.len() == 0 || indices.len() % 3 != 0 { fail RenderError.Invalid { what: "mesh: incomplete triangles" } }
+    let count = vertices.len() / VERTEX_FLOATS
+    for i in indices {
+        if i.to_u64() >= count { fail RenderError.Invalid { what: "mesh: index $i, but only $count vertices" } }
+    }
+}
+
+pub fn check_texture(size: Size, rgba: [u8]) fails { RenderError } {
+    let need = size.width.to_u64() * size.height.to_u64() * 4
+    if rgba.len() != need { fail RenderError.Invalid { what: "texture: ${rgba.len()} bytes, but its size needs $need" } }
+}
+
+/// The window's frame as a PNG file's bytes. Call before `present`.
+pub fn capture_png() -> Vec<u8> needs { Renderer } fails { RenderError } {
+    let size = Renderer.window_size()
+    let rgba = Renderer.read_rgba()?
+    let pixels = flip_rows(rgba, size.width.to_u64() * 4)
+    image.png_encode(image.Image { w: size.width, h: size.height, pixels }) catch { e => fail RenderError.Invalid { what: "screenshot: $e" } }
+}
+
+/// The same rows of `stride` bytes, last one first.
+priv fn flip_rows(bytes: [u8], stride: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    let end = bytes.len()
+    while end >= stride {
+        out.append_move(bytes[end - stride..end].to_vec())
+        end -= stride
+    }
+    out
+}

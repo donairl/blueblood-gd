@@ -1,0 +1,75 @@
+namespace cube
+
+pub const VERT_PATH: str = "engine_render/shaders/surface.vert"
+pub const FRAG_PATH: str = "demos/cube/shaders/lambert.frag"
+
+priv const TURN_NS: u64 = 8_000_000_000
+priv const STEPS_PER_SECOND: engine_core.Hz = 60
+
+/// Everything the demo simulates.
+pub struct Demo { priv world: engine_ecs.World, priv cube: engine_ecs.Entity, priv ticks: u64 }
+
+/// A spinning cube under a tilted parent, with a camera and a sun.
+pub fn Demo.new(mesh: engine_ecs.MeshHandle, material: engine_ecs.MaterialHandle) -> Demo fails { engine_ecs.EcsError } {
+    let world = engine_ecs.World.new(16)
+    let tilt = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_x(0.5) })?
+    let cube = world.spawn(engine_ecs.Transform {})?
+    world.set_parent(cube, .Some(tilt))?
+    world.set_mesh(cube, mesh, material)?
+
+    let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 3.0) })?
+    world.set_camera(camera, engine_ecs.Camera {})?
+
+    let to_light = math.Vec3.new(0.4, 0.8, 0.6).normalize_or_zero()
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    world.set_light(sun, engine_ecs.Light { ambient: 0.12 })?
+    Demo { world, cube, ticks: 0 }
+}
+
+/// Advances one fixed step. The angle comes from the step count, so it cannot drift, and wrapping
+/// first keeps `f32` precise however long the demo runs.
+pub fn Demo.step(mut d: Demo, step_ns: u64) fails { engine_ecs.EcsError } {
+    d.ticks += 1
+    let turn = (d.ticks * step_ns % TURN_NS).to_f32() / TURN_NS.to_f32()
+    d.world.begin_step()
+    d.world.set_transform(d.cube, engine_ecs.Transform { rotation: math.Quat.from_rotation_y(turn * std.f32.TAU) })?
+}
+
+priv fn Demo.draw(d: Demo, mut scene: engine_core.Scene, assets: engine_render.Assets, alpha: f32) needs { engine_render.Renderer } {
+    let aspect = engine_render.Renderer.window_size().aspect()
+    engine_render.Renderer.begin_frame(math.Vec3.new(0.05, 0.06, 0.08))
+    scene.place(d.world, alpha)
+    let _ = assets.draw(d.world, mut scene, aspect)
+}
+
+/// Runs until `Input` asks to quit, or with `shot`, writes one picture of the demo after a second to
+/// that PNG file.
+pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let assets = engine_render.Assets.new()
+    defer engine_render.Assets.destroy(move assets)
+    let mesh = assets.add_mesh(engine_render.cube([
+        math.Vec3.new(0.80, 0.10, 0.08),
+        math.Vec3.new(0.05, 0.45, 0.60),
+        math.Vec3.new(0.15, 0.55, 0.12),
+        math.Vec3.new(0.55, 0.12, 0.50),
+        math.Vec3.new(0.08, 0.20, 0.75),
+        math.Vec3.new(0.85, 0.50, 0.05),
+    ]))?
+    let shader = assets.load_shader(VERT_PATH, FRAG_PATH)?
+    let albedo = assets.add_white()?
+    let demo = Demo.new(mesh, assets.add_material(engine_render.Material { shader, albedo }))?
+    let scene = engine_core.Scene.new()
+    let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+
+    if shot is .Some(path) {
+        for _ in 0..STEPS_PER_SECOND { demo.step(game.step_ns())? }
+        demo.draw(mut scene, assets, 1.0)
+        std.sys.Fs.write(path, engine_render.capture_png()?)?
+        return
+    }
+    while game.next() is .Some(frame) {
+        for _ in 0..frame.steps { demo.step(game.step_ns())? }
+        demo.draw(mut scene, assets, frame.alpha)
+        engine_render.Renderer.present()
+    }
+}

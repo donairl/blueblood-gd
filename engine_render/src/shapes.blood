@@ -1,0 +1,69 @@
+/// Generated geometry. Triangles wind counter-clockwise seen from outside, and UVs follow glTF:
+/// (0, 0) is the picture's top left corner.
+namespace engine_render
+
+/// Geometry on its way to `Assets.add_mesh`: `VERTEX_FLOATS` floats per vertex.
+pub struct MeshData { pub vertices: Vec<f32>, pub indices: Vec<u32> }
+
+pub fn MeshData.push_vertex(mut m: MeshData, position: math.Vec3, normal: math.Vec3, color: math.Vec3, u: f32, v: f32) {
+    for part in [position, normal, color] {
+        m.vertices.push(part.x)
+        m.vertices.push(part.y)
+        m.vertices.push(part.z)
+    }
+    m.vertices.push(u)
+    m.vertices.push(v)
+}
+
+/// A unit cube centred on the origin, with four vertices per face for flat normals. `colors` are
+/// linear RGB for the faces towards +X, -X, +Y, -Y, +Z and -Z.
+pub fn cube(colors: [math.Vec3; 6]) -> MeshData {
+    let x = math.Vec3.new(1.0, 0.0, 0.0)
+    let y = math.Vec3.new(0.0, 1.0, 0.0)
+    let z = math.Vec3.new(0.0, 0.0, 1.0)
+    // Rightwards and up each face, seen from outside; the outward normal is their cross product.
+    let faces = [(z.neg(), y), (z, y), (x, z.neg()), (x, z), (x, y), (x.neg(), y)]
+    let m = MeshData { vertices: [], indices: [] }
+    for f in 0..6u64 {
+        let (across, up) = faces[f]
+        let n = across.cross(up)
+        let base = (f * 4).to_u32()
+        for corner in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] {
+            let (u, v) = corner
+            let p = n.scale(0.5).add(across.scale(u - 0.5)).add(up.scale(v - 0.5))
+            m.push_vertex(p, n, colors[f], u, 1.0 - v)
+        }
+        for i in [0u32, 1u32, 2u32, 0u32, 2u32, 3u32] { m.indices.push(base + i) }
+    }
+    m
+}
+
+/// How many bands a `sphere` has from pole to pole.
+pub type Rings = u32 where self >= 3 && self <= 256
+
+/// A sphere of radius 0.5 centred on the origin, smooth and white, with twice as many segments
+/// around as `rings`.
+pub fn sphere(rings: Rings) -> MeshData {
+    let across = rings * 2
+    let m = MeshData { vertices: [], indices: [] }
+    for r in 0..=rings {
+        let v = r.to_f32() / rings.to_f32()
+        let (ring_radius, height) = std.f32.sin_cos(v * std.f32.PI)
+        for s in 0..=across {
+            let u = s.to_f32() / across.to_f32()
+            let (sin, cos) = std.f32.sin_cos(u * std.f32.TAU)
+            let n = math.Vec3.new(ring_radius * sin, height, ring_radius * cos)
+            m.push_vertex(n.scale(0.5), n, math.Vec3.splat(1.0), u, v)
+        }
+    }
+    for r in 0..rings {
+        for s in 0..across {
+            let top = r * (across + 1) + s
+            let below = top + across + 1
+            // The bands at the poles are single triangles, not quads.
+            if r > 0 { for i in [top, below, top + 1] { m.indices.push(i) } }
+            if r + 1 < rings { for i in [top + 1, below, below + 1] { m.indices.push(i) } }
+        }
+    }
+    m
+}

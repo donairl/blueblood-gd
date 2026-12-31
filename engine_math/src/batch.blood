@@ -1,0 +1,113 @@
+/// SIMD batch transforms over `math`'s types. `math` computes the same results one at a time.
+namespace engine_math
+
+priv const LANES: u64 = 8
+
+/// Points stored as three columns (SoA), which is the layout the 8-wide kernels need.
+pub struct Vec3s { priv x: Vec<f32>, priv y: Vec<f32>, priv z: Vec<f32> }
+
+pub fn Vec3s.new() -> Vec3s { Vec3s { x: [], y: [], z: [] } }
+
+pub fn Vec3s.len(v: Vec3s) -> u64 { v.x.len() }
+
+pub fn Vec3s.push(mut v: Vec3s, p: math.Vec3) {
+    v.x.push(p.x)
+    v.y.push(p.y)
+    v.z.push(p.z)
+}
+
+/// Traps `bounds_check` when `i >= v.len()`.
+pub fn Vec3s.get(v: Vec3s, i: u64) -> math.Vec3 { math.Vec3 { x: v.x[i], y: v.y[i], z: v.z[i] } }
+
+/// Empties `v`, keeping its capacity.
+pub fn Vec3s.clear(mut v: Vec3s) {
+    v.x.clear()
+    v.y.clear()
+    v.z.clear()
+}
+
+/// Gives `v` exactly `n` items, adding `filler` at the end if it is short.
+priv fn fit<T: std.Copy>(mut v: Vec<T>, n: u64, filler: T) {
+    v.truncate(n)
+    v.reserve(n - v.len())
+    while v.len() < n { v.push(filler) }
+}
+
+/// One matrix row `(a, b, c, d)` in every lane, giving one output coordinate.
+priv struct Row { a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8> }
+
+@inline(always)
+priv fn row_of(a: f32, b: f32, c: f32, d: f32) -> Row {
+    Row {
+        a: std.simd.f32x8.splat(a)
+        b: std.simd.f32x8.splat(b)
+        c: std.simd.f32x8.splat(c)
+        d: std.simd.f32x8.splat(d)
+    }
+}
+
+@inline(always)
+priv fn row_apply(r: Row, x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>) -> simd<f32, 8> {
+    r.a * x + r.b * y + r.c * z + r.d
+}
+
+/// Writes `t` applied to every point into `out`, resizing it to match. Reusing `out` across frames
+/// does not allocate once it has grown.
+///
+/// Results equal `math.Transform.transform_point3` bit for bit while they fit in `f32`. Beyond that
+/// this returns infinities or NaN, where the scalar version retries in `f64`.
+pub fn transform_points(t: math.Transform, points: Vec3s, mut out: Vec3s) {
+    let n = points.len()
+    fit(mut out.x, n, 0.0)
+    fit(mut out.y, n, 0.0)
+    fit(mut out.z, n, 0.0)
+    let rx = row_of(t.x_axis.x, t.y_axis.x, t.z_axis.x, t.translation.x)
+    let ry = row_of(t.x_axis.y, t.y_axis.y, t.z_axis.y, t.translation.y)
+    let rz = row_of(t.x_axis.z, t.y_axis.z, t.z_axis.z, t.translation.z)
+    let i: u64 = 0
+    while i + LANES <= n {
+        let x = std.simd.f32x8.load_slice(points.x, i)
+        let y = std.simd.f32x8.load_slice(points.y, i)
+        let z = std.simd.f32x8.load_slice(points.z, i)
+        std.simd.f32x8.store_slice(row_apply(rx, x, y, z), mut out.x, i)
+        std.simd.f32x8.store_slice(row_apply(ry, x, y, z), mut out.y, i)
+        std.simd.f32x8.store_slice(row_apply(rz, x, y, z), mut out.z, i)
+        i += LANES
+    }
+    while i < n {
+        let p = t.transform_vector3(points.get(i)).add(t.translation)
+        out.x[i] = p.x
+        out.y[i] = p.y
+        out.z[i] = p.z
+        i += 1
+    }
+}
+
+@inline(always)
+priv fn load4(v: math.Vec4) -> simd<f32, 4> { std.simd.f32x4.from_array([v.x, v.y, v.z, v.w]) }
+
+@inline(always)
+priv fn mul_column(a: (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>), v: math.Vec4) -> math.Vec4 {
+    let sum = a.0 * std.simd.f32x4.splat(v.x)
+        + a.1 * std.simd.f32x4.splat(v.y)
+        + a.2 * std.simd.f32x4.splat(v.z)
+        + a.3 * std.simd.f32x4.splat(v.w)
+    let r = std.simd.f32x4.to_array(sum)
+    math.Vec4 { x: r[0], y: r[1], z: r[2], w: r[3] }
+}
+
+/// Replaces `out` with `left.mul(m)` for every `m` in `rights`, such as one view-projection against
+/// many model matrices. Results equal `math.Mat4.mul` bit for bit.
+pub fn mul_mat4s(left: math.Mat4, rights: [math.Mat4], mut out: Vec<math.Mat4>) {
+    let a = (load4(left.x_axis), load4(left.y_axis), load4(left.z_axis), load4(left.w_axis))
+    fit(mut out, rights.len(), math.Mat4.IDENTITY)
+    for i in 0..rights.len() {
+        let m = rights[i]
+        out[i] = math.Mat4.from_cols(
+            mul_column(a, m.x_axis),
+            mul_column(a, m.y_axis),
+            mul_column(a, m.z_axis),
+            mul_column(a, m.w_axis),
+        )
+    }
+}

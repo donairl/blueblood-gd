@@ -1,0 +1,44 @@
+namespace engine_core
+
+test "uneven frames give the right number of even steps" {
+    provide { std.sys.Clock.Test, Input.QuitAfter(5) } {
+        let game = GameLoop.start(100)
+        assert game.step_ns() == 10_000_000
+        let seen: Vec<Frame> = []
+        for ms in [4i64, 4i64, 4i64, 25i64, 0i64] {
+            std.sys.Clock.Test.advance(std.time.millis(ms))
+            if game.next() is .Some(f) { seen.push(f) }
+        }
+        assert seen.len() == 5
+        assert seen[0].steps == 0 && (seen[0].alpha - 0.4).abs() < 0.0001
+        assert seen[1].steps == 0 && (seen[1].alpha - 0.8).abs() < 0.0001
+        assert seen[2].steps == 1 && (seen[2].alpha - 0.2).abs() < 0.0001
+        assert seen[3].steps == 2 && (seen[3].alpha - 0.7).abs() < 0.0001
+        assert seen[4].steps == 0 && (seen[4].alpha - 0.7).abs() < 0.0001
+        assert game.next() is .None
+    }
+}
+
+test "no time is lost or invented, whatever the frame rate" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Clock.Test, Input.QuitAfter(200) } {
+        let game = GameLoop.start(60)
+        let steps: u64 = 0
+        for _ in 0..200u64 {
+            std.sys.Clock.Test.advance(std.time.nanos(t.pick(100_000_000)))
+            if game.next() is .Some(f) {
+                steps += f.steps.to_u64()
+                assert f.alpha >= 0.0 && f.alpha < 1.0
+            }
+        }
+        assert steps == std.sys.Clock.Test.reading() / game.step_ns()
+    }
+}
+
+test "a long stall is dropped, not replayed" {
+    provide { std.sys.Clock.Test, Input.QuitAfter(2) } {
+        let game = GameLoop.start(60)
+        std.sys.Clock.Test.advance(std.time.millis(60_000))
+        assert game.next() is .Some(Frame { steps: 8, .. })
+        assert game.next() is .Some(Frame { steps: 0, .. })
+    }
+}

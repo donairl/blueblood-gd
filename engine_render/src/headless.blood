@@ -1,0 +1,106 @@
+namespace engine_render
+
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    /// Resources created and not yet destroyed.
+    pub live: i64 = 0
+    pub created: u64 = 0
+    pub passes: u64 = 0
+    pub draws: u64 = 0
+    pub fullscreen: u64 = 0
+    pub presents: u64 = 0
+}
+
+/// One `Renderer.draw`. Resources are named by the order they were created in, from 1.
+@derive(Copy, Eq)
+pub struct DrawCall { pub mesh: u32, pub shader: u32, pub albedo: u32, pub tint: math.Vec3 }
+
+/// What a headless renderer has seen, for tests.
+pub service HeadlessStats {
+    fn stats() -> Stats;
+    /// The draws since the last `present`.
+    fn drawn() -> Vec<DrawCall>;
+    /// Changes what `window_size` reports, as if the user had resized the window.
+    fn resize(size: Size);
+}
+
+priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall> }
+
+priv fn new_headless(size: Size, fail_at: u64) -> std.sync.Shared<std.sync.Mutex<Headless>> {
+    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [] })
+}
+
+/// Counts one more resource and names it, or fails if it is the unlucky one.
+priv fn claim(st: std.sync.Shared<std.sync.Mutex<Headless>>) -> u32 fails { RenderError } {
+    st.with_mutex { mut h =>
+        if h.stats.created == h.fail_at { fail RenderError.OutOfMemory }
+        h.stats.created += 1
+        h.stats.live += 1
+        h.stats.created.to_u32()
+    }
+}
+
+priv fn release(st: std.sync.Shared<std.sync.Mutex<Headless>>) { st.with_mutex { mut h => h.stats.live -= 1 } }
+
+/// A renderer with no GPU. It counts live resources, and creation number `fail_at` (from 0) fails
+/// with `OutOfMemory`; pass `std.u64.MAX` to never fail.
+pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
+    let st: std.sync.Shared<std.sync.Mutex<Headless>> = new_headless(size, fail_at)
+    fn create_mesh(vertices: [f32], indices: [u32]) -> Mesh fails { RenderError } {
+        check_mesh(vertices, indices)?
+        Mesh.from_raw(RawMesh { object: claim(st)?, buffer: 0, index_count: indices.len().to_u32(), index_offset: 0 })
+    }
+    fn destroy_mesh(move mesh: Mesh) {
+        let _ = Mesh.into_raw(move mesh)
+        release(st)
+    }
+    fn create_shader(vert: str, frag: str) -> Shader fails { RenderError } { Shader.from_raw(claim(st)?) }
+    fn destroy_shader(move shader: Shader) {
+        let _ = Shader.into_raw(move shader)
+        release(st)
+    }
+    fn create_texture(size: Size, rgba: [u8]) -> Texture fails { RenderError } {
+        check_texture(size, rgba)?
+        Texture.from_raw(claim(st)?)
+    }
+    fn destroy_texture(move texture: Texture) {
+        let _ = Texture.into_raw(move texture)
+        release(st)
+    }
+    fn create_target(size: Size) -> Target fails { RenderError } {
+        let id = claim(st)?
+        Target.from_raw(RawTarget { size, draw_buffer: id, draw_color: 0, draw_depth: 0, resolve_buffer: 0, color: 0 })
+    }
+    fn destroy_target(move target: Target) {
+        let _ = Target.into_raw(move target)
+        release(st)
+    }
+    fn window_size() -> Size { st.with_mutex { mut h => h.size } }
+    fn begin_frame(clear: math.Vec3) { st.with_mutex { mut h => h.stats.passes += 1 } }
+    fn begin_pass(target: Target, clear: math.Vec3) { st.with_mutex { mut h => h.stats.passes += 1 } }
+    fn set_frame(params: FrameParams) {}
+    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, params: ObjectParams) {
+        st.with_mutex { mut h =>
+            h.stats.draws += 1
+            h.calls.push(DrawCall { mesh: mesh.raw.object, shader: shader.raw, albedo: albedo.raw, tint: params.tint })
+        }
+    }
+    fn draw_fullscreen(shader: Shader, source: Target) { st.with_mutex { mut h => h.stats.fullscreen += 1 } }
+    fn read_rgba() -> Vec<u8> fails { RenderError } {
+        let now = st.with_mutex { mut h => h.size }
+        let stride = now.width.to_u64() * 4
+        // The bottom row is white and the rest black, so a flipped picture shows.
+        let out: Vec<u8> = Vec.filled(stride * now.height.to_u64(), 0u8)
+        for i in 0..stride { out[i] = 255 }
+        out
+    }
+    fn present() {
+        st.with_mutex { mut h =>
+            h.stats.presents += 1
+            h.calls.clear()
+        }
+    }
+    fn stats() -> Stats { st.with_mutex { mut h => h.stats } }
+    fn drawn() -> Vec<DrawCall> { st.with_mutex { mut h => h.calls.clone() } }
+    fn resize(size: Size) { st.with_mutex { mut h => h.size = size } }
+}

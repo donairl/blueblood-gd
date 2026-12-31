@@ -1,0 +1,52 @@
+namespace engine_math
+
+priv fn same_bits(a: math.Vec3, b: math.Vec3) -> bool {
+    a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && a.z.to_bits() == b.z.to_bits()
+}
+
+priv fn draw_points(mut t: std.Tape, n: u64) -> Vec3s {
+    let points = Vec3s.new()
+    for _ in 0..n { points.push(draw_vec3(mut t, 1000.0)) }
+    points
+}
+
+test "batched points match one at a time, bit for bit, at every length" (seed: u64, mut t: std.Tape) {
+    let out = Vec3s.new()
+    // Around whole SIMD blocks, and shrinking or growing the same `out`.
+    for n in [0u64, 1u64, 7u64, 8u64, 9u64, 31u64, 16u64, 3u64, 40u64] {
+        let m = draw_transform(mut t)
+        let points = draw_points(mut t, n)
+        transform_points(m, points, mut out)
+        assert out.len() == n
+        for i in 0..n { assert same_bits(out.get(i), m.transform_point3(points.get(i))) }
+    }
+}
+
+test "batched matrices match one at a time, bit for bit" (seed: u64, mut t: std.Tape) {
+    let left = math.Mat4.perspective_rh_no(0.9, 1.5, 0.1, 100.0).mul(draw_transform(mut t).to_mat4())
+    let rights: Vec<math.Mat4> = []
+    for _ in 0..t.pick(20) { rights.push(draw_transform(mut t).to_mat4()) }
+    let out = [math.Mat4.ZERO]
+    let products = out.to_vec()
+    mul_mat4s(left, rights, mut products)
+    assert products.len() == rights.len()
+    for i in 0..rights.len() { assert products[i] == left.mul(rights[i]) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn without_allocating(m: math.Transform, points: Vec3s, mut out: Vec3s, rights: [math.Mat4], mut products: Vec<math.Mat4>) {
+    transform_points(m, points, mut out)
+    mul_mat4s(m.to_mat4(), rights, mut products)
+}
+
+test "warm buffers are reused without allocating" (seed: u64, mut t: std.Tape) {
+    let m = draw_transform(mut t)
+    let points = draw_points(mut t, 100)
+    let out = Vec3s.new()
+    let rights = Vec.filled(100, m.to_mat4())
+    let products: Vec<math.Mat4> = []
+    transform_points(m, points, mut out)
+    mul_mat4s(m.to_mat4(), rights, mut products)
+    without_allocating(m, points, mut out, rights, mut products)
+    assert out.len() == 100 && products.len() == 100
+}

@@ -1,0 +1,140 @@
+namespace engine_core
+
+priv const UNIT: engine_math.Sphere = engine_math.Sphere { center: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, radius: 1.0 }
+
+priv fn at(x: f32, y: f32, z: f32) -> engine_ecs.Transform { engine_ecs.Transform { translation: math.Vec3.new(x, y, z) } }
+
+priv fn mesh(index: u32) -> engine_ecs.MeshHandle { engine_ecs.MeshHandle { index } }
+
+priv const PLAIN: engine_ecs.MaterialHandle = engine_ecs.MaterialHandle { index: 0 }
+
+priv fn draw_pose(mut t: std.Tape) -> engine_ecs.Transform {
+    let x = t.pick(2001).to_f32() / 100.0 - 10.0
+    let y = t.pick(2001).to_f32() / 100.0 - 10.0
+    let angle = t.pick(6283).to_f32() / 1000.0
+    engine_ecs.Transform {
+        translation: math.Vec3.new(x, y, 1.0)
+        rotation: math.Quat.from_axis_angle(math.Vec3.new(1.0, y, x), angle)
+        scale: math.Vec3.new(0.5 + t.pick(100).to_f32() / 100.0, 1.0, 1.25)
+    }
+}
+
+test "world transforms follow the parent chain in any storage order" (seed: u64, mut t: std.Tape) {
+    let w = engine_ecs.World.new(64)
+    let all: Vec<engine_ecs.Entity> = []
+    for _ in 0..32u64 { all.push(w.spawn(draw_pose(mut t))?) }
+    // Random links, so children are often stored before their parents. Cycles are refused.
+    for _ in 0..48u64 {
+        let child = all[t.pick(32)]
+        let parent = all[t.pick(32)]
+        let linked = try { w.set_parent(child, .Some(parent))?; true } catch { engine_ecs.EcsError.Cycle => false, _ => ? }
+        assert linked == (w.parent(child) == .Some(parent))
+    }
+    for k in 0..4u64 {
+        let e = all[k * 8]
+        if w.contains(e) { w.despawn(e)? }
+    }
+    let s = Scene.new()
+    s.place(w, 1.0)
+    for e in all {
+        let got = s.world_of(w, e)
+        assert got.is_some() == w.contains(e)
+        if got is .Some(world) {
+            // Built the slow way, from the entity up to its root.
+            let expected = w.transform(e)?.to_affine()
+            let up = w.parent(e)
+            while up is .Some(p) {
+                expected = w.transform(p)?.to_affine().mul(expected)
+                up = w.parent(p)
+            }
+            let probe = math.Vec3.new(1.0, -2.0, 0.5)
+            let reach = std.f32.max(1.0, expected.transform_point3(probe).length())
+            assert world.transform_point3(probe).distance(expected.transform_point3(probe)) <= 0.001 * reach
+        }
+    }
+}
+
+test "only meshes in front of the camera are drawn" {
+    let w = engine_ecs.World.new(16)
+    let camera = w.spawn(at(0.0, 0.0, 10.0))?
+    w.set_camera(camera, engine_ecs.Camera {})?
+    let ahead = w.spawn(at(0.0, 0.0, 0.0))?
+    let behind = w.spawn(at(0.0, 0.0, 20.0))?
+    let aside = w.spawn(at(50.0, 0.0, 0.0))?
+    let too_far = w.spawn(at(0.0, 0.0, -200.0))?
+    let peeking = w.spawn(at(0.0, 5.0, 0.0))?
+    for e in [ahead, behind, aside, too_far, peeking] { w.set_mesh(e, mesh(0), PLAIN)? }
+    // Its own mesh is far bigger, so it reaches into view from where `aside` does not.
+    let giant = w.spawn(at(50.0, 0.0, 0.0))?
+    w.set_mesh(giant, mesh(1), PLAIN)?
+    let bounds = [UNIT, engine_math.Sphere { center: UNIT.center, radius: 60.0 }]
+
+    let s = Scene.new()
+    s.place(w, 1.0)
+    let view = s.view(w, 1.0)
+    assert view is .Some(_)
+    if view is .Some(v) {
+        let drawn: Vec<engine_ecs.Entity> = []
+        for d in s.cull(w, v, bounds) { drawn.push(d.entity) }
+        assert drawn.len() == 3
+        assert drawn.contains(ahead) && drawn.contains(peeking) && drawn.contains(giant)
+    }
+
+    // Turning the camera round swaps what is in view.
+    w.set_transform(camera, engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 10.0), rotation: math.Quat.from_rotation_y(std.f32.PI) })?
+    s.place(w, 1.0)
+    if s.view(w, 1.0) is .Some(v) {
+        let draws = s.cull(w, v, bounds)
+        assert draws.len() == 2
+        assert draws[0].entity == behind || draws[1].entity == behind
+    }
+}
+
+test "camera and light follow their entities" {
+    let w = engine_ecs.World.new(4)
+    let s = Scene.new()
+    s.place(w, 1.0)
+    assert s.view(w, 1.0) is .None
+    let rig = w.spawn(at(5.0, 0.0, 0.0))?
+    let camera = w.spawn(at(0.0, 0.0, 3.0))?
+    w.set_camera(camera, engine_ecs.Camera {})?
+    w.set_parent(camera, .Some(rig))?
+    let sun = w.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_x(-std.f32.HALF_PI) })?
+    w.set_light(sun, engine_ecs.Light { ambient: 0.25 })?
+    s.place(w, 1.0)
+    let view = s.view(w, 1.0)
+    assert view is .Some(_)
+    if view is .Some(v) {
+        // Straight ahead of the camera, through its parent, is the middle of the picture.
+        let c = v.view_proj.mul_vec4(math.Vec4.new(5.0, 0.0, 0.0, 1.0))
+        assert c.x.abs() < 0.0001 && c.y.abs() < 0.0001 && c.w > 0.0
+        // Turned to shine straight down, so the light is overhead.
+        assert v.to_light.distance(math.Vec3.new(0.0, 1.0, 0.0)) < 0.0001
+        assert v.light.ambient == 0.25
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn one_frame(mut s: Scene, w: engine_ecs.World, bounds: [engine_math.Sphere]) -> u64 {
+    s.place(w, 0.5)
+    let .Some(v) = s.view(w, 1.5) else { return 0 }
+    s.cull(w, v, bounds).len()
+}
+
+test "a warm scene draws without allocating" {
+    let w = engine_ecs.World.new(200)
+    let camera = w.spawn(at(0.0, 0.0, 50.0))?
+    w.set_camera(camera, engine_ecs.Camera {})?
+    let parent = camera
+    for i in 0..100u32 {
+        let e = w.spawn(at(0.1, 0.0, -0.5))?
+        w.set_mesh(e, mesh(0), PLAIN)?
+        w.set_parent(e, .Some(parent))?
+        parent = e
+    }
+    let s = Scene.new()
+    let bounds = [UNIT]
+    s.place(w, 0.5)
+    if s.view(w, 1.5) is .Some(v) { let _ = s.cull(w, v, bounds) }
+    assert one_frame(mut s, w, bounds) == 100
+}

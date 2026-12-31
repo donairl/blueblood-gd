@@ -1,0 +1,109 @@
+namespace engine_platform
+
+/// `SDL_Window *`
+@repr(transparent) @derive(Copy)
+pub struct WindowPtr { priv raw: u64 }
+
+/// `SDL_GLContext`
+@repr(transparent) @derive(Copy)
+pub struct ContextPtr { priv raw: u64 }
+
+// The owners. An `extern` op cannot consume a linear value, so C sees the pointers inside.
+priv linear struct Window { ptr: WindowPtr }
+priv linear struct GlContext { ptr: ContextPtr }
+
+pub extern service Sdl {
+    fn init(flags: u32) -> bool = "SDL_Init"
+    fn quit() = "SDL_Quit"
+    fn get_error() -> std.ffi.CStr = "SDL_GetError"
+    fn create_window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<WindowPtr> = "SDL_CreateWindow"
+    fn destroy_window(w: WindowPtr) = "SDL_DestroyWindow"
+    fn window_size_in_pixels(w: WindowPtr, mut width: i32, mut height: i32) -> bool = "SDL_GetWindowSizeInPixels"
+    fn poll_event(@ptr mut event: [u64]) -> bool = "SDL_PollEvent"
+    fn gl_set_attribute(attr: i32, value: i32) -> bool = "SDL_GL_SetAttribute"
+    fn gl_create_context(w: WindowPtr) -> Option<ContextPtr> = "SDL_GL_CreateContext"
+    fn gl_destroy_context(c: ContextPtr) -> bool = "SDL_GL_DestroyContext"
+    fn gl_set_swap_interval(interval: i32) -> bool = "SDL_GL_SetSwapInterval"
+    fn gl_swap_window(w: WindowPtr) -> bool = "SDL_GL_SwapWindow"
+}
+
+priv const INIT_VIDEO: u32 = 0x20
+priv const WINDOW_OPENGL: u64 = 0x2
+priv const WINDOW_RESIZABLE: u64 = 0x20
+priv const WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x2000
+priv const GL_DEPTH_SIZE: i32 = 6
+priv const GL_MULTISAMPLE_BUFFERS: i32 = 13
+priv const GL_MULTISAMPLE_SAMPLES: i32 = 14
+priv const GL_CONTEXT_MAJOR: i32 = 17
+priv const GL_CONTEXT_MINOR: i32 = 18
+priv const GL_CONTEXT_PROFILE: i32 = 20
+priv const GL_PROFILE_CORE: i32 = 1
+/// `sizeof(SDL_Event)` is 128 bytes, 8-aligned.
+priv const EVENT_WORDS: u64 = 16
+priv const EVENT_QUIT: u32 = 0x100
+priv const EVENT_KEY_DOWN: u32 = 0x300
+priv const SCANCODE_ESCAPE: u32 = 41
+
+priv fn sdl_error(what: str) -> engine_render.RenderError needs { Sdl } {
+    let detail = Sdl.get_error().to_str() ?? "no detail"
+    engine_render.RenderError.Window { reason: "$what: $detail" }
+}
+
+priv fn open_window(title: std.ffi.CStr, size: engine_render.Size) -> Window needs { Sdl } fails { engine_render.RenderError } {
+    if !Sdl.init(INIT_VIDEO) { fail sdl_error("SDL_Init") }
+    errdefer Sdl.quit()
+    let ok = Sdl.gl_set_attribute(GL_CONTEXT_MAJOR, 4)
+        && Sdl.gl_set_attribute(GL_CONTEXT_MINOR, 5)
+        && Sdl.gl_set_attribute(GL_CONTEXT_PROFILE, GL_PROFILE_CORE)
+        && Sdl.gl_set_attribute(GL_DEPTH_SIZE, 24)
+        && Sdl.gl_set_attribute(GL_MULTISAMPLE_BUFFERS, 1)
+        && Sdl.gl_set_attribute(GL_MULTISAMPLE_SAMPLES, 4)
+    if !ok { fail sdl_error("SDL_GL_SetAttribute") }
+    let flags = WINDOW_OPENGL | WINDOW_RESIZABLE | WINDOW_HIGH_PIXEL_DENSITY
+    let .Some(ptr) = Sdl.create_window(title, size.width.to_i32(), size.height.to_i32(), flags) else {
+        fail sdl_error("SDL_CreateWindow")
+    }
+    Window { ptr }
+}
+
+priv fn close_window(move win: Window) needs { Sdl } {
+    let Window { ptr } = move win
+    Sdl.destroy_window(ptr)
+    Sdl.quit()
+}
+
+priv fn open_context(win: Window) -> GlContext needs { Sdl } fails { engine_render.RenderError } {
+    let .Some(ptr) = Sdl.gl_create_context(win.ptr) else { fail sdl_error("SDL_GL_CreateContext") }
+    // Vsync is a preference: drivers may refuse it, and the loop does not depend on it.
+    let _ = Sdl.gl_set_swap_interval(1)
+    GlContext { ptr }
+}
+
+priv fn close_context(move ctx: GlContext) needs { Sdl } {
+    let GlContext { ptr } = move ctx
+    let _ = Sdl.gl_destroy_context(ptr)
+}
+
+/// A minimised window reports 0 pixels, so sides are clamped into `Extent`.
+priv fn framebuffer_size(win: Window) -> engine_render.Size needs { Sdl } {
+    let w: i32 = 1
+    let h: i32 = 1
+    let _ = Sdl.window_size_in_pixels(win.ptr, mut w, mut h)
+    engine_render.Size {
+        width: engine_render.Extent(std.num.clamp(w, 1, 16384).to_u32())
+        height: engine_render.Extent(std.num.clamp(h, 1, 16384).to_u32())
+    }
+}
+
+/// Drains the event queue. Closing the window, Escape and SIGINT/SIGTERM all ask to quit.
+priv fn poll_input() -> engine_core.InputState needs { Sdl } {
+    let event: Vec<u64> = Vec.filled(EVENT_WORDS, 0u64)
+    let quit = false
+    while Sdl.poll_event(mut event) {
+        let kind = (event[0] & 0xffff_ffff).to_u32()
+        // SDL_KeyboardEvent: u32 type, u32, u64, u32 windowID, u32 which, u32 scancode at byte 24.
+        let scancode = (event[3] & 0xffff_ffff).to_u32()
+        if kind == EVENT_QUIT || (kind == EVENT_KEY_DOWN && scancode == SCANCODE_ESCAPE) { quit = true }
+    }
+    engine_core.InputState { quit }
+}

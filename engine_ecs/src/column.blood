@@ -1,0 +1,62 @@
+namespace engine_ecs
+
+/// One component type as a sparse set: values packed in one array for fast loops, found by entity
+/// in O(1). Removal moves the last value into the gap, so order is not stable.
+///
+/// `World` keeps the engine's own columns in step with its entities. An application can keep a
+/// column of its own component type, and then removes values itself when it despawns.
+pub struct Column<T> {
+    /// By entity slot: the value's place in `items` plus one, or 0 for none.
+    priv sparse: Vec<u32>
+    priv owners: Vec<Entity>
+    priv items: Vec<T>
+}
+
+pub fn Column.new<T>() -> Column<T> { Column { sparse: [], owners: [], items: [] } }
+
+pub fn Column.len<T>(c: Column<T>) -> u64 { c.items.len() }
+
+/// Every value, packed. `owners()[i]` is the entity of `items()[i]`.
+pub fn Column.items<T>(c: Column<T>) -> [T] { c.items }
+
+pub fn Column.owners<T>(c: Column<T>) -> [Entity] { c.owners }
+
+/// `e`'s place in `items`. A stale handle finds nothing, even once its slot is reused.
+pub fn Column.index_of<T>(c: Column<T>, e: Entity) -> Option<u64> {
+    let slot = e.slot()
+    if slot >= c.sparse.len() || c.sparse[slot] == 0 { return .None }
+    let at = (c.sparse[slot] - 1).to_u64()
+    if c.owners[at] == e { .Some(at) } else { .None }
+}
+
+pub fn Column.get_view<T>(c: Column<T>, e: Entity) -> Option<view T> {
+    let .Some(at) = c.index_of(e) else { return .None }
+    c.items.get_view(at)
+}
+
+/// Adds or replaces `e`'s value, without checking that `e` is alive.
+pub fn Column.set<T>(mut c: Column<T>, e: Entity, move value: T) {
+    if c.index_of(e) is .Some(at) {
+        c.items[at] = move value
+        return
+    }
+    let slot = e.slot()
+    if c.sparse.len() <= slot {
+        c.sparse.reserve(slot + 1 - c.sparse.len())
+        while c.sparse.len() <= slot { c.sparse.push(0) }
+    }
+    c.owners.push(e)
+    c.items.push(move value)
+    c.sparse[slot] = c.items.len().to_u32()
+}
+
+/// Drops `e`'s value, if it has one.
+pub fn Column.remove<T>(mut c: Column<T>, e: Entity) {
+    let .Some(at) = c.index_of(e) else { return }
+    let last = c.owners[c.owners.len() - 1]
+    c.sparse[last.slot()] = (at + 1).to_u32()
+    c.sparse[e.slot()] = 0
+    let _ = c.owners.swap_remove(at) ?? e
+    c.items.swap(at, c.items.len() - 1)
+    c.items.truncate(c.items.len() - 1)
+}

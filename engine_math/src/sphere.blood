@@ -1,0 +1,66 @@
+namespace engine_math
+
+@derive(Copy, Eq)
+pub struct Sphere { pub center: math.Vec3, pub radius: f32 }
+
+/// The most `t` can stretch any length. Exact without shear, and never too small with it, which
+/// matters because a rotated child of an unevenly scaled parent is sheared.
+priv fn max_stretch(t: math.Transform) -> f32 {
+    let (x, y, z) = (t.x_axis, t.y_axis, t.z_axis)
+    let (xy, xz, yz) = (x.dot(y).abs(), x.dot(z).abs(), y.dot(z).abs())
+    let a = x.dot(x) + xy + xz
+    let b = y.dot(y) + xy + yz
+    let c = z.dot(z) + xz + yz
+    std.f32.sqrt(std.f32.max(a, std.f32.max(b, c)))
+}
+
+/// A sphere containing `t` applied to everything in `s`.
+pub fn Sphere.transformed(s: Sphere, t: math.Transform) -> Sphere {
+    Sphere { center: t.transform_point3(s.center), radius: s.radius * max_stretch(t) }
+}
+
+/// Spheres stored as columns, for `Frustum.visible_spheres`.
+pub struct Spheres { priv centers: Vec3s, priv radii: Vec<f32> }
+
+pub fn Spheres.new() -> Spheres { Spheres { centers: Vec3s.new(), radii: [] } }
+
+pub fn Spheres.len(s: Spheres) -> u64 { s.radii.len() }
+
+pub fn Spheres.push(mut s: Spheres, sphere: Sphere) {
+    s.centers.push(sphere.center)
+    s.radii.push(sphere.radius)
+}
+
+/// Empties `s`, keeping its capacity.
+pub fn Spheres.clear(mut s: Spheres) {
+    s.centers.clear()
+    s.radii.clear()
+}
+
+/// Replaces `out` with the indices of the spheres that may be visible, in order. Agrees with
+/// `intersects_sphere` on every sphere.
+pub fn Frustum.visible_spheres(f: Frustum, spheres: Spheres, mut out: Vec<u32>) {
+    let n = spheres.len()
+    out.clear()
+    out.reserve(n)
+    let i: u64 = 0
+    while i + LANES <= n {
+        let x = std.simd.f32x8.load_slice(spheres.centers.x, i)
+        let y = std.simd.f32x8.load_slice(spheres.centers.y, i)
+        let z = std.simd.f32x8.load_slice(spheres.centers.z, i)
+        let limit = std.simd.f32x8.neg(std.simd.f32x8.load_slice(spheres.radii, i))
+        let culled: u32 = 0
+        for p in f.planes {
+            let row = row_of(p.x, p.y, p.z, p.w)
+            culled = culled | std.simd.boolx8.bitmask(row_apply(row, x, y, z) < limit)
+        }
+        for lane in 0u32..8u32 {
+            if (culled >> lane) & 1 == 0 { out.push(i.to_u32() + lane) }
+        }
+        i += LANES
+    }
+    while i < n {
+        if f.intersects_sphere(spheres.centers.get(i), spheres.radii[i]) { out.push(i.to_u32()) }
+        i += 1
+    }
+}

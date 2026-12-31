@@ -1,0 +1,286 @@
+namespace engine_platform
+
+/// The OpenGL 4.5 core entry points in use, linked straight from libOpenGL (no loader).
+pub extern service Gl {
+    fn enable(cap: u32) = "glEnable"
+    fn disable(cap: u32) = "glDisable"
+    fn front_face(winding: u32) = "glFrontFace"
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
+    fn clear(mask: u32) = "glClear"
+    fn get_error() -> u32 = "glGetError"
+    fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
+
+    fn create_buffers(n: i32, mut id: u32) = "glCreateBuffers"
+    fn delete_buffers(n: i32, @ptr ids: [u32]) = "glDeleteBuffers"
+    fn buffer_storage(buffer: u32, size: i64, @ptr data: Option<[u8]>, flags: u32) = "glNamedBufferStorage"
+    fn buffer_write_f32(buffer: u32, offset: i64, size: i64, @ptr data: [f32]) = "glNamedBufferSubData"
+    fn buffer_write_u32(buffer: u32, offset: i64, size: i64, @ptr data: [u32]) = "glNamedBufferSubData"
+    fn buffer_write_frame(buffer: u32, offset: i64, size: i64, data: engine_render.FrameParams) = "glNamedBufferSubData"
+    fn buffer_write_object(buffer: u32, offset: i64, size: i64, data: engine_render.ObjectParams) = "glNamedBufferSubData"
+    fn bind_buffer_base(target: u32, index: u32, buffer: u32) = "glBindBufferBase"
+
+    fn create_vertex_arrays(n: i32, mut id: u32) = "glCreateVertexArrays"
+    fn delete_vertex_arrays(n: i32, @ptr ids: [u32]) = "glDeleteVertexArrays"
+    fn vertex_array_vertex_buffer(vao: u32, binding: u32, buffer: u32, offset: i64, stride: i32) = "glVertexArrayVertexBuffer"
+    fn vertex_array_element_buffer(vao: u32, buffer: u32) = "glVertexArrayElementBuffer"
+    fn enable_vertex_array_attrib(vao: u32, attrib: u32) = "glEnableVertexArrayAttrib"
+    fn vertex_array_attrib_format(vao: u32, attrib: u32, size: i32, kind: u32, normalized: u8, offset: u32) = "glVertexArrayAttribFormat"
+    fn vertex_array_attrib_binding(vao: u32, attrib: u32, binding: u32) = "glVertexArrayAttribBinding"
+    fn bind_vertex_array(vao: u32) = "glBindVertexArray"
+    fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
+    /// `offset` is the byte offset into the bound element buffer that GL takes as a pointer.
+    fn draw_elements(mode: u32, count: i32, kind: u32, offset: u64) = "glDrawElements"
+
+    fn create_shader(stage: u32) -> u32 = "glCreateShader"
+    fn delete_shader(shader: u32) = "glDeleteShader"
+    /// `text` holds `CStr.as_ptr` addresses: a `CStr` is a `char *` only as a direct argument, not
+    /// as an array element.
+    fn shader_source(shader: u32, count: i32, @ptr text: [u64], @ptr lengths: Option<[i32]>) = "glShaderSource"
+    fn compile_shader(shader: u32) = "glCompileShader"
+    fn get_shader(shader: u32, name: u32, mut value: i32) = "glGetShaderiv"
+    fn get_shader_log(shader: u32, cap: i32, mut len: i32, @ptr mut out: [u8]) = "glGetShaderInfoLog"
+    fn create_program() -> u32 = "glCreateProgram"
+    fn delete_program(program: u32) = "glDeleteProgram"
+    fn attach_shader(program: u32, shader: u32) = "glAttachShader"
+    fn link_program(program: u32) = "glLinkProgram"
+    fn get_program(program: u32, name: u32, mut value: i32) = "glGetProgramiv"
+    fn get_program_log(program: u32, cap: i32, mut len: i32, @ptr mut out: [u8]) = "glGetProgramInfoLog"
+    fn use_program(program: u32) = "glUseProgram"
+
+    fn create_textures(target: u32, n: i32, mut id: u32) = "glCreateTextures"
+    fn delete_textures(n: i32, @ptr ids: [u32]) = "glDeleteTextures"
+    fn texture_storage(texture: u32, levels: i32, format: u32, w: i32, h: i32) = "glTextureStorage2D"
+    fn texture_write(texture: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr pixels: [u8]) = "glTextureSubImage2D"
+    fn texture_parameter(texture: u32, name: u32, value: i32) = "glTextureParameteri"
+    fn generate_mipmap(texture: u32) = "glGenerateTextureMipmap"
+    fn bind_texture_unit(unit: u32, texture: u32) = "glBindTextureUnit"
+
+    fn create_framebuffers(n: i32, mut id: u32) = "glCreateFramebuffers"
+    fn delete_framebuffers(n: i32, @ptr ids: [u32]) = "glDeleteFramebuffers"
+    fn framebuffer_texture(framebuffer: u32, attachment: u32, texture: u32, level: i32) = "glNamedFramebufferTexture"
+    fn framebuffer_renderbuffer(framebuffer: u32, attachment: u32, target: u32, renderbuffer: u32) = "glNamedFramebufferRenderbuffer"
+    fn framebuffer_status(framebuffer: u32, target: u32) -> u32 = "glCheckNamedFramebufferStatus"
+    fn bind_framebuffer(target: u32, framebuffer: u32) = "glBindFramebuffer"
+    fn blit_framebuffer(from: u32, to: u32, x0: i32, y0: i32, x1: i32, y1: i32, tx0: i32, ty0: i32, tx1: i32, ty1: i32, mask: u32, filter: u32) = "glBlitNamedFramebuffer"
+    fn create_renderbuffers(n: i32, mut id: u32) = "glCreateRenderbuffers"
+    fn delete_renderbuffers(n: i32, @ptr ids: [u32]) = "glDeleteRenderbuffers"
+    fn renderbuffer_storage(renderbuffer: u32, samples: i32, format: u32, w: i32, h: i32) = "glNamedRenderbufferStorageMultisample"
+}
+
+priv const COLOR_AND_DEPTH: u32 = 0x4100
+priv const DEPTH_TEST: u32 = 0x0B71
+priv const CULL_FACE: u32 = 0x0B44
+priv const CLOCKWISE: u32 = 0x0900
+priv const COUNTER_CLOCKWISE: u32 = 0x0901
+priv const TRIANGLES: u32 = 0x0004
+priv const UNSIGNED_INT: u32 = 0x1405
+priv const UNSIGNED_BYTE: u32 = 0x1401
+priv const FLOAT: u32 = 0x1406
+priv const RGBA: u32 = 0x1908
+priv const DYNAMIC_STORAGE: u32 = 0x0100
+priv const OUT_OF_MEMORY: u32 = 0x0505
+priv const VERTEX_SHADER: u32 = 0x8B31
+priv const FRAGMENT_SHADER: u32 = 0x8B30
+priv const COMPILE_STATUS: u32 = 0x8B81
+priv const LINK_STATUS: u32 = 0x8B82
+priv const LOG_CAP: u64 = 4096
+priv const COLOR: u32 = 0x4000
+priv const UNIFORM_BUFFER: u32 = 0x8A11
+priv const TEXTURE_2D: u32 = 0x0DE1
+priv const SRGB8_ALPHA8: u32 = 0x8C43
+priv const RGBA16F: u32 = 0x881A
+priv const DEPTH_24: u32 = 0x81A6
+priv const MIN_FILTER: u32 = 0x2801
+priv const WRAP_S: u32 = 0x2802
+priv const WRAP_T: u32 = 0x2803
+priv const LINEAR: u32 = 0x2601
+priv const LINEAR_MIPMAP_LINEAR: i32 = 0x2703
+priv const CLAMP_TO_EDGE: i32 = 0x812F
+priv const FRAMEBUFFER: u32 = 0x8D40
+priv const RENDERBUFFER: u32 = 0x8D41
+priv const COLOR_ATTACHMENT: u32 = 0x8CE0
+priv const DEPTH_ATTACHMENT: u32 = 0x8D00
+priv const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
+priv const TARGET_SAMPLES: i32 = 4
+priv const FRAME_BYTES: i64 = 96
+priv const OBJECT_BYTES: i64 = 80
+
+/// Fails if any GL call since the last check went wrong.
+priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
+    let code = Gl.get_error()
+    if code == OUT_OF_MEMORY { fail engine_render.RenderError.OutOfMemory }
+    if code != 0 { fail engine_render.RenderError.Device { what: what.clone(), code } }
+}
+
+/// Objects every draw uses: the two uniform blocks, and the empty vertex array that core GL wants
+/// bound for draws without vertex data.
+@derive(Copy)
+priv struct Common { frame: u32, object: u32, no_vertices: u32 }
+
+priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError } {
+    let c = Common { frame: 0, object: 0, no_vertices: 0 }
+    Gl.create_buffers(1, mut c.frame)
+    Gl.create_buffers(1, mut c.object)
+    Gl.create_vertex_arrays(1, mut c.no_vertices)
+    errdefer destroy_common(c)
+    Gl.buffer_storage(c.frame, FRAME_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.buffer_storage(c.object, OBJECT_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 0, c.frame)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 1, c.object)
+    check_gl("uniform buffers")?
+    c
+}
+
+priv fn destroy_common(c: Common) needs { Gl } {
+    Gl.delete_buffers(2, [c.frame, c.object])
+    Gl.delete_vertex_arrays(1, [c.no_vertices])
+}
+
+/// One immutable buffer per mesh: vertices, then indices.
+priv fn upload_mesh(vertices: [f32], indices: [u32]) -> engine_render.Mesh needs { Gl } fails { engine_render.RenderError } {
+    engine_render.check_mesh(vertices, indices)?
+    let vertex_bytes = (vertices.len() * 4).to_i64()
+    let index_bytes = (indices.len() * 4).to_i64()
+    let buffer: u32 = 0
+    let object: u32 = 0
+    Gl.create_buffers(1, mut buffer)
+    errdefer Gl.delete_buffers(1, [buffer])
+    Gl.buffer_storage(buffer, vertex_bytes + index_bytes, .None, DYNAMIC_STORAGE)
+    Gl.buffer_write_f32(buffer, 0, vertex_bytes, vertices)
+    Gl.buffer_write_u32(buffer, vertex_bytes, index_bytes, indices)
+
+    Gl.create_vertex_arrays(1, mut object)
+    errdefer Gl.delete_vertex_arrays(1, [object])
+    Gl.vertex_array_vertex_buffer(object, 0, buffer, 0, (engine_render.VERTEX_FLOATS * 4).to_i32())
+    Gl.vertex_array_element_buffer(object, buffer)
+    // Position, normal and colour, then UV.
+    for attrib in 0u32..4u32 {
+        Gl.enable_vertex_array_attrib(object, attrib)
+        Gl.vertex_array_attrib_format(object, attrib, if attrib < 3 { 3 } else { 2 }, FLOAT, 0, attrib * 12)
+        Gl.vertex_array_attrib_binding(object, attrib, 0)
+    }
+    check_gl("mesh upload")?
+    engine_render.Mesh.from_raw(engine_render.RawMesh {
+        object
+        buffer
+        index_count: indices.len().to_u32()
+        index_offset: vertex_bytes.to_u64()
+    })
+}
+
+priv fn log_text(buf: [u8], len: i32) -> str {
+    let end = std.num.clamp(len.to_i64(), 0, buf.len().to_i64()).to_u64()
+    std.text.from_utf8_slice(buf[0..end]) ?? "driver log is not UTF-8"
+}
+
+/// Returns a compiled shader object; the caller deletes it.
+priv fn compile_stage(stage: u32, label: str, source: str) -> u32 needs { Gl } fails { engine_render.RenderError } {
+    let id = Gl.create_shader(stage)
+    errdefer Gl.delete_shader(id)
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(source) catch {
+            std.Malformed { .. } => fail engine_render.RenderError.Shader { log: "$label: source contains a NUL byte" }
+        }
+        Gl.shader_source(id, 1, [text.as_ptr()], .None)
+        Gl.compile_shader(id)
+    }
+    let ok: i32 = 0
+    Gl.get_shader(id, COMPILE_STATUS, mut ok)
+    if ok == 0 {
+        let buf: Vec<u8> = Vec.filled(LOG_CAP, 0u8)
+        let len: i32 = 0
+        Gl.get_shader_log(id, LOG_CAP.to_i32(), mut len, mut buf)
+        let log = log_text(buf, len)
+        fail engine_render.RenderError.Shader { log: "$label: $log" }
+    }
+    id
+}
+
+priv fn link(vert: str, frag: str) -> engine_render.Shader needs { Gl } fails { engine_render.RenderError } {
+    let vs = compile_stage(VERTEX_SHADER, "vertex", vert)?
+    defer Gl.delete_shader(vs)
+    let fs = compile_stage(FRAGMENT_SHADER, "fragment", frag)?
+    defer Gl.delete_shader(fs)
+    let program = Gl.create_program()
+    errdefer Gl.delete_program(program)
+    Gl.attach_shader(program, vs)
+    Gl.attach_shader(program, fs)
+    Gl.link_program(program)
+    let ok: i32 = 0
+    Gl.get_program(program, LINK_STATUS, mut ok)
+    if ok == 0 {
+        let buf: Vec<u8> = Vec.filled(LOG_CAP, 0u8)
+        let len: i32 = 0
+        Gl.get_program_log(program, LOG_CAP.to_i32(), mut len, mut buf)
+        let log = log_text(buf, len)
+        fail engine_render.RenderError.Shader { log: "link: $log" }
+    }
+    engine_render.Shader.from_raw(program)
+}
+
+priv fn upload_texture(size: engine_render.Size, rgba: [u8]) -> engine_render.Texture needs { Gl } fails { engine_render.RenderError } {
+    engine_render.check_texture(size, rgba)?
+    let (w, h) = (size.width.to_i32(), size.height.to_i32())
+    let levels: i32 = 1
+    while (std.num.max(w, h) >> levels) > 0 { levels += 1 }
+    let id: u32 = 0
+    Gl.create_textures(TEXTURE_2D, 1, mut id)
+    errdefer Gl.delete_textures(1, [id])
+    Gl.texture_storage(id, levels, SRGB8_ALPHA8, w, h)
+    Gl.texture_write(id, 0, 0, 0, w, h, RGBA, UNSIGNED_BYTE, rgba)
+    Gl.generate_mipmap(id)
+    Gl.texture_parameter(id, MIN_FILTER, LINEAR_MIPMAP_LINEAR)
+    check_gl("texture upload")?
+    engine_render.Texture.from_raw(id)
+}
+
+priv fn destroy_raw_target(t: engine_render.RawTarget) needs { Gl } {
+    Gl.delete_framebuffers(2, [t.draw_buffer, t.resolve_buffer])
+    Gl.delete_renderbuffers(2, [t.draw_color, t.draw_depth])
+    Gl.delete_textures(1, [t.color])
+}
+
+/// Drawing goes to multisampled renderbuffers; `resolve_target` smooths them into `color`.
+priv fn build_target(size: engine_render.Size) -> engine_render.Target needs { Gl } fails { engine_render.RenderError } {
+    let (w, h) = (size.width.to_i32(), size.height.to_i32())
+    let t = engine_render.RawTarget { size, draw_buffer: 0, draw_color: 0, draw_depth: 0, resolve_buffer: 0, color: 0 }
+    Gl.create_framebuffers(1, mut t.draw_buffer)
+    Gl.create_renderbuffers(1, mut t.draw_color)
+    Gl.create_renderbuffers(1, mut t.draw_depth)
+    Gl.create_framebuffers(1, mut t.resolve_buffer)
+    Gl.create_textures(TEXTURE_2D, 1, mut t.color)
+    errdefer destroy_raw_target(t)
+
+    Gl.renderbuffer_storage(t.draw_color, TARGET_SAMPLES, RGBA16F, w, h)
+    Gl.renderbuffer_storage(t.draw_depth, TARGET_SAMPLES, DEPTH_24, w, h)
+    Gl.framebuffer_renderbuffer(t.draw_buffer, COLOR_ATTACHMENT, RENDERBUFFER, t.draw_color)
+    Gl.framebuffer_renderbuffer(t.draw_buffer, DEPTH_ATTACHMENT, RENDERBUFFER, t.draw_depth)
+
+    Gl.texture_storage(t.color, 1, RGBA16F, w, h)
+    Gl.texture_parameter(t.color, MIN_FILTER, LINEAR.to_i32())
+    Gl.texture_parameter(t.color, WRAP_S, CLAMP_TO_EDGE)
+    Gl.texture_parameter(t.color, WRAP_T, CLAMP_TO_EDGE)
+    Gl.framebuffer_texture(t.resolve_buffer, COLOR_ATTACHMENT, t.color, 0)
+    check_gl("offscreen target")?
+    for buffer in [t.draw_buffer, t.resolve_buffer] {
+        let status = Gl.framebuffer_status(buffer, FRAMEBUFFER)
+        if status != FRAMEBUFFER_COMPLETE { fail engine_render.RenderError.Device { what: "offscreen target is incomplete", code: status } }
+    }
+    engine_render.Target.from_raw(t)
+}
+
+priv fn resolve_target(t: engine_render.RawTarget) needs { Gl } {
+    let (w, h) = (t.size.width.to_i32(), t.size.height.to_i32())
+    Gl.blit_framebuffer(t.draw_buffer, t.resolve_buffer, 0, 0, w, h, 0, 0, w, h, COLOR, LINEAR)
+}
+
+/// Points drawing at `framebuffer` (0 is the window) and clears it.
+priv fn start_pass(framebuffer: u32, size: engine_render.Size, clear: math.Vec3) needs { Gl } {
+    Gl.bind_framebuffer(FRAMEBUFFER, framebuffer)
+    Gl.viewport(0, 0, size.width.to_i32(), size.height.to_i32())
+    Gl.enable(DEPTH_TEST)
+    Gl.enable(CULL_FACE)
+    Gl.clear_color(clear.x, clear.y, clear.z, 1.0)
+    Gl.clear(COLOR_AND_DEPTH)
+}

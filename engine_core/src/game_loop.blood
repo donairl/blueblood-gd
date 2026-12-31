@@ -1,0 +1,43 @@
+namespace engine_core
+
+/// Fixed simulation steps per second.
+pub type Hz = u32 where self > 0 && self <= 1000
+
+/// The most steps one frame may run. After a longer stall the game loses the time instead of
+/// falling further behind on every frame.
+priv const MAX_STEPS: u64 = 8
+
+/// What to do for one displayed frame: run `steps` fixed steps, then draw `alpha` of the way from
+/// the previous step to the current one.
+@derive(Copy, Eq, Show)
+pub struct Frame { pub steps: u32, pub alpha: f32 }
+
+/// Turns uneven frame times into even simulation steps, so the simulation is the same at any
+/// refresh rate:
+///
+///     while game.next() is .Some(frame) {
+///         for _ in 0..frame.steps { .. }
+///         draw(frame.alpha)
+///     }
+pub struct GameLoop { priv step_ns: u64, priv last_ns: u64, priv owed_ns: u64 }
+
+pub fn GameLoop.start(rate: Hz) -> GameLoop needs { std.sys.Clock } {
+    let hz = rate.to_u64()
+    GameLoop { step_ns: (1_000_000_000 + hz / 2) / hz, last_ns: std.sys.Clock.now(), owed_ns: 0 }
+}
+
+/// The length of one step.
+pub fn GameLoop.step_ns(g: GameLoop) -> u64 { g.step_ns }
+
+/// The next frame, or `.None` once `Input` asks to quit.
+pub fn GameLoop.next(mut g: GameLoop) -> Option<Frame> needs { Input, std.sys.Clock } {
+    if Input.poll().quit { return .None }
+    let now = std.sys.Clock.now()
+    let owed = g.owed_ns + (now - g.last_ns)
+    g.last_ns = now
+    g.owed_ns = owed % g.step_ns
+    .Some(Frame {
+        steps: std.num.min(owed / g.step_ns, MAX_STEPS).to_u32()
+        alpha: g.owed_ns.to_f32() / g.step_ns.to_f32()
+    })
+}

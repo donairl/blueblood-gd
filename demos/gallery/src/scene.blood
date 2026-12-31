@@ -1,0 +1,126 @@
+namespace gallery
+
+pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
+pub const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
+pub const LAMBERT_FRAG: str = "demos/gallery/shaders/lambert.frag"
+pub const GLOW_FRAG: str = "demos/gallery/shaders/glow.frag"
+pub const PRESENT_FRAG: str = "demos/gallery/shaders/present.frag"
+pub const TILES: str = "demos/gallery/textures/tiles.png"
+pub const CRATE: str = "demos/gallery/textures/crate.png"
+
+priv const STEPS_PER_SECOND: engine_core.Hz = 60
+priv const TURN_NS: u64 = 12_000_000_000
+priv const BALLS: u32 = 6
+
+priv fn at(x: f32, y: f32, z: f32) -> engine_ecs.Transform { engine_ecs.Transform { translation: math.Vec3.new(x, y, z) } }
+
+priv fn scaled(t: engine_ecs.Transform, x: f32, y: f32, z: f32) -> engine_ecs.Transform {
+    engine_ecs.Transform { scale: math.Vec3.new(x, y, z), ..t }
+}
+
+pub struct Gallery {
+    priv world: engine_ecs.World
+    priv crate: engine_ecs.Entity
+    /// Carries the balls round; each ball only knows its place on it.
+    priv carousel: engine_ecs.Entity
+    priv ticks: u64
+}
+
+/// Loads the materials and lays out the scene: a tiled floor, a crate, a ring of balls that share
+/// one mesh and one shader, a lamp, and a crate behind the camera that should never be drawn.
+pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let white = math.Vec3.splat(1.0)
+    let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
+    let ball = assets.add_mesh(engine_render.sphere(24))?
+    let lambert = assets.load_shader(SURFACE_VERT, LAMBERT_FRAG)?
+    let glow = assets.load_shader(SURFACE_VERT, GLOW_FRAG)?
+    let plain = assets.add_white()?
+    let tiles_image = assets.load_texture(TILES)?
+    let crate_image = assets.load_texture(CRATE)?
+    let tiles = assets.add_material(engine_render.Material { shader: lambert, albedo: tiles_image })
+    let wood = assets.add_material(engine_render.Material { shader: lambert, albedo: crate_image })
+    let lamp = assets.add_material(engine_render.Material { shader: glow, albedo: plain, tint: math.Vec3.new(4.0, 2.6, 1.0) })
+
+    let world = engine_ecs.World.new(64)
+    let floor = world.spawn(scaled(at(0.0, -0.1, 0.0), 12.0, 0.2, 12.0))?
+    world.set_mesh(floor, box, tiles)?
+    let crate = world.spawn(scaled(at(0.0, 0.75, 0.0), 1.5, 1.5, 1.5))?
+    world.set_mesh(crate, box, wood)?
+    let light = world.spawn(scaled(at(0.0, 2.4, 0.0), 0.35, 0.35, 0.35))?
+    world.set_mesh(light, ball, lamp)?
+    let unseen = world.spawn(at(0.0, 1.0, 20.0))?
+    world.set_mesh(unseen, box, wood)?
+
+    let carousel = world.spawn(at(0.0, 0.5, 0.0))?
+    let colors = [
+        math.Vec3.new(0.80, 0.06, 0.05), math.Vec3.new(0.85, 0.45, 0.04), math.Vec3.new(0.20, 0.55, 0.08),
+        math.Vec3.new(0.04, 0.45, 0.55), math.Vec3.new(0.08, 0.14, 0.75), math.Vec3.new(0.50, 0.08, 0.55),
+    ]
+    for i in 0..BALLS {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() / BALLS.to_f32() * std.f32.TAU)
+        let e = world.spawn(at(sin * 2.4, 0.0, cos * 2.4))?
+        world.set_parent(e, .Some(carousel))?
+        world.set_mesh(e, ball, assets.add_material(engine_render.Material { shader: lambert, albedo: plain, tint: colors[i.to_u64()] }))?
+    }
+
+    let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 3.4, 7.2), rotation: math.Quat.from_rotation_x(-0.38) })?
+    world.set_camera(camera, engine_ecs.Camera {})?
+    let to_light = math.Vec3.new(0.5, 0.9, 0.55).normalize_or_zero()
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(1.0, 0.96, 0.9), ambient: 0.15 })?
+    Gallery { world, crate, carousel, ticks: 0 }
+}
+
+/// Advances one fixed step.
+pub fn Gallery.step(mut g: Gallery, step_ns: u64) fails { engine_ecs.EcsError } {
+    g.ticks += 1
+    let angle = (g.ticks * step_ns % TURN_NS).to_f32() / TURN_NS.to_f32() * std.f32.TAU
+    g.world.begin_step()
+    for e in [g.crate, g.carousel] {
+        let spin = if e == g.crate { -angle } else { angle }
+        let pose = g.world.transform(e)?
+        g.world.set_transform(e, engine_ecs.Transform { rotation: math.Quat.from_rotation_y(spin), ..pose })?
+    }
+}
+
+/// Draws the scene into `target` in linear HDR, then shows that in the window. Returns how many
+/// meshes were in view.
+priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, show: engine_render.ShaderHandle, target: engine_render.Target, alpha: f32) -> u64 needs { engine_render.Renderer } {
+    engine_render.Renderer.begin_pass(target, math.Vec3.new(0.03, 0.045, 0.07))
+    scene.place(g.world, alpha)
+    let drawn = assets.draw(g.world, mut scene, target.raw.size.aspect())
+    engine_render.Renderer.begin_frame(math.Vec3.ZERO)
+    assets.draw_fullscreen(show, target)
+    drawn
+}
+
+/// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a second to
+/// that PNG file.
+pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let assets = engine_render.Assets.new()
+    defer engine_render.Assets.destroy(move assets)
+    let g = Gallery.new(mut assets)?
+    let show = assets.load_shader(FULLSCREEN_VERT, PRESENT_FRAG)?
+    let target = engine_render.Renderer.create_target(engine_render.Renderer.window_size())?
+    defer engine_render.Renderer.destroy_target(move target)
+    let scene = engine_core.Scene.new()
+    let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+
+    if shot is .Some(path) {
+        for _ in 0..STEPS_PER_SECOND { g.step(game.step_ns())? }
+        let _ = g.draw(mut scene, assets, show, target, 1.0)
+        std.sys.Fs.write(path, engine_render.capture_png()?)?
+        return
+    }
+    while game.next() is .Some(frame) {
+        for _ in 0..frame.steps { g.step(game.step_ns())? }
+        let size = engine_render.Renderer.window_size()
+        if size != target.raw.size {
+            // The new one first: if it fails, `target` is still there for its `defer` to free.
+            let fresh = engine_render.Renderer.create_target(size)?
+            engine_render.Renderer.destroy_target(std.mem.replace(mut target, move fresh))
+        }
+        let _ = g.draw(mut scene, assets, show, target, frame.alpha)
+        engine_render.Renderer.present()
+    }
+}

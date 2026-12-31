@@ -1,0 +1,53 @@
+namespace engine_math
+
+/// The six planes bounding what a camera sees, each `(normal, distance)` with a unit normal
+/// pointing inwards: a point `p` is on the inner side when `normal.dot(p) + distance >= 0`.
+pub struct Frustum { priv planes: [math.Vec4; 6] }
+
+priv fn unit_plane(p: math.Vec4) -> math.Vec4 {
+    let len = p.truncate().length()
+    // A projection with no plane on this side (an infinite far plane) gives a zero normal, which
+    // must not cull anything.
+    if len > 0.0 { p.scale(1.0 / len) } else { math.Vec4.new(0.0, 0.0, 0.0, 1.0) }
+}
+
+/// Extracts the world-space planes of `projection.mul(view)`. The projection must map depth to
+/// `[-1, 1]`, like `math.Mat4.perspective_rh_no` and `orthographic_rh_no` (OpenGL).
+pub fn Frustum.from_view_proj_no(m: math.Mat4) -> Frustum {
+    let rows = m.transpose()
+    let w = rows.w_axis
+    Frustum {
+        planes: [
+            unit_plane(w.add(rows.x_axis)),
+            unit_plane(w.sub(rows.x_axis)),
+            unit_plane(w.add(rows.y_axis)),
+            unit_plane(w.sub(rows.y_axis)),
+            unit_plane(w.add(rows.z_axis)),
+            unit_plane(w.sub(rows.z_axis)),
+        ]
+    }
+}
+
+/// Whether any of a sphere may be visible. Never false for a visible sphere; it can be true for one
+/// just outside an edge or corner, where no single plane separates it.
+pub fn Frustum.intersects_sphere(f: Frustum, center: math.Vec3, radius: f32) -> bool {
+    for p in f.planes {
+        if p.truncate().dot(center) + p.w < -radius { return false }
+    }
+    true
+}
+
+/// Whether any of a box may be visible, as conservative as `intersects_sphere`. An empty box never is.
+pub fn Frustum.intersects_aabb(f: Frustum, b: math.Aabb) -> bool {
+    if b.is_empty() { return false }
+    for p in f.planes {
+        // The corner furthest along the plane's normal: if that one is outside, they all are.
+        let corner = math.Vec3.new(
+            if p.x >= 0.0 { b.max.x } else { b.min.x },
+            if p.y >= 0.0 { b.max.y } else { b.min.y },
+            if p.z >= 0.0 { b.max.z } else { b.min.z },
+        )
+        if p.truncate().dot(corner) + p.w < 0.0 { return false }
+    }
+    true
+}

@@ -1,0 +1,151 @@
+/// Property tests for the `math` operations the engine relies on: inverses, quaternions, hierarchies.
+/// Error bounds scale with the inputs, so they hold for every draw and not just friendly ones.
+namespace engine_math
+
+priv const TRIALS: u64 = 32
+
+/// Uniform in `[lo, hi]`.
+priv fn draw_f32(mut t: std.Tape, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (t.pick(1_000_001).to_f32() / 1_000_000.0) }
+
+priv fn draw_vec3(mut t: std.Tape, reach: f32) -> math.Vec3 {
+    let x = draw_f32(mut t, -reach, reach)
+    let y = draw_f32(mut t, -reach, reach)
+    let z = draw_f32(mut t, -reach, reach)
+    math.Vec3.new(x, y, z)
+}
+
+/// A unit vector.
+priv fn draw_dir(mut t: std.Tape) -> math.Vec3 { draw_vec3(mut t, 1.0).try_normalize() ?? math.Vec3.new(0.0, 1.0, 0.0) }
+
+priv fn draw_quat(mut t: std.Tape) -> math.Quat {
+    let axis = draw_dir(mut t)
+    math.Quat.from_axis_angle(axis, draw_f32(mut t, -std.f32.TAU, std.f32.TAU))
+}
+
+/// A scale factor in `[0.25, 4]`, mirrored half of the time.
+priv fn draw_scale(mut t: std.Tape) -> f32 {
+    let s = draw_f32(mut t, 0.25, 4.0)
+    if t.pick(2) == 1 { -s } else { s }
+}
+
+priv fn draw_transform(mut t: std.Tape) -> math.Transform {
+    let sx = draw_scale(mut t)
+    let sy = draw_scale(mut t)
+    let sz = draw_scale(mut t)
+    let rotation = draw_quat(mut t)
+    math.Transform.from_scale_rotation_translation(math.Vec3.new(sx, sy, sz), rotation, draw_vec3(mut t, 100.0))
+}
+
+priv fn columns(m: math.Mat4) -> [math.Vec4; 4] { [m.x_axis, m.y_axis, m.z_axis, m.w_axis] }
+
+priv fn largest(m: math.Mat4) -> f32 {
+    let top: f32 = 0.0
+    for c in columns(m) {
+        for v in [c.x, c.y, c.z, c.w] { top = std.f32.max(top, v.abs()) }
+    }
+    top
+}
+
+/// The largest difference between matching entries.
+priv fn distance(a: math.Mat4, b: math.Mat4) -> f32 {
+    let (ca, cb) = (columns(a), columns(b))
+    let top: f32 = 0.0
+    for i in 0..4u64 {
+        let d = ca[i].sub(cb[i])
+        for v in [d.x, d.y, d.z, d.w] { top = std.f32.max(top, v.abs()) }
+    }
+    top
+}
+
+priv fn assert_inverts(m: math.Mat4) {
+    let inv = m.try_inverse()
+    assert inv is .Some(_)
+    if inv is .Some(i) {
+        // Each entry of the product sums four terms of size at most |m| |i|.
+        let bound = 16.0 * std.f32.EPSILON * std.f32.max(1.0, largest(m) * largest(i))
+        assert distance(m.mul(i), math.Mat4.IDENTITY) <= bound
+        assert distance(i.mul(m), math.Mat4.IDENTITY) <= bound
+    }
+}
+
+test "an inverse undoes model and camera matrices on both sides" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        assert_inverts(draw_transform(mut t).to_mat4())
+        let eye = draw_vec3(mut t, 50.0)
+        let dir = draw_dir(mut t)
+        let view = math.Mat4.look_to_rh(eye, dir, draw_dir(mut t))
+        assert_inverts(view)
+        assert_inverts(math.Mat4.perspective_rh_no(draw_f32(mut t, 0.3, 2.0), draw_f32(mut t, 0.5, 3.0), 0.1, 100.0))
+    }
+}
+
+test "a flattened transform has no inverse" (seed: u64, mut t: std.Tape) {
+    let flat = math.Transform.from_scale_rotation_translation(math.Vec3.new(2.0, 0.0, 3.0), math.Quat.IDENTITY, draw_vec3(mut t, 10.0))
+    assert flat.try_inverse() is .None
+    assert flat.to_mat4().try_inverse() is .None
+}
+
+test "normalizing gives a unit quaternion at any magnitude" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        let magnitude = std.f32.pow(10.0, draw_f32(mut t, -30.0, 30.0))
+        let v = draw_vec3(mut t, 1.0)
+        let q = math.Quat.from_xyzw(v.x * magnitude, v.y * magnitude, v.z * magnitude, draw_f32(mut t, 0.1, 1.0) * magnitude)
+        let n = q.try_normalize()
+        assert n is .Some(_)
+        if n is .Some(u) { assert (u.length() - 1.0).abs() <= 4.0 * std.f32.EPSILON }
+    }
+    assert math.Quat.ZERO.try_normalize() is .None
+}
+
+test "quaternions rotate rigidly and compose like matrices" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        let a = draw_quat(mut t)
+        let b = draw_quat(mut t)
+        let p = draw_vec3(mut t, 100.0)
+        let bound = 32.0 * std.f32.EPSILON * std.f32.max(1.0, p.length())
+        let both = a.mul(b).mul_vec3(p)
+        assert (both.length() - p.length()).abs() <= bound
+        assert both.distance(a.mul_vec3(b.mul_vec3(p))) <= bound
+        assert both.distance(a.to_mat4().mul(b.to_mat4()).transform_point3(p)) <= bound
+        assert a.inverse().mul_vec3(a.mul_vec3(p)).distance(p) <= bound
+    }
+}
+
+test "a world transform equals walking up its parents" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        let p = draw_vec3(mut t, 10.0)
+        let world = math.Transform.IDENTITY
+        let chain: Vec<math.Transform> = []
+        // The furthest any point this size can end up, which is what rounding error scales with.
+        let reach: f32 = 20.0
+        for _ in 0..1 + t.pick(8) {
+            let local = draw_transform(mut t)
+            world = world.mul(local)
+            chain.push(local)
+            reach = reach * 4.0 + 175.0
+        }
+        let walked = p
+        let i = chain.len()
+        while i > 0 {
+            i -= 1
+            walked = chain[i].transform_point3(walked)
+        }
+        let bound = 64.0 * std.f32.EPSILON * reach
+        assert world.transform_point3(p).distance(walked) <= bound
+        assert world.to_mat4().transform_point3(p).distance(walked) <= bound
+    }
+}
+
+test "a parent's inverse recovers the child's local transform" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        let parent = draw_transform(mut t)
+        let local = draw_transform(mut t)
+        let inverse = parent.try_inverse()
+        assert inverse is .Some(_)
+        if inverse is .Some(up) {
+            let back = up.mul(parent.mul(local)).to_mat4()
+            let bound = 32.0 * std.f32.EPSILON * largest(up.to_mat4()) * largest(parent.to_mat4()) * largest(local.to_mat4())
+            assert distance(back, local.to_mat4()) <= bound
+        }
+    }
+}

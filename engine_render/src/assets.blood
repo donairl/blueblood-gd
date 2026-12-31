@@ -1,0 +1,131 @@
+namespace engine_render
+
+@derive(Copy, Eq, Show)
+pub struct ShaderHandle { priv index: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct TextureHandle { priv index: u64 }
+
+/// How a surface looks: a shader and what to feed it.
+@derive(Copy)
+pub struct Material {
+    pub shader: ShaderHandle
+    pub albedo: TextureHandle
+    /// Linear RGB that multiplies the texture. Values above 1 glow in an HDR target.
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+/// Owns every GPU resource a scene uses and turns the ECS's handles into them. Linear, so it must
+/// end in `Assets.destroy`, which frees them all.
+pub linear struct Assets {
+    priv meshes: Vec<Mesh>
+    /// By mesh: a sphere around it in its own space, for culling.
+    priv bounds: Vec<engine_math.Sphere>
+    priv shaders: Vec<Shader>
+    priv textures: Vec<Texture>
+    priv materials: Vec<Material>
+}
+
+pub fn Assets.new() -> Assets {
+    Assets {
+        meshes: Vec.new_linear<Mesh>()
+        bounds: []
+        shaders: Vec.new_linear<Shader>()
+        textures: Vec.new_linear<Texture>()
+        materials: []
+    }
+}
+
+pub fn Assets.destroy(move a: Assets) needs { Renderer } {
+    let Assets { meshes, shaders, textures, .. } = move a
+    Vec.drain_with(move meshes) { move m => Renderer.destroy_mesh(move m) }
+    Vec.drain_with(move shaders) { move s => Renderer.destroy_shader(move s) }
+    Vec.drain_with(move textures) { move t => Renderer.destroy_texture(move t) }
+}
+
+/// A sphere around every vertex, centred on their bounding box.
+priv fn bounds_of(vertices: [f32]) -> engine_math.Sphere {
+    let box = math.Aabb.EMPTY
+    let count = vertices.len() / VERTEX_FLOATS
+    for i in 0..count { box = box.expand(position_at(vertices, i)) }
+    let center = box.center()
+    let radius: f32 = 0.0
+    for i in 0..count { radius = std.f32.max(radius, position_at(vertices, i).distance(center)) }
+    engine_math.Sphere { center, radius }
+}
+
+priv fn position_at(vertices: [f32], i: u64) -> math.Vec3 {
+    let at = i * VERTEX_FLOATS
+    math.Vec3.new(vertices[at], vertices[at + 1], vertices[at + 2])
+}
+
+pub fn Assets.add_mesh(mut a: Assets, data: MeshData) -> engine_ecs.MeshHandle needs { Renderer } fails { RenderError } {
+    let mesh = Renderer.create_mesh(data.vertices, data.indices)?
+    a.meshes.push_linear(move mesh)
+    a.bounds.push(bounds_of(data.vertices))
+    engine_ecs.MeshHandle { index: (a.bounds.len() - 1).to_u32() }
+}
+
+/// Compiles the GLSL files at `vert` and `frag`.
+pub fn Assets.load_shader(mut a: Assets, vert: str, frag: str) -> ShaderHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
+    let vert_text = std.sys.Fs.read_text(vert)?
+    let frag_text = std.sys.Fs.read_text(frag)?
+    let shader = Renderer.create_shader(vert_text, frag_text)?
+    a.shaders.push_linear(move shader)
+    ShaderHandle { index: a.shaders.len_linear() - 1 }
+}
+
+pub fn Assets.add_texture(mut a: Assets, size: Size, rgba: [u8]) -> TextureHandle needs { Renderer } fails { RenderError } {
+    let texture = Renderer.create_texture(size, rgba)?
+    a.textures.push_linear(move texture)
+    TextureHandle { index: a.textures.len_linear() - 1 }
+}
+
+/// One white pixel, for materials that are a plain tint.
+pub fn Assets.add_white(mut a: Assets) -> TextureHandle needs { Renderer } fails { RenderError } {
+    a.add_texture(Size { width: 1, height: 1 }, [255u8, 255u8, 255u8, 255u8])?
+}
+
+/// Decodes the image file at `path`: PNG, JPEG and the other formats `image` reads.
+pub fn Assets.load_texture(mut a: Assets, path: str) -> TextureHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let picture = image.decode(bytes, image.Caps {}) catch { e => fail RenderError.Invalid { what: "$path: $e" } }
+    let (.Some(width), .Some(height)) = (Extent.check(picture.w), Extent.check(picture.h)) else {
+        fail RenderError.Invalid { what: "$path: ${picture.w} x ${picture.h} is not a usable size" }
+    }
+    a.add_texture(Size { width, height }, picture.pixels)?
+}
+
+pub fn Assets.add_material(mut a: Assets, m: Material) -> engine_ecs.MaterialHandle {
+    a.materials.push(m)
+    engine_ecs.MaterialHandle { index: (a.materials.len() - 1).to_u32() }
+}
+
+/// Draws what the world's camera sees into the current pass, and returns how many meshes that was.
+/// Call `scene.place` first. Traps `bounds_check` if an entity's handles are not from these assets.
+pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) -> u64 needs { Renderer } {
+    let .Some(view) = scene.view(w, aspect) else { return 0 }
+    Renderer.set_frame(FrameParams {
+        view_proj: view.view_proj
+        to_light: view.to_light
+        ambient: view.light.ambient
+        light_color: view.light.color
+    })
+    let items = scene.cull(w, view, a.bounds).to_vec()
+    for item in items {
+        let model = scene.world_of(w, item.entity) ?? math.Transform.IDENTITY
+        let material = a.materials[item.material.index.to_u64()]
+        Renderer.draw(
+            a.meshes.view_linear()[item.mesh.index.to_u64()],
+            a.shaders.view_linear()[material.shader.index],
+            a.textures.view_linear()[material.albedo.index],
+            ObjectParams { model: model.to_mat4(), tint: material.tint },
+        )
+    }
+    items.len()
+}
+
+/// Runs a full-screen shader over the current pass, reading `source`.
+pub fn Assets.draw_fullscreen(a: Assets, h: ShaderHandle, source: Target) needs { Renderer } {
+    Renderer.draw_fullscreen(a.shaders.view_linear()[h.index], source)
+}

@@ -1,0 +1,93 @@
+namespace engine_math
+
+/// A camera described by its own axes. The tests place points with these, never with the matrix
+/// under test, so a wrong plane cannot agree with itself.
+@derive(Copy)
+priv struct Camera {
+    eye: math.Vec3
+    right: math.Vec3
+    up: math.Vec3
+    forward: math.Vec3
+    fov_y: f32
+    aspect: f32
+    near: f32
+    far: f32
+}
+
+priv fn draw_camera(mut t: std.Tape) -> Camera {
+    let forward = draw_dir(mut t)
+    // Any direction that is not parallel to `forward` works as an up hint.
+    let hint = if forward.y.abs() > 0.9 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+    let right = forward.cross(hint).normalize_or_zero()
+    Camera {
+        eye: draw_vec3(mut t, 50.0)
+        right
+        up: right.cross(forward)
+        forward
+        fov_y: draw_f32(mut t, 0.3, 2.0)
+        aspect: draw_f32(mut t, 0.5, 3.0)
+        near: 0.5
+        far: 100.0
+    }
+}
+
+priv fn frustum_of(c: Camera) -> Frustum {
+    let view = math.Mat4.look_to_rh(c.eye, c.forward, c.up)
+    Frustum.from_view_proj_no(math.Mat4.perspective_rh_no(c.fov_y, c.aspect, c.near, c.far).mul(view))
+}
+
+/// The point at `depth` along the view axis, `u` and `v` across it; the picture spans `[-1, 1]`.
+priv fn Camera.point(c: Camera, u: f32, v: f32, depth: f32) -> math.Vec3 {
+    let half = depth * std.f32.tan(c.fov_y * 0.5)
+    c.eye.add(c.forward.scale(depth)).add(c.right.scale(u * half * c.aspect)).add(c.up.scale(v * half))
+}
+
+test "a point is visible exactly when it is in the picture" (seed: u64, mut t: std.Tape) {
+    let c = draw_camera(mut t)
+    let f = frustum_of(c)
+    for u in [-1.01f32, -0.99f32, 0.0f32, 0.99f32, 1.01f32] {
+        for v in [-1.01f32, -0.99f32, 0.0f32, 0.99f32, 1.01f32] {
+            for depth in [-5.0f32, 0.49f32, 0.51f32, 20.0f32, 99.0f32, 101.0f32] {
+                let inside = u.abs() < 1.0 && v.abs() < 1.0 && depth > c.near && depth < c.far
+                let p = c.point(u, v, depth)
+                assert f.intersects_sphere(p, 0.0) == inside
+                assert f.intersects_aabb(math.Aabb.new(p, p)) == inside
+            }
+        }
+    }
+}
+
+test "nothing touching a visible point is culled" (seed: u64, mut t: std.Tape) {
+    let c = draw_camera(mut t)
+    let f = frustum_of(c)
+    for _ in 0..TRIALS {
+        let u = draw_f32(mut t, -0.99, 0.99)
+        let v = draw_f32(mut t, -0.99, 0.99)
+        let seen = c.point(u, v, draw_f32(mut t, 0.51, 99.0))
+        let radius = draw_f32(mut t, 0.01, 200.0)
+        assert f.intersects_sphere(seen.add(draw_dir(mut t).scale(radius * 0.99)), radius)
+        let low = draw_vec3(mut t, 100.0).abs()
+        let high = draw_vec3(mut t, 100.0).abs()
+        assert f.intersects_aabb(math.Aabb.new(seen.sub(low), seen.add(high)))
+    }
+}
+
+test "things wholly behind the camera or past the far plane are culled" (seed: u64, mut t: std.Tape) {
+    let c = draw_camera(mut t)
+    let f = frustum_of(c)
+    let radius = draw_f32(mut t, 0.1, 50.0)
+    for depth in [c.near - radius * 1.01, c.far + radius * 1.01] {
+        let center = c.eye.add(c.forward.scale(depth))
+        assert !f.intersects_sphere(center, radius)
+        // The largest box that fits inside that sphere.
+        let half = math.Vec3.splat(radius / 1.7321)
+        assert !f.intersects_aabb(math.Aabb.new(center.sub(half), center.add(half)))
+    }
+    assert !f.intersects_aabb(math.Aabb.EMPTY)
+}
+
+test "a missing plane culls nothing" {
+    // Rows x, y and z are zero, so every plane is `w = 1`, which has no direction.
+    let f = Frustum.from_view_proj_no(math.Mat4.from_scale(math.Vec3.splat(0.0)))
+    assert f.intersects_sphere(math.Vec3.splat(1.0e6), 0.0)
+}

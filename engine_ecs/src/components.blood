@@ -1,0 +1,36 @@
+namespace engine_ecs
+
+/// Where an entity is relative to its parent: scale first, then rotation, then translation.
+/// `math.Transform` is the matrix form, which world transforms use.
+@derive(Copy, Eq)
+pub struct Transform {
+    pub translation: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rotation: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub scale: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+pub fn Transform.to_affine(t: Transform) -> math.Transform {
+    math.Transform.from_scale_rotation_translation(t.scale, t.rotation, t.translation)
+}
+
+/// An index into whatever table of meshes the application keeps. GPU meshes are linear and stay with
+/// their owner, so components only name them.
+@derive(Copy, Eq, Show)
+pub struct MeshHandle { pub index: u32 }
+
+/// An index into the application's materials, like `MeshHandle`.
+@derive(Copy, Eq, Show)
+pub struct MaterialHandle { pub index: u32 }
+
+/// A directional light shining along its entity's -Z axis.
+@derive(Copy, Eq)
+pub struct Light { pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub ambient: f32 = 0.0 }
+
+/// Vertical field of view in radians.
+pub type FovY = f32 where self > 0.0 && self < 3.1
+
+pub type Distance = f32 where self > 0.0
+
+/// A perspective camera looking along its entity's -Z axis.
+@derive(Copy, Eq)
+pub struct Camera { pub fov_y: FovY = 0.8, pub near: Distance = 0.1, pub far: Distance = 100.0 }

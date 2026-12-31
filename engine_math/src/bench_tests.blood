@@ -1,0 +1,76 @@
+/// `blood bench engine_math`: each SIMD kernel beside the scalar loop it replaces, 1024 items a step.
+namespace engine_math
+
+priv const ITEMS: u64 = 1024
+
+priv fn sample() -> math.Transform {
+    math.Transform.from_scale_rotation_translation(math.Vec3.new(1.5, 0.7, 2.0), math.Quat.from_rotation_y(0.8), math.Vec3.new(3.0, -4.0, 5.0))
+}
+
+priv fn sample_points() -> Vec3s {
+    let points = Vec3s.new()
+    for i in 0..ITEMS { points.push(math.Vec3.new(i.to_f32() * 0.37, 3.0 - i.to_f32(), i.to_f32() * 0.5)) }
+    points
+}
+
+pub fn bench_points_simd(mut b: std.perf.Bencher) -> u64 {
+    let (m, points, out) = (sample(), sample_points(), sample_points())
+    while b.step() { transform_points(m, points, mut out) }
+    out.get(7).x.to_bits().to_u64()
+}
+
+pub fn bench_points_scalar(mut b: std.perf.Bencher) -> u64 {
+    let (m, points, out) = (sample(), sample_points(), sample_points())
+    while b.step() {
+        out.clear()
+        for i in 0..points.len() { out.push(m.transform_point3(points.get(i))) }
+    }
+    out.get(7).x.to_bits().to_u64()
+}
+
+pub fn bench_mat4s_simd(mut b: std.perf.Bencher) -> u64 {
+    let left = sample().to_mat4()
+    let rights = Vec.filled(ITEMS, left)
+    let out: Vec<math.Mat4> = []
+    while b.step() { mul_mat4s(left, rights, mut out) }
+    out[7].x_axis.x.to_bits().to_u64()
+}
+
+pub fn bench_mat4s_scalar(mut b: std.perf.Bencher) -> u64 {
+    let left = sample().to_mat4()
+    let rights = Vec.filled(ITEMS, left)
+    let out: Vec<math.Mat4> = []
+    while b.step() {
+        out.clear()
+        for m in rights { out.push(left.mul(m)) }
+    }
+    out[7].x_axis.x.to_bits().to_u64()
+}
+
+priv fn sample_spheres() -> (Frustum, Spheres) {
+    let spheres = Spheres.new()
+    for i in 0..ITEMS {
+        let a = i.to_f32()
+        spheres.push(Sphere { center: math.Vec3.new((a * 7.3) % 100.0 - 50.0, (a * 3.1) % 60.0 - 30.0, -((a * 5.7) % 150.0)), radius: 1.0 })
+    }
+    (Frustum.from_view_proj_no(math.Mat4.perspective_rh_no(0.8, 1.5, 0.1, 100.0)), spheres)
+}
+
+pub fn bench_cull_simd(mut b: std.perf.Bencher) -> u64 {
+    let (f, spheres) = sample_spheres()
+    let out: Vec<u32> = []
+    while b.step() { f.visible_spheres(spheres, mut out) }
+    out.len()
+}
+
+pub fn bench_cull_scalar(mut b: std.perf.Bencher) -> u64 {
+    let (f, spheres) = sample_spheres()
+    let out: Vec<u32> = []
+    while b.step() {
+        out.clear()
+        for i in 0..spheres.len() {
+            if f.intersects_sphere(spheres.centers.get(i), spheres.radii[i]) { out.push(i.to_u32()) }
+        }
+    }
+    out.len()
+}

@@ -1,0 +1,23 @@
+namespace engine_core
+
+@derive(Copy, Eq, Show)
+pub struct InputState { pub quit: bool = false }
+
+/// Host input, sampled once per frame.
+pub service Input {
+    fn poll() -> InputState;
+}
+
+priv fn new_counter() -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex(0u64) }
+
+/// Test input: asks to quit on poll number `frames + 1`, so a loop draws exactly `frames` frames.
+pub layer Input.QuitAfter(frames: u64): Input {
+    let polls: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
+    fn poll() -> InputState {
+        let n = polls.with_mutex { mut p =>
+            p += 1
+            p
+        }
+        InputState { quit: n > frames }
+    }
+}

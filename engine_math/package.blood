@@ -1,0 +1,5 @@
+Package {
+    name: "engine_math"
+    caps: []
+    deps: [Dep { name: "math", source: .Blood }]
+}

@@ -1,0 +1,122 @@
+namespace engine_render
+
+priv const WINDOW: Size = Size { width: 64, height: 48 }
+priv const RED: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+priv const BLUE: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+priv fn box() -> MeshData {
+    let c = math.Vec3.splat(1.0)
+    cube([c, c, c, c, c, c])
+}
+
+/// A 2 x 1 PNG and two shader files.
+priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let picture = image.Image { w: 2, h: 1, pixels: [255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8] }
+    std.sys.Fs.write("/two.png", image.png_encode(picture)?)?
+    std.sys.Fs.write("/s.vert", b"v")?
+    std.sys.Fs.write("/s.frag", b"f")?
+}
+
+test "uniform blocks have the layout the shaders declare" {
+    assert std.mem.size_of<FrameParams>() == 96
+    assert std.mem.size_of<ObjectParams>() == 80
+}
+
+test "each entity is drawn with its own mesh, shader, texture and tint" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()
+        defer Assets.destroy(move a)
+        // Creation order, so the headless names, are 1 to 6.
+        let cube_mesh = a.add_mesh(box())?
+        let ball_mesh = a.add_mesh(sphere(4))?
+        let first = a.load_shader("/s.vert", "/s.frag")?
+        let second = a.load_shader("/s.vert", "/s.frag")?
+        let white = a.add_white()?
+        let picture = a.load_texture("/two.png")?
+        let red = a.add_material(Material { shader: first, albedo: picture, tint: RED })
+        let blue = a.add_material(Material { shader: second, albedo: white, tint: BLUE })
+
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 5.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        let one = w.spawn(engine_ecs.Transform {})?
+        w.set_mesh(one, ball_mesh, red)?
+        let two = w.spawn(engine_ecs.Transform {})?
+        w.set_mesh(two, cube_mesh, blue)?
+        let behind = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 9.0) })?
+        w.set_mesh(behind, cube_mesh, red)?
+
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        Renderer.begin_frame(math.Vec3.ZERO)
+        assert a.draw(w, mut scene, 1.0) == 2
+        assert HeadlessStats.drawn() == [
+            DrawCall { mesh: 2, shader: 3, albedo: 6, tint: RED },
+            DrawCall { mesh: 1, shader: 4, albedo: 5, tint: BLUE },
+        ].to_vec()
+        w.despawn(one)?
+        scene.place(w, 1.0)
+        assert a.draw(w, mut scene, 1.0) == 1
+    }
+}
+
+priv fn load_everything() needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
+    let a = Assets.new()
+    defer Assets.destroy(move a)
+    let _ = a.add_mesh(box())?
+    let _ = a.load_shader("/s.vert", "/s.frag")?
+    let _ = a.load_texture("/two.png")?
+    let _ = a.add_white()?
+}
+
+test "a mesh's bounds hold it wherever it sits" {
+    let m = box()
+    for v in 0..m.vertices.len() / VERTEX_FLOATS { m.vertices[v * VERTEX_FLOATS] += 5.0 }
+    let s = bounds_of(m.vertices)
+    assert s.center == math.Vec3.new(5.0, 0.0, 0.0)
+    assert (s.radius - std.f32.sqrt(0.75)).abs() < 0.0001
+}
+
+test "whichever upload fails, everything before it is freed" (seed: u64) {
+    let fail_at = seed % 5
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, fail_at) } {
+        write_files()?
+        let failed = try { load_everything()?; false } catch { RenderError.OutOfMemory => true, _ => ? }
+        assert failed == (fail_at < 4)
+        let s = HeadlessStats.stats()
+        assert s.live == 0 && s.created == fail_at
+    }
+}
+
+priv fn is_invalid(r: Result<(), RenderError>) -> bool { r is .Err(.Invalid { .. }) }
+
+test "data that would read past a buffer is refused" {
+    let good = box()
+    check_mesh(good.vertices, good.indices)?
+    assert is_invalid(try check_mesh(good.vertices[0..20], [0u32, 0u32, 0u32]))
+    assert is_invalid(try check_mesh(good.vertices, good.indices[0..5]))
+    assert is_invalid(try check_mesh(good.vertices, [0u32, 1u32, 24u32]))
+    assert is_invalid(try check_mesh([], good.indices))
+    assert is_invalid(try check_texture(WINDOW, [0u8, 0u8, 0u8]))
+    check_texture(Size { width: 1, height: 1 }, [0u8, 0u8, 0u8, 0u8])?
+}
+
+test "a damaged texture file is refused by name" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        std.sys.Fs.write("/bad.png", b"not a picture")?
+        let a = Assets.new()
+        defer Assets.destroy(move a)
+        let what = try { let _ = a.load_texture("/bad.png")?; "" } catch { RenderError.Invalid { what } => what, _ => ? }
+        assert what.starts_with("/bad.png: ")
+        assert HeadlessStats.stats().created == 0
+    }
+}
+
+test "a capture is upright and the window's size" {
+    provide { Renderer.Headless(WINDOW, std.u64.MAX) } {
+        let picture = image.decode(capture_png()?, image.Caps {})?
+        assert picture.w == 64 && picture.h == 48
+        assert picture.pixels[0] == 0 && picture.pixels[46 * 64 * 4] == 0 && picture.pixels[47 * 64 * 4] == 255
+    }
+}

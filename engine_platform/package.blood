@@ -1,0 +1,13 @@
+Package {
+    name: "engine_platform"
+    caps: []
+    deps: [
+        Dep { name: "engine_core" }
+        Dep { name: "engine_render" }
+        Dep { name: "math", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["SDL_*", "gl*"]
+        linux: Link { libs: ["SDL3", "OpenGL"] }
+    }
+}

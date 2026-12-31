@@ -1,0 +1,168 @@
+namespace engine_ecs
+
+/// Most entities one `World` may hold.
+pub type Capacity = u32 where self > 0 && self <= 1_048_576
+
+/// An entity's transform now and at the previous fixed step, which rendering blends between.
+pub struct Motion { pub previous: Transform, pub current: Transform }
+
+/// The pose `alpha` of the way from the previous step to the current one.
+pub fn Motion.at(m: Motion, alpha: f32) -> Transform {
+    if alpha >= 1.0 { return m.current }
+    Transform {
+        translation: m.previous.translation.lerp(m.current.translation, alpha)
+        rotation: m.previous.rotation.nlerp(m.current.rotation, alpha)
+        scale: m.previous.scale.lerp(m.current.scale, alpha)
+    }
+}
+
+/// A handle that stops working when its entity is despawned, even if the slot is reused.
+@derive(Copy, Eq)
+pub struct Entity { priv key: std.SlotMap.Key<Motion> }
+
+/// Small and dense, and reused once the entity is gone.
+pub fn Entity.slot(e: Entity) -> u64 { e.key.raw() & 0xffff_ffff }
+
+@derive(Copy, Eq, Show)
+pub enum EcsError {
+    /// The world is at capacity.
+    Full
+    /// The entity was despawned.
+    Stale
+    /// An entity cannot be its own ancestor.
+    Cycle
+}
+
+/// Entities and their components, each component type in its own packed array (SoA). Every entity
+/// has a transform; the rest are optional.
+pub struct World {
+    priv capacity: u64
+    priv motions: std.SlotMap<Motion>
+    priv parents: Column<Entity>
+    /// `set_mesh` and `despawn` always change these two together, so their orders match.
+    priv meshes: Column<MeshHandle>
+    priv materials: Column<MaterialHandle>
+    priv lights: Column<Light>
+    priv cameras: Column<Camera>
+}
+
+pub fn World.new(capacity: Capacity) -> World {
+    World {
+        capacity: capacity.to_u64()
+        motions: std.SlotMap.new()
+        parents: Column.new()
+        meshes: Column.new()
+        materials: Column.new()
+        lights: Column.new()
+        cameras: Column.new()
+    }
+}
+
+pub fn World.len(w: World) -> u64 { w.motions.len() }
+
+pub fn World.contains(w: World, e: Entity) -> bool { w.motions.contains(e.key) }
+
+pub fn World.spawn(mut w: World, t: Transform) -> Entity fails { EcsError } {
+    if w.len() >= w.capacity { fail EcsError.Full }
+    Entity { key: w.motions.insert(Motion { previous: t, current: t }) }
+}
+
+/// Removes `e` and everything parented under it.
+// ponytail: scans every parent link once per removed entity; keep child lists if that gets hot.
+pub fn World.despawn(mut w: World, e: Entity) fails { EcsError } {
+    w.require(e)?
+    let doomed = [e].to_vec()
+    let next: u64 = 0
+    while next < doomed.len() {
+        let gone = doomed[next]
+        for i in 0..w.parents.len() {
+            if w.parents.items[i] == gone { doomed.push(w.parents.owners[i]) }
+        }
+        next += 1
+    }
+    for gone in doomed {
+        let _ = w.motions.remove(gone.key)
+        w.parents.remove(gone)
+        w.meshes.remove(gone)
+        w.materials.remove(gone)
+        w.lights.remove(gone)
+        w.cameras.remove(gone)
+    }
+}
+
+priv fn World.require(w: World, e: Entity) fails { EcsError } { if !w.contains(e) { fail EcsError.Stale } }
+
+pub fn World.transform(w: World, e: Entity) -> Transform fails { EcsError } {
+    let .Some(m) = w.motions.get_view(e.key) else { fail EcsError.Stale }
+    m.current
+}
+
+/// Moves `e` relative to its parent. Rendering glides there from the previous step's pose.
+pub fn World.set_transform(mut w: World, e: Entity, t: Transform) fails { EcsError } {
+    w.motions.update(e.key) { mut m => m.current = t } catch { NotFound { .. } => fail EcsError.Stale }
+}
+
+/// Starts a fixed step: what is current becomes the previous pose.
+pub fn World.begin_step(mut w: World) {
+    let motions = w.motions.values_mut()
+    for m in mut motions { m.previous = m.current }
+}
+
+/// Attaches `e` to `parent`, or detaches it with `.None`. Its transform is not adjusted, so it is
+/// reinterpreted relative to the new parent.
+pub fn World.set_parent(mut w: World, e: Entity, parent: Option<Entity>) fails { EcsError } {
+    w.require(e)?
+    let .Some(p) = parent else {
+        w.parents.remove(e)
+        return
+    }
+    w.require(p)?
+    let up = p
+    while true {
+        if up == e { fail EcsError.Cycle }
+        let .Some(above) = w.parent(up) else { break }
+        up = above
+    }
+    w.parents.set(e, p)
+}
+
+pub fn World.parent(w: World, e: Entity) -> Option<Entity> {
+    let .Some(at) = w.parents.index_of(e) else { return .None }
+    .Some(w.parents.items[at])
+}
+
+pub fn World.set_mesh(mut w: World, e: Entity, mesh: MeshHandle, material: MaterialHandle) fails { EcsError } {
+    w.require(e)?
+    w.meshes.set(e, mesh)
+    w.materials.set(e, material)
+}
+
+pub fn World.set_light(mut w: World, e: Entity, light: Light) fails { EcsError } {
+    w.require(e)?
+    w.lights.set(e, light)
+}
+
+pub fn World.set_camera(mut w: World, e: Entity, camera: Camera) fails { EcsError } {
+    w.require(e)?
+    w.cameras.set(e, camera)
+}
+
+/// Every entity's motion, packed. `index_of` gives an entity's place.
+pub fn World.motions(w: World) -> [Motion] { w.motions.values_view() }
+
+pub fn World.index_of(w: World, e: Entity) -> Option<u64> { w.motions.index_of(e.key) }
+
+/// The place in `motions` of the parent of the entity at place `i`.
+pub fn World.parent_index(w: World, i: u64) -> Option<u64> {
+    let .Some(p) = w.parent(Entity { key: w.motions.keys_view()[i] }) else { return .None }
+    w.index_of(p)
+}
+
+pub fn World.meshes(w: World) -> view Column<MeshHandle> { w.meshes }
+
+/// In the same order as `meshes`.
+pub fn World.materials(w: World) -> view Column<MaterialHandle> { w.materials }
+
+pub fn World.lights(w: World) -> view Column<Light> { w.lights }
+
+pub fn World.cameras(w: World) -> view Column<Camera> { w.cameras }

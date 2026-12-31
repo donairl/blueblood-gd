@@ -1,0 +1,11 @@
+Package {
+    name: "engine_render"
+    caps: []
+    deps: [
+        Dep { name: "engine_core" }
+        Dep { name: "engine_ecs" }
+        Dep { name: "engine_math" }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "math", source: .Blood }
+    ]
+}

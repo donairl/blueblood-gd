@@ -1,0 +1,33 @@
+namespace engine_math
+
+test "batched culling agrees with one at a time" (seed: u64, mut t: std.Tape) {
+    let f = frustum_of(draw_camera(mut t))
+    let out: Vec<u32> = []
+    for n in [0u64, 7u64, 8u64, 9u64, 100u64, 3u64] {
+        let spheres = Spheres.new()
+        let expected: Vec<u32> = []
+        for i in 0..n {
+            let s = Sphere { center: draw_vec3(mut t, 100.0), radius: draw_f32(mut t, 0.0, 30.0) }
+            spheres.push(s)
+            if f.intersects_sphere(s.center, s.radius) { expected.push(i.to_u32()) }
+        }
+        f.visible_spheres(spheres, mut out)
+        assert out == expected
+    }
+}
+
+test "a transformed sphere still holds everything, even sheared" (seed: u64, mut t: std.Tape) {
+    for _ in 0..TRIALS {
+        let s = Sphere { center: draw_vec3(mut t, 5.0), radius: draw_f32(mut t, 0.1, 5.0) }
+        // Two uneven scales with a rotation between them shear.
+        let m = draw_transform(mut t).mul(draw_transform(mut t))
+        let world = s.transformed(m)
+        for _ in 0..8u64 {
+            let p = s.center.add(draw_dir(mut t).scale(s.radius))
+            assert m.transform_point3(p).distance(world.center) <= world.radius * 1.00001 + 0.001
+        }
+        // Exact when nothing is sheared.
+        let even = math.Transform.from_scale_rotation_translation(math.Vec3.splat(3.0), draw_quat(mut t), math.Vec3.ZERO)
+        assert (s.transformed(even).radius - s.radius * 3.0).abs() <= s.radius * 0.00001
+    }
+}

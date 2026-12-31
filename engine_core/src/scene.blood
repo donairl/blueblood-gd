@@ -1,0 +1,105 @@
+namespace engine_core
+
+/// One mesh to draw.
+@derive(Copy)
+pub struct DrawItem { pub mesh: engine_ecs.MeshHandle, pub material: engine_ecs.MaterialHandle, pub entity: engine_ecs.Entity }
+
+/// What a camera sees and how it is lit.
+pub struct View {
+    pub view_proj: math.Mat4
+    /// Unit vector towards the light, in world space.
+    pub to_light: math.Vec3
+    pub light: engine_ecs.Light
+}
+
+/// Turns a `World` into a list of things to draw. It keeps its buffers, so reuse one `Scene` for
+/// every frame.
+pub struct Scene {
+    /// By place in `World.motions`.
+    priv worlds: Vec<math.Transform>
+    priv placed: Vec<bool>
+    priv path: Vec<u64>
+    priv spheres: engine_math.Spheres
+    priv visible: Vec<u32>
+    priv draws: Vec<DrawItem>
+}
+
+pub fn Scene.new() -> Scene {
+    Scene { worlds: [], placed: [], path: [], spheres: engine_math.Spheres.new(), visible: [], draws: [] }
+}
+
+/// Works out every entity's world transform, `alpha` of the way through the current step.
+pub fn Scene.place(mut s: Scene, w: engine_ecs.World, alpha: f32) {
+    let motions = w.motions()
+    s.worlds.clear()
+    s.placed.clear()
+    s.worlds.reserve(motions.len())
+    s.placed.reserve(motions.len())
+    for _ in 0..motions.len() {
+        s.worlds.push(math.Transform.IDENTITY)
+        s.placed.push(false)
+    }
+    for i in 0..motions.len() {
+        // Climb to the nearest ancestor that is already placed, then come back down. Each entity is
+        // placed once, whatever order parents and children are stored in.
+        let at = i
+        while !s.placed[at] {
+            s.path.push(at)
+            let .Some(up) = w.parent_index(at) else { break }
+            at = up
+        }
+        while s.path.len() > 0 {
+            let k = s.path[s.path.len() - 1]
+            s.path.truncate(s.path.len() - 1)
+            let local = motions[k].at(alpha).to_affine()
+            s.worlds[k] = if w.parent_index(k) is .Some(up) { s.worlds[up].mul(local) } else { local }
+            s.placed[k] = true
+        }
+    }
+}
+
+/// `e`'s world transform as of the last `place`, or `.None` for a stale handle.
+pub fn Scene.world_of(s: Scene, w: engine_ecs.World, e: engine_ecs.Entity) -> Option<math.Transform> {
+    let .Some(i) = w.index_of(e) else { return .None }
+    .Some(s.worlds[i])
+}
+
+/// The view from the world's first camera, lit by its first light. `.None` without a camera.
+/// Uses the world transforms of the last `place`.
+pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
+    if w.cameras().len() == 0 { return .None }
+    let cam = w.cameras().items()[0]
+    let eye = s.world_of(w, w.cameras().owners()[0]) ?? return .None
+    let proj = math.Mat4.perspective_rh_no(cam.fov_y, aspect, cam.near, cam.far)
+    let view = View {
+        view_proj: proj.mul(eye.inverse().to_mat4())
+        to_light: math.Vec3.new(0.0, 1.0, 0.0)
+        light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
+    }
+    if w.lights().len() > 0 {
+        view.light = w.lights().items()[0]
+        let from = s.world_of(w, w.lights().owners()[0]) ?? math.Transform.IDENTITY
+        view.to_light = from.z_axis.normalize_or_zero()
+    }
+    .Some(view)
+}
+
+/// Lists the meshes `view` may see. `bounds[i]` is the bounding sphere of `MeshHandle { index: i }`
+/// in its own space, and every mesh in the world needs one (`bounds_check` traps otherwise).
+/// Uses the world transforms of the last `place`.
+pub fn Scene.cull(mut s: Scene, w: engine_ecs.World, view: View, bounds: [engine_math.Sphere]) -> [DrawItem] from { s } {
+    let meshes = w.meshes().items()
+    let owners = w.meshes().owners()
+    s.spheres.clear()
+    for i in 0..meshes.len() {
+        let world = s.world_of(w, owners[i]) ?? math.Transform.IDENTITY
+        s.spheres.push(bounds[meshes[i].index.to_u64()].transformed(world))
+    }
+    engine_math.Frustum.from_view_proj_no(view.view_proj).visible_spheres(s.spheres, mut s.visible)
+    s.draws.clear()
+    for v in s.visible {
+        let i = v.to_u64()
+        s.draws.push(DrawItem { mesh: meshes[i], material: w.materials().items()[i], entity: owners[i] })
+    }
+    s.draws
+}

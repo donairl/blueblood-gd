@@ -1,0 +1,125 @@
+namespace engine_ecs
+
+priv fn at(x: f32) -> Transform { Transform { translation: math.Vec3.new(x, 0.0, 0.0) } }
+
+test "a despawned handle stays dead when its slot is reused" {
+    let w = World.new(8)
+    let old = w.spawn(at(1.0))?
+    w.set_mesh(old, MeshHandle { index: 1 }, MaterialHandle { index: 1 })?
+    w.despawn(old)?
+    let new = w.spawn(at(2.0))?
+    assert new.slot() == old.slot()
+    assert w.contains(new) && !w.contains(old)
+    assert w.meshes().len() == 0 && w.meshes().get_view(old) is .None && w.meshes().get_view(new) is .None
+    assert (try w.transform(old)) is .Err(EcsError.Stale)
+    assert (try w.set_transform(old, at(3.0))) is .Err(EcsError.Stale)
+    assert (try w.set_mesh(old, MeshHandle { index: 1 }, MaterialHandle { index: 1 })) is .Err(EcsError.Stale)
+    assert (try w.set_parent(new, .Some(old))) is .Err(EcsError.Stale)
+    assert (try w.despawn(old)) is .Err(EcsError.Stale)
+    assert w.transform(new)?.translation.x == 2.0
+}
+
+test "capacity is a hard limit that despawning frees" {
+    let w = World.new(2)
+    let a = w.spawn(at(0.0))?
+    let _ = w.spawn(at(0.0))?
+    assert (try w.spawn(at(0.0))) is .Err(EcsError.Full)
+    w.despawn(a)?
+    let _ = w.spawn(at(0.0))?
+    assert w.len() == 2
+    assert Capacity.check(0u32) is .None
+    assert Capacity.check(1_048_577u32) is .None
+}
+
+test "parent links refuse cycles and despawn takes the whole subtree" {
+    let w = World.new(8)
+    let root = w.spawn(at(0.0))?
+    let arm = w.spawn(at(1.0))?
+    let hand = w.spawn(at(2.0))?
+    let other = w.spawn(at(3.0))?
+    w.set_parent(arm, .Some(root))?
+    w.set_parent(hand, .Some(arm))?
+    w.set_parent(other, .Some(root))?
+    assert (try w.set_parent(root, .Some(hand))) is .Err(EcsError.Cycle)
+    assert (try w.set_parent(arm, .Some(arm))) is .Err(EcsError.Cycle)
+    assert w.parent(root) is .None
+    w.set_parent(other, .None)?
+    w.despawn(arm)?
+    assert w.contains(root) && w.contains(other) && !w.contains(arm) && !w.contains(hand)
+    w.despawn(root)?
+    assert w.len() == 1
+}
+
+test "a step blends from the previous pose to the current one" {
+    let w = World.new(1)
+    let e = w.spawn(at(2.0))?
+    assert w.motions()[0].at(0.0).translation.x == 2.0
+    w.begin_step()
+    w.set_transform(e, at(4.0))?
+    let m = w.motions()[0]
+    assert m.at(0.0).translation.x == 2.0
+    assert m.at(0.5).translation.x == 3.0
+    assert m.at(1.0) == at(4.0)
+    w.begin_step()
+    assert w.motions()[0].at(0.0).translation.x == 4.0
+}
+
+/// What the test expects of one live entity.
+@derive(Copy)
+priv struct Expected { entity: Entity, x: f32, mesh: Option<u32>, lit: bool }
+
+priv fn assert_agrees(w: World, model: [Expected], dead: [Entity]) {
+    assert w.len() == model.len()
+    let meshes: u64 = 0
+    let lights: u64 = 0
+    for m in model {
+        let i = w.index_of(m.entity)
+        assert i is .Some(_)
+        if i is .Some(k) { assert w.motions()[k].current.translation.x == m.x }
+        if m.lit { lights += 1 }
+        assert w.lights().index_of(m.entity).is_some() == m.lit
+        let found = w.meshes().index_of(m.entity)
+        assert found.is_some() == m.mesh.is_some()
+        if found is .Some(k) {
+            meshes += 1
+            assert m.mesh == .Some(w.meshes().items()[k].index)
+            // The two columns `set_mesh` writes line up.
+            assert w.materials().owners()[k] == m.entity
+            assert m.mesh == .Some(w.materials().items()[k].index)
+        }
+    }
+    assert w.meshes().len() == meshes && w.materials().len() == meshes && w.lights().len() == lights
+    for e in dead { assert !w.contains(e) && w.meshes().index_of(e) is .None && w.lights().index_of(e) is .None }
+}
+
+test "any run of edits matches a plain list" (seed: u64, mut t: std.Tape) {
+    let w = World.new(16)
+    let model: Vec<Expected> = []
+    let dead: Vec<Entity> = []
+    for step in 0..200u32 {
+        let x = step.to_f32()
+        let action = t.pick(6)
+        if action <= 1 {
+            let spawned = try w.spawn(at(x))
+            if spawned is .Ok(entity) { model.push(Expected { entity, x, mesh: .None, lit: false }) } else { assert model.len() == 16 }
+        } else if model.len() > 0 {
+            let k = t.pick(model.len())
+            let e = model[k].entity
+            if action == 2 {
+                w.despawn(e)?
+                dead.push(e)
+                let _ = model.swap_remove(k)?
+            } else if action == 3 {
+                w.set_transform(e, at(x))?
+                model[k].x = x
+            } else if action == 4 {
+                w.set_mesh(e, MeshHandle { index: step }, MaterialHandle { index: step })?
+                model[k].mesh = .Some(step)
+            } else {
+                w.set_light(e, Light {})?
+                model[k].lit = true
+            }
+        }
+        assert_agrees(w, model, dead)
+    }
+}

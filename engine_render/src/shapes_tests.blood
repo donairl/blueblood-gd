@@ -1,0 +1,44 @@
+namespace engine_render
+
+priv fn vec3_at(m: MeshData, vertex: u32, offset: u64) -> math.Vec3 {
+    let at = vertex.to_u64() * VERTEX_FLOATS + offset
+    math.Vec3.new(m.vertices[at], m.vertices[at + 1], m.vertices[at + 2])
+}
+
+/// Every triangle has an area, faces away from the origin and agrees with its normals.
+priv fn assert_solid(m: MeshData) fails { RenderError } {
+    check_mesh(m.vertices, m.indices)?
+    for t in 0..m.indices.len() / 3 {
+        let (ia, ib, ic) = (m.indices[t * 3], m.indices[t * 3 + 1], m.indices[t * 3 + 2])
+        let (a, b, c) = (vec3_at(m, ia, 0), vec3_at(m, ib, 0), vec3_at(m, ic, 0))
+        let facing = b.sub(a).cross(c.sub(a))
+        assert facing.length() > 0.0 && facing.dot(a) > 0.0
+        for i in [ia, ib, ic] {
+            let n = vec3_at(m, i, 3)
+            assert (n.length() - 1.0).abs() < 0.0001 && n.dot(facing) > 0.0
+        }
+    }
+    for v in 0..m.vertices.len() / VERTEX_FLOATS {
+        let (u, w) = (m.vertices[v * VERTEX_FLOATS + 9], m.vertices[v * VERTEX_FLOATS + 10])
+        assert u >= 0.0 && u <= 1.0 && w >= 0.0 && w <= 1.0
+    }
+}
+
+test "generated shapes are solid and face outwards" {
+    let c = math.Vec3.splat(1.0)
+    let box = cube([c, c, c, c, c, c])
+    assert box.indices.len() == 36
+    assert_solid(box)?
+    // The sides show a picture the right way up: its top row, V = 0, is at the top.
+    for i in 0..box.vertices.len() / VERTEX_FLOATS {
+        let at = i * VERTEX_FLOATS
+        if box.vertices[at + 4] == 0.0 { assert (box.vertices[at + 1] > 0.0) == (box.vertices[at + 10] == 0.0) }
+    }
+    for rings in [3u32, 4u32, 17u32] {
+        let ball = sphere(Rings(rings))
+        // Two caps of single triangles, and quads between them.
+        assert ball.indices.len() == (6 * rings * 2 * (rings - 1)).to_u64()
+        assert_solid(ball)?
+        assert ball.vertices[1] == 0.5 && ball.vertices[10] == 0.0
+    }
+}
