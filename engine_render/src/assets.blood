@@ -138,10 +138,14 @@ pub fn Assets.add_texture(mut a: Assets, size: Size, rgba: [u8], kind: TextureKi
 
 /// Decodes the image file at `path`: PNG, JPEG and the other formats `image` reads.
 pub fn Assets.load_texture(mut a: Assets, path: str, kind: TextureKind) -> TextureHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
-    let bytes = std.sys.Fs.read(path)?
-    let picture = image.decode(bytes, image.Caps {}) catch { e => fail RenderError.Invalid { what: "$path: $e" } }
+    a.decode_texture(std.sys.Fs.read(path)?, path, kind)?
+}
+
+/// Adds the picture in `bytes`, a whole file called `name` in errors.
+pub fn Assets.decode_texture(mut a: Assets, bytes: [u8], name: str, kind: TextureKind) -> TextureHandle needs { Renderer } fails { RenderError } {
+    let picture = image.decode(bytes, image.Caps {}) catch { e => fail RenderError.Invalid { what: "$name: $e" } }
     let (.Some(width), .Some(height)) = (Extent.check(picture.w), Extent.check(picture.h)) else {
-        fail RenderError.Invalid { what: "$path: ${picture.w} x ${picture.h} is not a usable size" }
+        fail RenderError.Invalid { what: "$name: ${picture.w} x ${picture.h} is not a usable size" }
     }
     a.add_texture(Size { width, height }, picture.pixels, kind)?
 }

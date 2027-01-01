@@ -1,0 +1,215 @@
+namespace engine_render
+
+priv const TINY: Size = Size { width: 8, height: 8 }
+
+/// A `.glb` file with this JSON and these bytes.
+priv fn glb(json: str, bin: [u8]) -> Vec<u8> {
+    let text = std.bytes.of_str(json)
+    while text.len() % 4 != 0 { text.push(' ') }
+    let data = bin.to_vec()
+    while data.len() % 4 != 0 { data.push(0u8) }
+    let out: Vec<u8> = []
+    for n in [0x4654_6c67u32, 2u32, (28 + text.len() + data.len()).to_u32(), text.len().to_u32(), 0x4e4f_534au32] { out.push_u32_le(n) }
+    out.push_bytes(text)
+    for n in [data.len().to_u32(), 0x004e_4942u32] { out.push_u32_le(n) }
+    out.push_bytes(data)
+    out
+}
+
+/// A triangle in the XY plane that faces +Z, with everything a vertex can have. Byte 0: points, 36:
+/// normals, 72: texture places, 96: colours with opacity in bytes, 108: corners in 16 bits, 116: a picture.
+priv fn triangle_bytes() -> Vec<u8> fails { image.Error } {
+    let b: Vec<u8> = []
+    for x in [0.0f32, 0.0f32, 0.0f32, 2.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32] { b.push_u32_le(x.to_bits()) }
+    for _ in 0..3 { for x in [0.0f32, 0.0f32, 1.0f32] { b.push_u32_le(x.to_bits()) } }
+    for x in [0.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.25f32] { b.push_u32_le(x.to_bits()) }
+    for c in [255u8, 0u8, 51u8, 255u8] { b.push(c) }
+    for _ in 0..8 { b.push(255u8) }
+    for c in [0u16, 1u16, 2u16, 0u16] { b.push_u16_le(c) }
+    b.push_bytes(image.png_encode(image.Image { w: 1, h: 1, pixels: [9u8, 9u8, 9u8, 255u8] })?)
+    b
+}
+
+priv const TRIANGLE: str = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[NODES],"meshes":[{"primitives":[{"attributes":{"POSITION":0ATTRIBUTES},"indices":4,"material":0}]}],"materials":[MATERIAL],"textures":[{"source":0}],"images":[{"bufferView":5,"mimeType":"image/png"}],"buffers":[{"byteLength":ALL}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},{"buffer":0,"byteOffset":72,"byteLength":24},{"buffer":0,"byteOffset":96,"byteLength":12},{"buffer":0,"byteOffset":108,"byteLength":6},{"buffer":0,"byteOffset":116,"byteLength":PICTURE}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":3,"componentType":5121,"count":3,"type":"VEC4","normalized":true},{"bufferView":4,"componentType":5123,"count":3,"type":"SCALAR"}]}"#
+
+priv fn triangle(nodes: str, attributes: str, material: str) -> Vec<u8> fails { image.Error } {
+    let bin = triangle_bytes()?
+    glb(TRIANGLE.replace("NODES", nodes).replace("ATTRIBUTES", attributes).replace("MATERIAL", material).replace("ALL", "${bin.len()}").replace("PICTURE", "${bin.len() - 116}"), bin)
+}
+
+priv const ALL_OF_IT: str = r#","NORMAL":1,"TEXCOORD_0":2,"COLOR_0":3"#
+
+priv fn pieces_of(file: [u8]) -> Vec<Piece> fails { RenderError } {
+    let (json, rest) = chunks(file)?
+    read_pieces(read_doc(file[json.0..json.1])?, file[rest.0..rest.1])?
+}
+
+priv fn close(a: math.Vec3, b: math.Vec3) -> bool { a.sub(b).length() < 0.0001 }
+
+priv fn part_of(m: MeshData, vertex: u64, at: u64) -> math.Vec3 {
+    let i = vertex * VERTEX_FLOATS + at
+    math.Vec3.new(m.vertices[i], m.vertices[i + 1], m.vertices[i + 2])
+}
+
+test "a model comes out where its nodes put it, with all that its vertices have" {
+    // Twice as large, turned from +Z to +X, and then moved by the node above.
+    let file = triangle(r#"{"children":[1],"translation":[10,0,0]},{"mesh":0,"scale":[2,2,2],"rotation":[0,0.70710678,0,0.70710678]}"#, ALL_OF_IT, "{}")?
+    let pieces = pieces_of(file)?
+    assert pieces.len() == 1 && pieces[0].material == .Some(0) && pieces[0].data.indices == [0u32, 1u32, 2u32].to_vec()
+    let m = pieces[0].data.clone()
+    for (i, place) in [(0u64, math.Vec3.new(10.0, 0.0, 0.0)), (1u64, math.Vec3.new(10.0, 0.0, -4.0)), (2u64, math.Vec3.new(10.0, 2.0, 0.0))] {
+        assert close(part_of(m, i, 0), place) && close(part_of(m, i, 3), math.Vec3.new(1.0, 0.0, 0.0))
+    }
+    assert close(part_of(m, 0, 6), math.Vec3.new(1.0, 0.0, 0.2)) && close(part_of(m, 1, 6), math.Vec3.splat(1.0))
+    assert m.vertices[VERTEX_FLOATS * 2 + 9] == 0.0 && m.vertices[VERTEX_FLOATS * 2 + 10] == 0.25
+}
+
+test "triangles face the way their normals do, also mirrored, from both sides and without normals" {
+    for place in [r#"{"mesh":0}"#, r#"{"mesh":0,"scale":[-1,3,1]}"#, r#"{"mesh":0,"matrix":[0,1,0,0, 1,0,0,0, 0,0,0.5,0, 7,8,9,1]}"#, r#"{"mesh":0,"matrix":[1,0,0.5,0, 0,1,0.25,0, 0,0,1,0, 0,0,0,1]}"#] {
+        for (attributes, both) in [(ALL_OF_IT, false), (ALL_OF_IT, true), ("", false), ("", true)] {
+            let m = pieces_of(triangle(place, attributes, if both { r#"{"doubleSided":true}"# } else { "{}" })?)?[0].data.clone()
+            assert m.indices.len() == (if both { 6 } else { 3 })
+            for t in 0..m.indices.len() / 3 {
+                let (a, b, c) = (m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64())
+                let facing = part_of(m, b, 0).sub(part_of(m, a, 0)).cross(part_of(m, c, 0).sub(part_of(m, a, 0))).normalize_or_zero()
+                for v in [a, b, c] { assert close(part_of(m, v, 3), facing) }
+                // The file's own side first, and then the other.
+                assert facing.z * (if t == 0 { 1.0 } else { -1.0 }) > 0.8
+            }
+        }
+    }
+}
+
+test "what has the same material becomes one mesh, out of the scene that the file names" {
+    let json = TRIANGLE.replace("NODES", r#"{"children":[1,2,3]},{"mesh":0},{"mesh":1},{"mesh":1,"translation":[0,0,5]}"#).replace("ATTRIBUTES", "").replace("MATERIAL", "{}").replace("ALL", "1").replace("PICTURE", "1")
+        .replace(r#""scene":0,"scenes":["#, r#""scene":1,"scenes":[{},"#).replace(r#""meshes":["#, r#""meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":4}]},"#)
+    let pieces = pieces_of(glb(json, triangle_bytes()?))?
+    assert pieces.len() == 2
+    for p in pieces {
+        let triangles = if p.material is .Some(_) { 2u64 } else { 1u64 }
+        assert p.data.indices.len() == triangles * 3 && p.data.vertices.len() == triangles * 3 * VERTEX_FLOATS
+    }
+}
+
+test "numbers can lie between others, in bytes, 16 bits or floats" {
+    // Two vertices of a place (floats) and a colour (16 bits), side by side.
+    let bin: Vec<u8> = []
+    for (x, c) in [(1.5f32, 0u16), (-2.0f32, 65535u16)] {
+        bin.push_u32_le(x.to_bits())
+        for _ in 0..2 { bin.push_u16_le(c) }
+    }
+    let doc = read_doc(b"{\"bufferViews\":[{\"buffer\":0,\"byteLength\":16,\"byteStride\":8}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":0,\"byteOffset\":4,\"componentType\":5123,\"normalized\":true,\"count\":2,\"type\":\"VEC2\"}]}")?
+    let (places, colors) = (numbers(doc, bin, 0, "places")?, numbers(doc, bin, 1, "colours")?)
+    assert number(bin, places, 0, 0) == 1.5 && number(bin, places, 1, 0) == -2.0
+    assert number(bin, colors, 0, 1) == 0.0 && number(bin, colors, 1, 0) == 1.0 && number(bin, colors, 1, 1) == 1.0
+}
+
+test "a model has the file's materials, loads each picture once, and frees all of it" {
+    provide { std.sys.MemFs, Renderer.Headless(TINY, std.u64.MAX) } {
+        let look = r#"{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"metallicFactor":0.25,"roughnessFactor":0.75,"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":0}},"normalTexture":{"index":0,"scale":1},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":4},"KHR_materials_ior":{"ior":1.4}}}"#
+        std.sys.Fs.write("m.glb", triangle(r#"{"mesh":0,"translation":[1,2,3]}"#, ALL_OF_IT, look)?)?
+        {
+            let a = Assets.new()?
+            defer Assets.destroy(move a)
+            let shader = ShaderHandle { index: 0 }
+            let m = a.load_model("m.glb", shader)?
+            assert m.parts.len() == 1 && close(m.low, math.Vec3.new(1.0, 2.0, 3.0)) && close(m.high, math.Vec3.new(3.0, 3.0, 3.0))
+            let got = a.materials[a.materials.len() - 1]
+            assert close(got.tint, math.Vec3.new(0.5, 0.25, 1.0)) && got.metallic == 0.25 && got.roughness == 0.75 && close(got.emissive, math.Vec3.new(4.0, 2.0, 0.0))
+            // The same picture as colour and as data.
+            assert got.albedo != WHITE && got.normal != FLAT && got.albedo != got.normal && got.metal_rough == got.normal
+            assert HeadlessStats.stats().created == 2 + 2 + 1
+
+            let w = engine_ecs.World.new(8)
+            let whole = m.spawn(mut w, engine_ecs.Transform { translation: math.Vec3.new(0.0, 5.0, 0.0) })?
+            assert w.len() == 2 && w.meshes().items()[0] == m.parts[0].mesh
+            w.despawn(whole)?
+            assert w.len() == 0
+        }
+        assert HeadlessStats.stats().live == 0
+    }
+}
+
+test "glTF's own defaults, and a surface that glows in places stays dark" {
+    provide { Renderer.Headless(TINY, std.u64.MAX) } {
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let shader = ShaderHandle { index: 0 }
+        let _ = add_model(mut a, triangle(r#"{"mesh":0}"#, "", r#"{"emissiveFactor":[1,1,1],"emissiveTexture":{"index":0}}"#)?, shader)?
+        let got = a.materials[a.materials.len() - 1]
+        assert got.metallic == 1.0 && got.roughness == 1.0 && got.tint == math.Vec3.splat(1.0) && got.emissive == math.Vec3.ZERO && got.albedo == WHITE
+    }
+}
+
+priv fn refusal(file: [u8]) -> str needs { Renderer } fails { RenderError } {
+    let a = Assets.new()?
+    defer Assets.destroy(move a)
+    let shader = ShaderHandle { index: 0 }
+    try {
+        let _ = add_model(mut a, file, shader)?
+        "none"
+    } catch { RenderError.Invalid { what } => what.clone(), _ => ? }
+}
+
+test "files that it would show wrong are refused, and say why" {
+    provide { Renderer.Headless(TINY, std.u64.MAX) } {
+        let good = triangle(r#"{"mesh":0}"#, ALL_OF_IT, "{}")?
+        assert refusal(good)? == "none"
+        assert refusal(b"{\"asset\":{}}")?.contains("not a binary glTF") && refusal(good[..good.len() - 40])?.contains("cut short")
+        let old = good.clone()
+        old[4] = 1
+        assert refusal(old)?.contains("not a binary glTF 2.0")
+        let bin = triangle_bytes()?
+        let json = TRIANGLE.replace("NODES", r#"{"mesh":0}"#).replace("ATTRIBUTES", ALL_OF_IT).replace("MATERIAL", r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}"#).replace("ALL", "1").replace("PICTURE", "${bin.len() - 116}")
+        for (from, to, why) in [
+            (r#""scene":0"#, r#""extensionsRequired":["KHR_draco_mesh_compression"],"scene":0"#, "KHR_draco_mesh_compression")
+            (r#"[{"mesh":0}]"#, r#"[{"mesh":0,"children":[0]}]"#, "circle")
+            (r#"[{"mesh":0}]"#, r#"[{"mesh":7}]"#, "mesh 7 is missing")
+            (r#"[{"mesh":0}]"#, r#"[{"mesh":0,"scale":[1,0,1]}]"#, "squeezed flat")
+            (r#"[{"mesh":0}]"#, r#"[{"mesh":0,"scale":[1,1]}]"#, "usable place")
+            (r#"[{"mesh":0}]"#, "[{}]", "nothing to draw")
+            (r#""indices":4"#, r#""mode":1,"indices":4"#, "only triangles")
+            (r#""POSITION":0"#, r#""POSITION":9"#, "points are missing")
+            (r#""count":3,"type":"VEC2""#, r#""count":4,"type":"VEC2""#, "outside the file")
+            (r#""count":3,"type":"VEC2""#, r#""count":2,"type":"VEC2""#, "do not fit")
+            (r#""byteOffset":72,"byteLength":24"#, r#""byteOffset":72,"byteLength":9999"#, "outside the file")
+            (r#""count":3,"type":"VEC3"},{"bufferView":1"#, r#""count":2,"type":"VEC3"},{"bufferView":1"#, "triangles are broken")
+            (r#""count":3,"type":"VEC3"},{"bufferView":2"#, r#""count":2,"type":"VEC3"},{"bufferView":2"#, "normals do not fit")
+            (r#""count":3,"type":"VEC4""#, r#""count":2,"type":"VEC4""#, "colours do not fit")
+            (r#""count":3,"type":"SCALAR""#, r#""count":2,"type":"SCALAR""#, "triangles are broken")
+            (r#""componentType":5123"#, r#""componentType":5122"#, "not supported")
+            (r#""byteOffset":108"#, r#""byteOffset":96"#, "triangles are broken")
+            (r#"{"index":0}"#, r#"{"index":0,"texCoord":1}"#, "second UV map")
+            (r#"{"index":0}"#, r#"{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,2]}}}"#, "second UV map")
+            (r#"{"bufferView":5,"mimeType":"image/png"}"#, r#"{"uri":"a.png"}"#, "not inside the file")
+            (r#"{"source":0}"#, "{}", "neither PNG nor JPEG")
+            (r#""byteOffset":116"#, r#""byteOffset":18446744073709551615"#, "outside the file")
+            (r#""asset""#, "asset", "JSON")
+        ] {
+            assert json.contains(from)
+            let said = refusal(glb(json.replace(from, to), bin))?
+            if !said.contains(why) { dbg(said.clone()) }
+            assert said.contains(why)
+        }
+        assert HeadlessStats.stats().live == 0
+    }
+}
+
+test "a damaged file is refused or looks odd, but never stops the program" {
+    provide { Renderer.Headless(TINY, std.u64.MAX) } {
+        let good = triangle(r#"{"children":[1]},{"mesh":0,"scale":[2,2,2]}"#, ALL_OF_IT, r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"doubleSided":true}"#)?
+        let refused = 0u32
+        for seed in 0..3000u64 {
+            let t = std.tape.fresh(seed)
+            let file = good.clone()
+            for _ in 0..=t.pick(3) {
+                // Digits stay digits half of the time, so that the JSON can still be read.
+                let at = t.pick(file.len())
+                file[at] = if file[at] >= '0' && file[at] <= '9' && t.pick(2) == 0 { '0' + t.pick(10).to_u8() } else { t.pick(256).to_u8() }
+            }
+            if t.pick(4) == 0 { file.truncate(t.pick(file.len())) }
+            if refusal(file)? != "none" { refused += 1 }
+        }
+        assert refused > 1000 && refused < 3000 && HeadlessStats.stats().live == 0
+    }
+}

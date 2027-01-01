@@ -1,0 +1,337 @@
+/// Models from binary glTF 2.0 files (`.glb`), such as Bloodshot and Blender write: their triangles,
+/// vertex colours, and materials with colour, roughness and normal textures. Bones, movement, glass,
+/// cut-outs and textures that glow are left out. A file that would come out wrong in other ways is
+/// refused.
+namespace engine_render
+
+/// What a model is drawn with: one mesh for each of its materials.
+@derive(Copy)
+pub struct ModelPart { pub mesh: engine_ecs.MeshHandle, pub material: engine_ecs.MaterialHandle }
+
+/// A model in its own space, in metres and with +Y up, to put into a world as often as needed.
+pub struct Model {
+    pub parts: Vec<ModelPart>
+    /// Two corners of the box around it: the lowest x, y and z, and the highest.
+    pub low: math.Vec3
+    pub high: math.Vec3
+}
+
+/// Puts the model at `t`. The entity stands for all of it: move it or despawn it, and the parts follow.
+pub fn Model.spawn(m: Model, mut w: engine_ecs.World, t: engine_ecs.Transform) -> engine_ecs.Entity fails { engine_ecs.EcsError } {
+    let whole = w.spawn(t)?
+    for part in m.parts {
+        let e = w.spawn(engine_ecs.Transform {})?
+        w.set_parent(e, .Some(whole))?
+        w.set_mesh(e, part.mesh, part.material)?
+    }
+    whole
+}
+
+/// Loads the model in the `.glb` file at `path`, to be drawn with `shader`. Fails with
+/// `RenderError.Invalid` if it has something that this cannot read.
+pub fn Assets.load_model(mut a: Assets, path: str, shader: ShaderHandle) -> Model needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    try { add_model(mut a, bytes, shader)? } catch {
+        RenderError.Invalid { what } => fail RenderError.Invalid { what: "$path: $what" }
+        _ => ?
+    }
+}
+
+priv fn add_model(mut a: Assets, bytes: [u8], shader: ShaderHandle) -> Model needs { Renderer } fails { RenderError } {
+    let (json, rest) = chunks(bytes)?
+    let doc = read_doc(bytes[json.0..json.1])?
+    let bin = bytes[rest.0..rest.1]
+    let m = Model { parts: [], low: math.Vec3.splat(std.f32.MAX), high: math.Vec3.splat(-std.f32.MAX) }
+    let loaded: Vec<Loaded> = []
+    for piece in read_pieces(doc, bin)? {
+        for i in 0..piece.data.vertices.len() / VERTEX_FLOATS {
+            let p = math.Vec3.new(piece.data.vertices[i * VERTEX_FLOATS], piece.data.vertices[i * VERTEX_FLOATS + 1], piece.data.vertices[i * VERTEX_FLOATS + 2])
+            m.low = m.low.min(p)
+            m.high = m.high.max(p)
+        }
+        let look = read_material(mut a, doc, bin, piece.material, shader, mut loaded)?
+        m.parts.push(ModelPart { mesh: a.add_mesh(piece.data)?, material: a.add_material(look) })
+    }
+    if m.parts.is_empty() { fail bad("there is nothing to draw in it") }
+    m
+}
+
+priv fn bad(what: str) -> RenderError { RenderError.Invalid { what: what.clone() } }
+
+// The parts of glTF's JSON that matter here, with its own names.
+
+@derive(Copy, std.Json)
+priv struct GltfView { buffer: u64, byteOffset: u64 = 0, byteLength: u64, byteStride: Option<u64> }
+
+@derive(std.Json)
+priv struct GltfAccessor { bufferView: Option<u64>, byteOffset: u64 = 0, componentType: u64, count: u64, type: str, normalized: bool = false, sparse: Option<std.json.Value> }
+
+@derive(Copy, std.Json)
+priv struct GltfAttributes { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, COLOR_0: Option<u64> }
+
+@derive(std.Json)
+priv struct GltfPrimitive { attributes: GltfAttributes, indices: Option<u64>, material: Option<u64>, mode: u64 = 4 }
+
+@derive(std.Json)
+priv struct GltfMesh { primitives: Vec<GltfPrimitive> }
+
+@derive(std.Json)
+priv struct GltfNode { children: Vec<u64> = [], mesh: Option<u64>, matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>, rotation: Option<Vec<f32>>, scale: Option<Vec<f32>> }
+
+@derive(std.Json)
+priv struct GltfScene { nodes: Vec<u64> = [] }
+
+@derive(std.Json)
+priv struct GltfMoved { KHR_texture_transform: Option<std.json.Value> }
+
+@derive(std.Json)
+priv struct GltfSlot { index: u64, texCoord: u64 = 0, extensions: Option<GltfMoved> }
+
+@derive(std.Json)
+priv struct GltfSurface { baseColorFactor: Option<Vec<f32>>, baseColorTexture: Option<GltfSlot>, metallicFactor: f32 = 1.0, roughnessFactor: f32 = 1.0, metallicRoughnessTexture: Option<GltfSlot> }
+
+@derive(Copy, std.Json)
+priv struct GltfStrength { emissiveStrength: f32 = 1.0 }
+
+@derive(std.Json)
+priv struct GltfGlow { KHR_materials_emissive_strength: Option<GltfStrength> }
+
+@derive(std.Json)
+priv struct GltfMaterial { pbrMetallicRoughness: Option<GltfSurface>, normalTexture: Option<GltfSlot>, emissiveFactor: Option<Vec<f32>>, emissiveTexture: Option<GltfSlot>, doubleSided: bool = false, extensions: Option<GltfGlow> }
+
+@derive(Copy, std.Json)
+priv struct GltfTexture { source: Option<u64> }
+
+@derive(Copy, std.Json)
+priv struct GltfImage { bufferView: Option<u64> }
+
+@derive(std.Json)
+priv struct GltfDoc {
+    scene: u64 = 0, scenes: Vec<GltfScene> = [], nodes: Vec<GltfNode> = [], meshes: Vec<GltfMesh> = []
+    accessors: Vec<GltfAccessor> = [], bufferViews: Vec<GltfView> = []
+    materials: Vec<GltfMaterial> = [], textures: Vec<GltfTexture> = [], images: Vec<GltfImage> = []
+    extensionsRequired: Vec<str> = []
+}
+
+/// Where the two parts of the file are, from and to: its JSON, and the bytes that the JSON describes.
+priv fn chunks(bytes: [u8]) -> ((u64, u64), (u64, u64)) fails { RenderError } {
+    let r = std.bytes.Reader.new(bytes)
+    if r.u32_le() != .Some(0x4654_6c67) || r.u32_le() != .Some(2) { fail bad("this is not a binary glTF 2.0 file") }
+    let _ = r.skip(4)
+    let (json, bin) = ((0u64, 0u64), (0u64, 0u64))
+    while r.remaining() > 0 {
+        let (.Some(length), .Some(kind)) = (r.u32_le(), r.u32_le()) else { break }
+        let part = (r.pos(), r.pos() + length.to_u64())
+        if r.skip(length.to_u64()) is .None { fail bad("the file is cut short") }
+        if kind == 0x4e4f_534a { json = part }
+        if kind == 0x004e_4942 { bin = part }
+    }
+    (json, bin)
+}
+
+priv fn read_doc(json: [u8]) -> GltfDoc fails { RenderError } {
+    let doc = std.json.decode_bytes<GltfDoc>(json) catch { std.json.Bad { at, expected, .. } => fail bad("its JSON has no $expected at byte $at") }
+    for name in doc.extensionsRequired {
+        // Without these a surface only looks plainer.
+        if !name.starts_with("KHR_materials_") { fail bad("it needs $name, which is not supported") }
+    }
+    doc
+}
+
+/// Where the numbers of an accessor are.
+@derive(Copy)
+priv struct Numbers { from: u64, step: u64, count: u64, channels: u64, kind: u64, whole: bool }
+
+priv fn numbers(doc: GltfDoc, bin: [u8], i: u64, what: str) -> Numbers fails { RenderError } {
+    let .Some(a) = doc.accessors.get_view(i) else { fail bad("its $what are missing") }
+    let .Some(in_view) = a.bufferView else { fail bad("its $what are missing") }
+    if a.sparse is .Some(_) { fail bad("its $what are stored sparsely, which is not supported") }
+    let .Some(v) = doc.bufferViews.get_view(in_view) else { fail bad("its $what are missing") }
+    let channels = match a.type.clone() { "SCALAR" => 1u64, "VEC2" => 2u64, "VEC3" => 3u64, "VEC4" => 4u64, _ => 0u64 }
+    let wide = match a.componentType { 5121 => 1u64, 5123 => 2u64, 5125 => 4u64, 5126 => 4u64, _ => 0u64 }
+    let size = channels * wide
+    if size == 0 { fail bad("its $what are stored in a way that is not supported") }
+    let step = v.byteStride ?? size
+    // All are at most the file's length first, so that none of the sums can overflow.
+    let most = bin.len()
+    let fits = v.buffer == 0 && a.count > 0 && a.count <= most && step >= size && step <= 255 && a.byteOffset <= most && v.byteOffset <= most && v.byteLength <= most - v.byteOffset
+    if !fits || a.byteOffset + (a.count - 1) * step + size > v.byteLength { fail bad("its $what lie outside the file") }
+    Numbers { from: v.byteOffset + a.byteOffset, step, count: a.count, channels, kind: a.componentType, whole: !a.normalized && a.componentType != 5126 }
+}
+
+priv fn number(bin: [u8], n: Numbers, i: u64, channel: u64) -> f32 {
+    let at = n.from + i * n.step
+    match n.kind {
+        5121 => bin[at + channel].to_f32() / 255.0
+        5123 => little(bin, at + channel * 2, 2).to_f32() / 65535.0
+        _ => std.f32.from_bits(little(bin, at + channel * 4, 4))
+    }
+}
+
+priv fn little(bin: [u8], at: u64, wide: u64) -> u32 {
+    let n = 0u32
+    for k in 0..wide { n |= bin[at + k].to_u32() << (k * 8).to_u32() }
+    n
+}
+
+/// Numbers for each vertex, with `channels` or one more of them.
+priv fn per_vertex(doc: GltfDoc, bin: [u8], i: u64, channels: u64, what: str) -> Numbers fails { RenderError } {
+    let n = numbers(doc, bin, i, what)?
+    if n.whole || n.kind == 5125 || n.channels != channels && !(channels == 3 && what == "colours" && n.channels == 4) { fail bad("its $what are stored in a way that is not supported") }
+    n
+}
+
+priv fn vec3_of(bin: [u8], n: Numbers, i: u64) -> math.Vec3 { math.Vec3.new(number(bin, n, i, 0), number(bin, n, i, 1), number(bin, n, i, 2)) }
+
+/// Everything with one material.
+priv struct Piece { material: Option<u64>, data: MeshData }
+
+/// All that the file's scene shows, in the model's space.
+// ponytail: what a file shows many times is copied as often; give it nodes of its own if files get large.
+priv fn read_pieces(doc: GltfDoc, bin: [u8]) -> Vec<Piece> fails { RenderError } {
+    let pieces: Vec<Piece> = []
+    let todo: Vec<(u64, math.Mat4)> = []
+    if doc.scenes.get_view(doc.scene) is .Some(scene) { for n in scene.nodes { todo.push((n, math.Mat4.IDENTITY)) } }
+    let seen = 0u64
+    while !todo.is_empty() {
+        let (n, above) = todo.pop() ?? (0u64, math.Mat4.IDENTITY)
+        seen += 1
+        let .Some(node) = doc.nodes.get_view(n) else { fail bad("node $n is missing") }
+        if seen > doc.nodes.len() { fail bad("its nodes go round in a circle") }
+        let place = above.mul(place_of(node)?)
+        for child in node.children { todo.push((child, place)) }
+        if node.mesh is .Some(m) {
+            let .Some(mesh) = doc.meshes.get_view(m) else { fail bad("mesh $m is missing") }
+            for p in mesh.primitives { add_primitive(doc, bin, p, place, mut pieces)? }
+        }
+    }
+    pieces
+}
+
+/// Where a node is in the one above it.
+priv fn place_of(node: GltfNode) -> math.Mat4 fails { RenderError } {
+    if node.matrix is .Some(_) {
+        let m = listed(node.matrix, [0.0f32; 16])?
+        return math.Mat4.from_cols(math.Vec4.new(m[0], m[1], m[2], m[3]), math.Vec4.new(m[4], m[5], m[6], m[7]), math.Vec4.new(m[8], m[9], m[10], m[11]), math.Vec4.new(m[12], m[13], m[14], m[15]))
+    }
+    let t = listed(node.translation, [0.0f32, 0.0f32, 0.0f32])?
+    let r = listed(node.rotation, [0.0f32, 0.0f32, 0.0f32, 1.0f32])?
+    let s = listed(node.scale, [1.0f32, 1.0f32, 1.0f32])?
+    math.Mat4.from_scale_rotation_translation(math.Vec3.new(s[0], s[1], s[2]), math.Quat { x: r[0], y: r[1], z: r[2], w: r[3] }, math.Vec3.new(t[0], t[1], t[2]))
+}
+
+/// The numbers in `list`, as many as in `otherwise`, which are the ones if there is no list.
+priv fn listed(list: Option<Vec<f32>>, otherwise: [f32]) -> Vec<f32> fails { RenderError } {
+    if list is .Some(l) {
+        if l.len() != otherwise.len() { fail bad("a node has no usable place") }
+        return l.clone()
+    }
+    otherwise.to_vec()
+}
+
+priv fn add_primitive(doc: GltfDoc, bin: [u8], p: GltfPrimitive, place: math.Mat4, mut pieces: Vec<Piece>) fails { RenderError } {
+    if p.mode != 4 { fail bad("it has points, lines or strips, and only triangles are supported") }
+    let .Some(at) = p.attributes.POSITION else { return }
+    let points = per_vertex(doc, bin, at, 3, "points")?
+    let corners: Vec<u32> = []
+    if p.indices is .Some(i) {
+        let n = numbers(doc, bin, i, "triangles")?
+        if n.channels != 1 || !n.whole { fail bad("its triangles are stored in a way that is not supported") }
+        let wide = match n.kind { 5121 => 1u64, 5123 => 2u64, _ => 4u64 }
+        for k in 0..n.count { corners.push(little(bin, n.from + k * n.step, wide)) }
+    } else {
+        for k in 0..points.count { corners.push(k.to_u32()) }
+    }
+    if corners.len() % 3 != 0 || corners.any({ c => c.to_u64() >= points.count }) { fail bad("its triangles are broken") }
+
+    // Which of the file's vertices each new one is, and how it faces. Without normals each triangle is
+    // flat, and so has three of its own.
+    let (order, normals): (Vec<u32>, Vec<math.Vec3>) = ([], [])
+    if p.attributes.NORMAL is .Some(i) {
+        let n = per_vertex(doc, bin, i, 3, "normals")?
+        if n.count != points.count { fail bad("its normals do not fit its points") }
+        for k in 0..n.count {
+            order.push(k.to_u32())
+            normals.push(vec3_of(bin, n, k))
+        }
+    } else {
+        for t in 0..corners.len() / 3 {
+            let (a, b, c) = (vec3_of(bin, points, corners[t * 3].to_u64()), vec3_of(bin, points, corners[t * 3 + 1].to_u64()), vec3_of(bin, points, corners[t * 3 + 2].to_u64()))
+            for k in 0..3u64 {
+                order.push(corners[t * 3 + k])
+                normals.push(b.sub(a).cross(c.sub(a)))
+            }
+        }
+        for k in 0..corners.len() { corners[k] = k.to_u32() }
+    }
+    let uvs: Option<Numbers> = if p.attributes.TEXCOORD_0 is .Some(i) { .Some(per_vertex(doc, bin, i, 2, "texture places")?) } else { .None }
+    let colors: Option<Numbers> = if p.attributes.COLOR_0 is .Some(i) { .Some(per_vertex(doc, bin, i, 3, "colours")?) } else { .None }
+    if uvs is .Some(n) { if n.count != points.count { fail bad("its texture places do not fit its points") } }
+    if colors is .Some(n) { if n.count != points.count { fail bad("its colours do not fit its points") } }
+
+    if !pieces.any({ x => x.material == p.material }) { pieces.push(Piece { material: p.material, data: MeshData { vertices: [], indices: [] } }) }
+    let into = 0u64
+    while pieces[into].material != p.material { into += 1 }
+    let linear = math.Mat3.from_mat4(place)
+    let .Some(back) = linear.try_inverse() else { fail bad("a node is squeezed flat") }
+    let turn = back.transpose()
+    let mirrored = linear.determinant() < 0.0
+    let both = if p.material is .Some(i) { if doc.materials.get_view(i) is .Some(m) { m.doubleSided } else { false } } else { false }
+    for far_side in [false, true] {
+        if far_side && !both { continue }
+        let base = (pieces[into].data.vertices.len() / VERTEX_FLOATS).to_u32()
+        for k in 0..order.len() {
+            let i = order[k].to_u64()
+            let normal = turn.mul_vec3(normals[k]).normalize_or_zero()
+            let (u, v) = if uvs is .Some(n) { (number(bin, n, i, 0), number(bin, n, i, 1)) } else { (0.0f32, 0.0f32) }
+            let color = if colors is .Some(n) { vec3_of(bin, n, i) } else { math.Vec3.splat(1.0) }
+            pieces[into].data.push_vertex(place.transform_point3(vec3_of(bin, points, i)), if far_side { normal.neg() } else { normal }, color, u, v)
+        }
+        for t in 0..corners.len() / 3 {
+            let (b, c) = if mirrored != far_side { (2u64, 1u64) } else { (1u64, 2u64) }
+            for k in [0u64, b, c] { pieces[into].data.indices.push(base + corners[t * 3 + k]) }
+        }
+    }
+}
+
+/// A picture that is on the GPU already.
+@derive(Copy)
+priv struct Loaded { image: u64, kind: TextureKind, texture: TextureHandle }
+
+priv fn unit(x: f32) -> Unit { Unit.check(x.clamp(0.0, 1.0)) ?? Unit(0.0) }
+
+priv fn read_material(mut a: Assets, doc: GltfDoc, bin: [u8], which: Option<u64>, shader: ShaderHandle, mut loaded: Vec<Loaded>) -> Material needs { Renderer } fails { RenderError } {
+    let .Some(i) = which else { return Material { shader, metallic: Unit(1.0) } }
+    let .Some(m) = doc.materials.get_view(i) else { fail bad("material $i is missing") }
+    let look = Material { shader, metallic: Unit(1.0) }
+    if m.pbrMetallicRoughness is .Some(s) {
+        look.metallic = unit(s.metallicFactor)
+        look.roughness = unit(s.roughnessFactor)
+        if s.baseColorFactor is .Some(c) { if c.len() >= 3 { look.tint = math.Vec3.new(c[0], c[1], c[2]) } }
+        look.albedo = read_texture(mut a, doc, bin, s.baseColorTexture, .Color, WHITE, mut loaded)?
+        look.metal_rough = read_texture(mut a, doc, bin, s.metallicRoughnessTexture, .Data, WHITE, mut loaded)?
+    }
+    look.normal = read_texture(mut a, doc, bin, m.normalTexture, .Data, FLAT, mut loaded)?
+    // With a texture only parts of it glow, and it is better dark than bright all over.
+    if m.emissiveTexture is .None {
+        let strength = if m.extensions is .Some(e) { if e.KHR_materials_emissive_strength is .Some(s) { s.emissiveStrength } else { 1.0 } } else { 1.0 }
+        if m.emissiveFactor is .Some(c) { if c.len() == 3 { look.emissive = math.Vec3.new(c[0], c[1], c[2]).scale(strength) } }
+    }
+    look
+}
+
+priv fn read_texture(mut a: Assets, doc: GltfDoc, bin: [u8], slot: Option<GltfSlot>, kind: TextureKind, without: TextureHandle, mut loaded: Vec<Loaded>) -> TextureHandle needs { Renderer } fails { RenderError } {
+    let .Some(s) = slot else { return without }
+    let moved = if s.extensions is .Some(e) { e.KHR_texture_transform is .Some(_) } else { false }
+    if s.texCoord != 0 || moved { fail bad("a texture has places of its own (a second UV map or a transform), which is not supported") }
+    let .Some(texture) = doc.textures.get_view(s.index) else { fail bad("texture ${s.index} is missing") }
+    let .Some(i) = texture.source else { fail bad("texture ${s.index} is neither PNG nor JPEG") }
+    for l in loaded { if l.image == i && l.kind == kind { return l.texture } }
+    let .Some(picture) = doc.images.get_view(i) else { fail bad("picture $i is missing") }
+    let .Some(at) = picture.bufferView else { fail bad("picture $i is not inside the file") }
+    let .Some(v) = doc.bufferViews.get_view(at) else { fail bad("picture $i is missing") }
+    if v.byteOffset > bin.len() || v.byteLength > bin.len() - v.byteOffset { fail bad("picture $i lies outside the file") }
+    let texture = a.decode_texture(bin[v.byteOffset..v.byteOffset + v.byteLength], "picture $i", kind)?
+    loaded.push(Loaded { image: i, kind, texture })
+    texture
+}
