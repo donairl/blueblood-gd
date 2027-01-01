@@ -60,7 +60,7 @@ SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ## Use it in a project of your own
 
 [docs/new-project.md](docs/new-project.md) shows how to start a game from `demos/starter`, either in this
-repository or in one of its own.
+repository or in one of its own. There is also a [skill for AI agents](.claude/skills/blueblood/SKILL.md).
 
 ## Packages
 

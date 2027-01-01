@@ -62,6 +62,17 @@ sed -i 's/starter/game/' game/package.blood game/src/game.blood
 To get a newer engine later: `git submodule update --remote blueblood`, then `blood check`. The API still
 changes, so expect to adjust your code.
 
+## With an AI agent
+
+[`.claude/skills/blueblood/SKILL.md`](../.claude/skills/blueblood/SKILL.md) teaches an agent the engine, with
+examples that compile. Claude Code finds it by itself in this repository. In a repository of your own, copy it:
+
+```sh
+mkdir -p .claude/skills && cp -r blueblood/.claude/skills/blueblood .claude/skills/
+```
+
+Other agents can be told to read that file.
+
 ## Where things go
 
 | To do this | Look at |
