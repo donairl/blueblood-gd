@@ -192,6 +192,32 @@ pub struct EnvironmentParams {
     pub pad: [i32; 3] = [0; 3]
 }
 
+/// One cloud of particles, as in `engine_ecs.Particles`. The layout is the `Particles` uniform block's
+/// (std140).
+@repr(C)
+pub struct ParticleParams {
+    pub model: math.Mat4
+    pub spread: math.Vec3
+    pub life: f32
+    pub velocity: math.Vec3
+    pub scatter: f32
+    pub color: math.Vec3
+    pub size: f32
+    pub rise: f32
+    pub drag: f32
+    /// How far particle 0 is through its life, from 0 to 1. The others are spread evenly after it.
+    pub phase: f32
+    /// The height of a pixel, when the picture is 2 high.
+    pub pixel: f32
+    /// How many lives particle 0 has had. Each is different.
+    pub generation: u32
+    /// Makes clouds differ.
+    pub seed: u32
+    pub count: i32
+    /// 1 if they do, or 0.
+    pub glows: i32
+}
+
 /// One lamp, as shaders see it.
 @repr(C)
 @derive(Copy)
@@ -260,6 +286,10 @@ pub service Renderer {
     /// Runs `shader` once for every pixel of the pass that nothing has been drawn to, if its vertex
     /// stage puts it at the far plane.
     fn draw_background(shader: Shader);
+    /// Runs `shader` for three vertices per particle and mixes what it makes, which is already times the
+    /// share it hides, into the pass. Things in front hide particles, but particles never hide what is
+    /// drawn later, so draw them last.
+    fn draw_particles(shader: Shader, params: ParticleParams);
 
     /// RGBA8 rows of the window's frame, bottom row first. Call before `present`. Fails `Device` if
     /// anything since the last check went wrong on the GPU.

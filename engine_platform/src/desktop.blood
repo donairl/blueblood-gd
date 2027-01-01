@@ -105,6 +105,18 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.draw_arrays(TRIANGLES, 0, 3)
         Gl.depth_func(LESS)
     }
+    fn draw_particles(shader: engine_render.Shader, params: engine_render.ParticleParams) {
+        Gl.buffer_write_particles(common.particles, 0, PARTICLE_BYTES, params)
+        Gl.enable(BLEND)
+        Gl.blend_func(ONE, ONE_MINUS_SRC_ALPHA)
+        Gl.depth_mask(0)
+        Gl.front_face(COUNTER_CLOCKWISE)
+        Gl.use_program(shader.raw)
+        Gl.bind_vertex_array(common.no_vertices)
+        Gl.draw_arrays(TRIANGLES, 0, params.count * 3)
+        Gl.depth_mask(1)
+        Gl.disable(BLEND)
+    }
 
     fn read_rgba() -> Vec<u8> fails { engine_render.RenderError } {
         let now = framebuffer_size(win)

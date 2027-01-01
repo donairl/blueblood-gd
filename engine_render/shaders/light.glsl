@@ -1,5 +1,7 @@
 // Everything that lights a scene, and its shadows: `ShadowParams`, `LampList` and `EnvironmentParams`.
 
+#include "frame.glsl"
+
 layout(binding = 3) uniform sampler2DArrayShadow u_sun_shadow;
 layout(binding = 4) uniform sampler2DArrayShadow u_lamp_shadows;
 layout(binding = 5) uniform samplerCube u_reflections; // one level per step of roughness
@@ -51,6 +53,9 @@ float lit_share(sampler2DArrayShadow maps, int layer, vec3 at) {
             lit += texture(maps, vec4(p.xy + vec2(x, y) * texel, layer, p.z));
     return lit / 9.0;
 }
+
+// The average of the light from all around.
+vec3 light_around() { return environment.levels > 0 ? environment.diffuse[0].rgb : frame.light_color * frame.ambient; }
 
 // A lamp's strength at the end of `to_lamp`, a unit vector, `d2` being its squared distance: by its
 // range and beam, and not yet over `d2`.

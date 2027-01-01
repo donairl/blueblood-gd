@@ -23,6 +23,7 @@ test "uniform blocks have the layout the shaders declare" {
     assert std.mem.size_of<ShadowParams>() == 1312
     assert std.mem.size_of<LampList>() == 1040
     assert std.mem.size_of<EnvironmentParams>() == 160
+    assert std.mem.size_of<ParticleParams>() == 144
 }
 
 test "each entity is drawn with its own mesh, shader, texture and tint" {
@@ -194,5 +195,44 @@ test "the first fog reaches the shaders, as thick as it says where its entity is
                 assert f.fog_density == 0.0
             }
         }
+    }
+}
+
+test "each cloud of particles is drawn where its entity is, as old as the clock says" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let shader = a.load_shader("/s.vert", "/s.frag")?
+        let w = engine_ecs.World.new(3)
+        let hill = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(1.0, 2.0, 3.0) })?
+        let smoke = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.5, 0.0) })?
+        w.set_parent(smoke, .Some(hill))?
+        let p = engine_ecs.Particles {
+            count: engine_ecs.ParticleCount(7), life: engine_ecs.Seconds(2.0), spread: RED, velocity: BLUE, scatter: engine_ecs.Reach(0.5)
+            rise: -9.5, drag: engine_ecs.Reach(0.25), size: engine_ecs.Distance(0.125), color: math.Vec3.splat(3.0), glows: true
+        }
+        w.set_particles(smoke, p)?
+        w.set_particles(hill, engine_ecs.Particles { glows: false, ..p })?
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        // Two lives and a quarter. After a few years of them, the count starts again and the phase is still exact.
+        for (now_ns, generation) in [(4_500_000_000u64, 2u32), (4_294_967_299u64 * 2_000_000_000 + 500_000_000, 3u32)] {
+            a.draw_particles(w, scene, shader, WINDOW, now_ns)
+            let clouds = HeadlessStats.clouds()
+            Renderer.present()
+            assert clouds.len() == 2 && clouds[0].seed != clouds[1].seed
+            assert clouds[0].glows == 1 && clouds[1].glows == 0
+            assert clouds[0].model == math.Mat4.from_translation(math.Vec3.new(1.0, 2.5, 3.0))
+            for c in clouds {
+                assert c.generation == generation && c.phase == 0.25 && c.pixel == 2.0 / WINDOW.height.to_f32()
+                assert c.count == 7 && c.life == 2.0 && c.spread == RED && c.velocity == BLUE && c.scatter == 0.5
+                assert c.rise == -9.5 && c.drag == 0.25 && c.size == 0.125 && c.color == math.Vec3.splat(3.0)
+            }
+        }
+        w.despawn(smoke)?
+        scene.place(w, 1.0)
+        a.draw_particles(w, scene, shader, WINDOW, 0)
+        assert HeadlessStats.clouds().len() == 1
     }
 }

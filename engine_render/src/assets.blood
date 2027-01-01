@@ -227,6 +227,36 @@ priv fn draw_within(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene
     items.len()
 }
 
+/// Draws the world's particles into the current pass, which is `size` big, as they are at `now_ns`: any
+/// clock that runs evenly will do. `shader` is `particle.vert` with `particle.frag`. Call it after
+/// `draw`, whose camera it uses, and after the background.
+// ponytail: clouds out of view cost their vertices; cull them by a sphere if there are ever many.
+pub fn Assets.draw_particles(a: Assets, w: engine_ecs.World, scene: engine_core.Scene, h: ShaderHandle, size: Size, now_ns: u64) needs { Renderer } {
+    let all = w.particles().items()
+    let owners = w.particles().owners()
+    for i in 0..all.len() {
+        let p = all[i]
+        let life_ns = (p.life * 1.0e9).to_u64()
+        Renderer.draw_particles(a.shaders.view_linear()[h.index], ParticleParams {
+            model: (scene.world_of(w, owners[i]) ?? math.Transform.IDENTITY).to_mat4()
+            spread: p.spread
+            life: p.life
+            velocity: p.velocity
+            scatter: p.scatter
+            color: p.color
+            size: p.size
+            rise: p.rise
+            drag: p.drag
+            phase: (now_ns % life_ns).to_f32() / life_ns.to_f32()
+            pixel: 2.0 / size.height.to_f32()
+            generation: (now_ns / life_ns & 0xffff_ffff).to_u32()
+            seed: owners[i].slot().to_u32()
+            count: p.count.to_i32()
+            glows: if p.glows { 1 } else { 0 }
+        })
+    }
+}
+
 /// Makes the smaller copies of `target`'s picture that bloom needs: `shader` is `fullscreen.vert` with
 /// `shrink.frag`. Call it between the pass that drew the picture and the one that shows it.
 pub fn Assets.shrink(a: Assets, h: ShaderHandle, target: Target) needs { Renderer } {

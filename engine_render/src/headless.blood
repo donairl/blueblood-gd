@@ -10,6 +10,7 @@ pub struct Stats {
     pub fullscreen: u64 = 0
     pub shrinks: u64 = 0
     pub backgrounds: u64 = 0
+    pub clouds: u64 = 0
     pub shadow_passes: u64 = 0
     pub shadow_draws: u64 = 0
     pub presents: u64 = 0
@@ -44,14 +45,16 @@ pub service HeadlessStats {
     fn lamps() -> Option<LampList>;
     /// What `set_environment` was last given.
     fn environment() -> Option<EnvironmentParams>;
+    /// What `draw_particles` was given since the last `present`, in order.
+    fn clouds() -> Vec<ParticleParams>;
     /// Changes what `window_size` reports, as if the user had resized the window.
     fn resize(size: Size);
 }
 
-priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, lamps: Option<LampList>, environment: Option<EnvironmentParams>, shadow: Option<(u32, u32)> }
+priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, lamps: Option<LampList>, environment: Option<EnvironmentParams>, clouds: Vec<ParticleParams>, shadow: Option<(u32, u32)> }
 
 priv fn new_headless(size: Size, fail_at: u64) -> std.sync.Shared<std.sync.Mutex<Headless>> {
-    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, lamps: .None, environment: .None, shadow: .None })
+    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, lamps: .None, environment: .None, clouds: [], shadow: .None })
 }
 
 /// Counts one more resource and names it, or fails if it is the unlucky one.
@@ -135,6 +138,12 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap, view: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
     fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture) { st.with_mutex { mut h => h.environment = .Some(params.clone()) } }
     fn draw_background(shader: Shader) { st.with_mutex { mut h => h.stats.backgrounds += 1 } }
+    fn draw_particles(shader: Shader, params: ParticleParams) {
+        st.with_mutex { mut h =>
+            h.stats.clouds += 1
+            h.clouds.push(params.clone())
+        }
+    }
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams) {
         st.with_mutex { mut h =>
             if h.shadow is .Some(_) { h.stats.shadow_draws += 1 } else { h.stats.draws += 1 }
@@ -166,6 +175,7 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
         st.with_mutex { mut h =>
             h.stats.presents += 1
             h.calls.clear()
+            h.clouds.clear()
         }
     }
     fn stats() -> Stats { st.with_mutex { mut h => h.stats.clone() } }
@@ -174,5 +184,6 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn shadows() -> Option<ShadowParams> { st.with_mutex { mut h => h.shadows.clone() } }
     fn lamps() -> Option<LampList> { st.with_mutex { mut h => h.lamps.clone() } }
     fn environment() -> Option<EnvironmentParams> { st.with_mutex { mut h => h.environment.clone() } }
+    fn clouds() -> Vec<ParticleParams> { st.with_mutex { mut h => h.clouds.clone() } }
     fn resize(size: Size) { st.with_mutex { mut h => h.size = size } }
 }

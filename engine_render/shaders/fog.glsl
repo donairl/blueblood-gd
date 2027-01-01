@@ -1,7 +1,6 @@
 // Fog, and the light in it. It thins with height: by a factor of e every `frame.fog_fade`.
 // ponytail: light is not dimmed on its way from a lamp or the sun, only on its way to the eye.
 
-#include "frame.glsl"
 #include "light.glsl"
 #include "block.glsl"
 
@@ -63,14 +62,13 @@ vec3 fogged(vec3 color, vec3 away) {
     float through = exp(-fog_to(dir, far));
     float first = (float(block_corner()) + block_noise()) / 4.0;
 
-    vec3 around = environment.levels > 0 ? environment.diffuse[0].rgb : frame.light_color * frame.ambient;
     float sunlit = 0.0;
     for (int i = 0; i < STEPS; i++) {
         // Spread as the light that reaches the eye is.
         float share = (float(i) + first) / float(STEPS);
         sunlit += sun_reaches(frame.eye + dir * fog_reach(dir, -log(1.0 - share * (1.0 - through))));
     }
-    vec3 light = (1.0 - through) * (around + frame.light_color * fog_turn(dot(dir, frame.to_light)) * sunlit / float(STEPS));
+    vec3 light = (1.0 - through) * (light_around() + frame.light_color * fog_turn(dot(dir, frame.to_light)) * sunlit / float(STEPS));
 
     for (int l = 0; l < lamp_count; l++) {
         vec2 way = lit_way(lamps[l], dir, far);

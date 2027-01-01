@@ -5,6 +5,8 @@ pub extern service Gl {
     fn enable(cap: u32) = "glEnable"
     fn disable(cap: u32) = "glDisable"
     fn depth_func(compare: u32) = "glDepthFunc"
+    fn depth_mask(write: u8) = "glDepthMask"
+    fn blend_func(from: u32, to: u32) = "glBlendFunc"
     fn front_face(winding: u32) = "glFrontFace"
     fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
@@ -22,6 +24,7 @@ pub extern service Gl {
     fn buffer_write_shadows(buffer: u32, offset: i64, size: i64, data: engine_render.ShadowParams) = "glNamedBufferSubData"
     fn buffer_write_lamps(buffer: u32, offset: i64, size: i64, data: engine_render.LampList) = "glNamedBufferSubData"
     fn buffer_write_environment(buffer: u32, offset: i64, size: i64, data: engine_render.EnvironmentParams) = "glNamedBufferSubData"
+    fn buffer_write_particles(buffer: u32, offset: i64, size: i64, data: engine_render.ParticleParams) = "glNamedBufferSubData"
     fn bind_buffer_base(target: u32, index: u32, buffer: u32) = "glBindBufferBase"
 
     fn create_vertex_arrays(n: i32, mut id: u32) = "glCreateVertexArrays"
@@ -79,6 +82,9 @@ pub extern service Gl {
 priv const COLOR_AND_DEPTH: u32 = 0x4100
 priv const DEPTH_TEST: u32 = 0x0B71
 priv const CULL_FACE: u32 = 0x0B44
+priv const BLEND: u32 = 0x0BE2
+priv const ONE: u32 = 1
+priv const ONE_MINUS_SRC_ALPHA: u32 = 0x0303
 priv const CLOCKWISE: u32 = 0x0900
 priv const COUNTER_CLOCKWISE: u32 = 0x0901
 priv const TRIANGLES: u32 = 0x0004
@@ -131,6 +137,7 @@ priv const OBJECT_BYTES: i64 = 96
 priv const SHADOW_BYTES: i64 = 1312
 priv const LAMP_BYTES: i64 = 1040
 priv const ENVIRONMENT_BYTES: i64 = 160
+priv const PARTICLE_BYTES: i64 = 144
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
@@ -142,15 +149,16 @@ priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
 /// Objects every draw uses: the uniform blocks, and the empty vertex array that core GL wants
 /// bound for draws without vertex data.
 @derive(Copy)
-priv struct Common { frame: u32, object: u32, shadows: u32, lamps: u32, environment: u32, no_vertices: u32 }
+priv struct Common { frame: u32, object: u32, shadows: u32, lamps: u32, environment: u32, particles: u32, no_vertices: u32 }
 
 priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError } {
-    let c = Common { frame: 0, object: 0, shadows: 0, lamps: 0, environment: 0, no_vertices: 0 }
+    let c = Common { frame: 0, object: 0, shadows: 0, lamps: 0, environment: 0, particles: 0, no_vertices: 0 }
     Gl.create_buffers(1, mut c.frame)
     Gl.create_buffers(1, mut c.object)
     Gl.create_buffers(1, mut c.shadows)
     Gl.create_buffers(1, mut c.lamps)
     Gl.create_buffers(1, mut c.environment)
+    Gl.create_buffers(1, mut c.particles)
     Gl.create_vertex_arrays(1, mut c.no_vertices)
     errdefer destroy_common(c)
     Gl.buffer_storage(c.frame, FRAME_BYTES, .None, DYNAMIC_STORAGE)
@@ -161,18 +169,20 @@ priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError
     Gl.buffer_write_lamps(c.lamps, 0, LAMP_BYTES, engine_render.LampList {})
     Gl.buffer_storage(c.environment, ENVIRONMENT_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_write_environment(c.environment, 0, ENVIRONMENT_BYTES, engine_render.EnvironmentParams {})
+    Gl.buffer_storage(c.particles, PARTICLE_BYTES, .None, DYNAMIC_STORAGE)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 0, c.frame)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 1, c.object)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 2, c.shadows)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 3, c.lamps)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 4, c.environment)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 5, c.particles)
     Gl.enable(SEAMLESS_CUBES)
     check_gl("uniform buffers")?
     c
 }
 
 priv fn destroy_common(c: Common) needs { Gl } {
-    Gl.delete_buffers(5, [c.frame, c.object, c.shadows, c.lamps, c.environment])
+    Gl.delete_buffers(6, [c.frame, c.object, c.shadows, c.lamps, c.environment, c.particles])
     Gl.delete_vertex_arrays(1, [c.no_vertices])
 }
 

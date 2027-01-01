@@ -79,6 +79,37 @@ pub struct Fog {
     pub forward: Turn = 0.0
 }
 
+pub type Seconds = f32 where self >= 0.001 && self <= 3600.0
+
+pub type ParticleCount = u32 where self <= 1_000_000
+
+/// A cloud of small round things that an entity keeps giving off, all alive at different ages. They
+/// pass through everything. Each starts somewhere in a box around the entity, and the box and the
+/// speeds turn and scale with it.
+// ponytail: each cloud is drawn in no order, so big dense puffs of smoke would need sorting.
+@derive(Copy, Eq)
+pub struct Particles {
+    /// How many there are at a time.
+    pub count: ParticleCount
+    /// How long each lasts. They fade in and out.
+    pub life: Seconds
+    /// Half the size of the box.
+    pub spread: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub velocity: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The most that is added to the velocity, in a direction that differs between them.
+    pub scatter: Reach = 0.0
+    /// Upward acceleration, whichever way the entity is turned: -9.8 for things that fall.
+    pub rise: f32 = 0.0
+    /// The share of their speed they lose each second, at first.
+    pub drag: Reach = 0.0
+    /// The radius of the largest. The smallest are half that.
+    pub size: Distance
+    /// Linear RGB: the light they give off, or if they do not glow, the share they scatter of the light
+    /// that reaches them.
+    pub color: math.Vec3
+    pub glows: bool = false
+}
+
 /// Vertical field of view in radians.
 pub type FovY = f32 where self > 0.0 && self < 3.1
 

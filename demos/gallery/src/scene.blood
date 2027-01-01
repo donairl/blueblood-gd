@@ -6,6 +6,8 @@ pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
 pub const DEPTH_FRAG: str = "engine_render/shaders/depth.frag"
 pub const SKY_VERT: str = "engine_render/shaders/sky.vert"
 pub const SKY_FRAG: str = "engine_render/shaders/sky.frag"
+pub const PARTICLE_VERT: str = "engine_render/shaders/particle.vert"
+pub const PARTICLE_FRAG: str = "engine_render/shaders/particle.frag"
 pub const SHRINK_FRAG: str = "engine_render/shaders/shrink.frag"
 pub const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
 pub const TILES: str = "demos/gallery/textures/tiles.png"
@@ -95,6 +97,18 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     world.set_lamp(spot, engine_ecs.Lamp { color: math.Vec3.new(48.0, 66.0, 102.0), beam, range: engine_ecs.Distance(15.0) })?
     let fog = world.spawn(engine_ecs.Transform {})?
     world.set_fog(fog, engine_ecs.Fog { density: engine_ecs.Reach(0.045), fade: engine_ecs.Distance(4.0), forward: engine_ecs.Turn(0.2) })?
+    // Sparks off the lamp, and dust that shows in the spotlight.
+    let sparks = world.spawn(at(0.0, 2.45, 0.0))?
+    world.set_particles(sparks, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(70), life: engine_ecs.Seconds(1.8), spread: math.Vec3.splat(0.08)
+        velocity: math.Vec3.new(0.0, 0.4, 0.0), scatter: engine_ecs.Reach(0.6), rise: 0.4, drag: engine_ecs.Reach(1.2)
+        size: engine_ecs.Distance(0.022), color: math.Vec3.new(12.0, 3.2, 0.4), glows: true
+    })?
+    let dust = world.spawn(at(0.0, 2.2, 0.0))?
+    world.set_particles(dust, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(10000), life: engine_ecs.Seconds(14.0), spread: math.Vec3.new(6.0, 2.2, 6.0)
+        scatter: engine_ecs.Reach(0.07), size: engine_ecs.Distance(0.006), color: math.Vec3.splat(0.8)
+    })?
     Gallery { world, crate, carousel, ticks: 0 }
 }
 
@@ -112,13 +126,14 @@ pub fn Gallery.step(mut g: Gallery, step_ns: u64) fails { engine_ecs.EcsError } 
 
 /// Draws the shadows, then the scene into `target` in linear HDR, then shows that in the window. Returns how many
 /// meshes were in view.
-priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, shadows: engine_render.Shadows, around: engine_render.Environment, smaller: engine_render.ShaderHandle, show: engine_render.ShaderHandle, target: engine_render.Target, alpha: f32) -> u64 needs { engine_render.Renderer } {
+priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, shadows: engine_render.Shadows, around: engine_render.Environment, specks: engine_render.ShaderHandle, smaller: engine_render.ShaderHandle, show: engine_render.ShaderHandle, target: engine_render.Target, now_ns: u64, alpha: f32) -> u64 needs { engine_render.Renderer } {
     let aspect = target.raw.size.aspect()
     scene.place(g.world, alpha)
     shadows.draw(assets, g.world, mut scene, aspect)
     engine_render.Renderer.begin_pass(target, math.Vec3.ZERO)
     let drawn = assets.draw(g.world, mut scene, aspect)
     around.draw(assets)
+    assets.draw_particles(g.world, scene, specks, target.raw.size, now_ns)
     assets.shrink(smaller, target)
     engine_render.Renderer.begin_frame(math.Vec3.ZERO)
     assets.draw_fullscreen(show, target)
@@ -131,6 +146,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
     let assets = engine_render.Assets.new()?
     defer engine_render.Assets.destroy(move assets)
     let g = Gallery.new(mut assets)?
+    let specks = assets.load_shader(PARTICLE_VERT, PARTICLE_FRAG)?
     let smaller = assets.load_shader(FULLSCREEN_VERT, SHRINK_FRAG)?
     let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
     let shadows = engine_render.Shadows.new(assets.load_shader(SURFACE_VERT, DEPTH_FRAG)?)?
@@ -144,7 +160,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
 
     if shot is .Some(path) {
         for _ in 0..STEPS_PER_SECOND { g.step(game.step_ns())? }
-        let _ = g.draw(mut scene, assets, shadows, around, smaller, show, target, 1.0)
+        let _ = g.draw(mut scene, assets, shadows, around, specks, smaller, show, target, g.ticks * game.step_ns(), 1.0)
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }
@@ -156,7 +172,9 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
             let fresh = engine_render.Renderer.create_target(size)?
             engine_render.Renderer.destroy_target(std.mem.replace(mut target, move fresh))
         }
-        let _ = g.draw(mut scene, assets, shadows, around, smaller, show, target, frame.alpha)
+        // Smooth between steps, like everything else that moves.
+        let now_ns = g.ticks * game.step_ns() + (frame.alpha * game.step_ns().to_f32()).to_u64()
+        let _ = g.draw(mut scene, assets, shadows, around, specks, smaller, show, target, now_ns, frame.alpha)
         engine_render.Renderer.present()
     }
 }

@@ -45,6 +45,7 @@ pub struct World {
     priv lights: Column<Light>
     priv lamps: Column<Lamp>
     priv fogs: Column<Fog>
+    priv particles: Column<Particles>
     priv cameras: Column<Camera>
 }
 
@@ -58,6 +59,7 @@ pub fn World.new(capacity: Capacity) -> World {
         lights: Column.new()
         lamps: Column.new()
         fogs: Column.new()
+        particles: Column.new()
         cameras: Column.new()
     }
 }
@@ -92,6 +94,7 @@ pub fn World.despawn(mut w: World, e: Entity) fails { EcsError } {
         w.lights.remove(gone)
         w.lamps.remove(gone)
         w.fogs.remove(gone)
+        w.particles.remove(gone)
         w.cameras.remove(gone)
     }
 }
@@ -153,6 +156,11 @@ pub fn World.set_fog(mut w: World, e: Entity, fog: Fog) fails { EcsError } {
     w.fogs.set(e, fog)
 }
 
+pub fn World.set_particles(mut w: World, e: Entity, particles: Particles) fails { EcsError } {
+    w.require(e)?
+    w.particles.set(e, particles)
+}
+
 pub fn World.set_lamp(mut w: World, e: Entity, lamp: Lamp) fails { EcsError } {
     w.require(e)?
     w.lamps.set(e, lamp)
@@ -184,5 +192,7 @@ pub fn World.lights(w: World) -> view Column<Light> { w.lights }
 pub fn World.lamps(w: World) -> view Column<Lamp> { w.lamps }
 
 pub fn World.fogs(w: World) -> view Column<Fog> { w.fogs }
+
+pub fn World.particles(w: World) -> view Column<Particles> { w.particles }
 
 pub fn World.cameras(w: World) -> view Column<Camera> { w.cameras }
