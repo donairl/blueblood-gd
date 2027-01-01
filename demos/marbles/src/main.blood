@@ -13,7 +13,7 @@ pub fn main() -> u8 {
         }
         try {
             let size = engine_render.Size { width: 1280, height: 720 }
-            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"Marbles on stairs", size) } {
+            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"Marbles on stairs: click to look around and throw, WASD to move, Esc to leave", size) } {
                 try {
                     run(if shot { .Some(args[1].clone()) } else { .None })?
                     0

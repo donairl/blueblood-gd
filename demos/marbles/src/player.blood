@@ -1,0 +1,119 @@
+namespace marbles
+
+/// What the player can do.
+@derive(Copy, Eq)
+priv enum Action { Ahead, Back, Left, Right, Rise, Sink, Hurry, Throw }
+
+priv fn default_keys() -> engine_core.Bindings<Action> {
+    let all: Vec<engine_core.Binding<Action>> = []
+    for (action, button) in [
+        (Action.Ahead, engine_core.Button.W), (Action.Ahead, engine_core.Button.UP)
+        (Action.Back, engine_core.Button.S), (Action.Back, engine_core.Button.DOWN)
+        (Action.Left, engine_core.Button.A), (Action.Left, engine_core.Button.LEFT)
+        (Action.Right, engine_core.Button.D), (Action.Right, engine_core.Button.RIGHT)
+        (Action.Rise, engine_core.Button.E), (Action.Rise, engine_core.Button.SPACE)
+        (Action.Sink, engine_core.Button.Q), (Action.Sink, engine_core.Button.CTRL)
+        (Action.Hurry, engine_core.Button.SHIFT)
+        (Action.Throw, engine_core.Button.MOUSE_LEFT), (Action.Throw, engine_core.Button.F)
+    ] { all.push(engine_core.Binding { action, button }) }
+    engine_core.Bindings { all: move all }
+}
+
+/// How far the camera turns for each pixel of the mouse, in radians.
+priv const TURN: f32 = 0.0022
+/// Almost straight up and down.
+priv const MOST_PITCH: f32 = 1.5
+
+/// Metres per second.
+priv const FLY: f32 = 4.0
+priv const HURRY: f32 = 12.0
+/// How quickly the camera gets up to speed and stops again, per second.
+priv const GRIP: f32 = 10.0
+
+/// The camera stays in this box, over the water and near the stairs.
+priv const LOWEST: math.Vec3 = math.Vec3 { x: -20.0, y: 0.0, z: -20.0 }
+priv const HIGHEST: math.Vec3 = math.Vec3 { x: 20.0, y: 14.0, z: 20.0 }
+
+/// A thrown marble's speed and size.
+priv const THROW: f32 = 11.0
+priv const THROWN: f32 = 0.13
+
+/// Who holds the camera. It sways by itself until the player first moves or clicks.
+priv struct Player {
+    keys: engine_core.Bindings<Action>
+    flying: bool = false
+    /// The mouse turns the camera and its cursor is hidden.
+    looking: bool = false
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    /// Where to, in the camera's own directions, from -1 to 1 each.
+    wish: math.Vec3 = math.Vec3.ZERO
+    top_speed: f32 = FLY
+    velocity: math.Vec3 = math.Vec3.ZERO
+    /// A marble is to leave in the next step.
+    throws: bool = false
+    thrown: u64 = 0
+}
+
+priv fn Player.turn(p: Player) -> math.Quat { math.Quat.from_rotation_y(p.yaw).mul(math.Quat.from_rotation_x(p.pitch)) }
+
+/// Turns the camera with the mouse, once per frame.
+priv fn look(mut m: Marbles, moved: math.Vec2) fails { engine_ecs.EcsError } {
+    if !m.player.looking { return }
+    m.player.yaw -= moved.x * TURN
+    m.player.pitch = (m.player.pitch - moved.y * TURN).clamp(-MOST_PITCH, MOST_PITCH)
+    m.world.face(m.camera, m.player.turn())?
+}
+
+/// Reads what the player wants of the coming step.
+priv fn read_keys(mut m: Marbles, mut input: engine_core.Controls) needs { engine_core.Input } fails { engine_ecs.EcsError } {
+    // The first click only takes hold of the mouse, and Escape lets it go before it ends the game.
+    let grabs = !m.player.looking && input.pressed(engine_core.Button.MOUSE_LEFT)
+    if grabs || m.player.looking && input.pressed(engine_core.Button.ESCAPE) {
+        m.player.looking = grabs
+        // A cursor that cannot be hidden is no reason not to look around.
+        let _ = engine_core.Input.lock_mouse(grabs)
+        input.escape_quits = !grabs
+    }
+    m.player.throws = !grabs && m.player.keys.pressed(input, .Throw)
+    m.player.wish = math.Vec3.new(
+        m.player.keys.axis(input, .Left, .Right)
+        m.player.keys.axis(input, .Sink, .Rise)
+        m.player.keys.axis(input, .Ahead, .Back)
+    )
+    m.player.top_speed = if m.player.keys.held(input, .Hurry) { HURRY } else { FLY }
+    if !m.player.flying && (grabs || m.player.wish != math.Vec3.ZERO) {
+        // From where the camera was looking.
+        let ahead = m.world.transform(m.camera)?.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+        m.player.flying = true
+        m.player.yaw = (-ahead.x).atan2(-ahead.z)
+        m.player.pitch = ahead.y.asin()
+    }
+}
+
+/// Where the camera is after this step.
+priv fn fly(mut p: Player, from: engine_ecs.Transform, seconds: f32) -> engine_ecs.Transform {
+    let turn = p.turn()
+    let want = turn.mul_vec3(math.Vec3.new(p.wish.x, 0.0, p.wish.z)).add(math.Vec3.new(0.0, p.wish.y, 0.0)).normalize_or_zero().scale(p.top_speed)
+    p.velocity = p.velocity.lerp(want, 1.0 - (-GRIP * seconds).exp())
+    let to = from.translation.add(p.velocity.scale(seconds))
+    engine_ecs.Transform { translation: to.clamp(LOWEST, HIGHEST), rotation: turn }
+}
+
+/// Throws a marble the way the camera looks.
+priv fn throw_marble(mut m: Marbles) fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let eye = m.world.transform(m.camera)?
+    let ahead = eye.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    m.player.thrown += 1
+    add_marble(mut m, m.player.thrown * 3, THROWN, eye.translation.add(ahead.scale(0.5)), eye.rotation, ahead.scale(THROW).add(m.player.velocity))?
+}
+
+/// The game's part of one frame: the mouse at once, and then the steps that are due.
+priv fn advance(mut m: Marbles, mut game: engine_core.GameLoop, frame: engine_core.Frame) needs { engine_core.Input } fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
+    look(mut m, game.input.moved)?
+    for _ in 0..frame.steps {
+        game.input.begin_step()
+        read_keys(mut m, mut game.input)?
+        m.step(game.step_ns())?
+    }
+}

@@ -111,6 +111,14 @@ pub fn World.set_transform(mut w: World, e: Entity, t: Transform) fails { EcsErr
     w.motions.update(e.key) { mut m => m.current = t } catch { NotFound { .. } => fail EcsError.Stale }
 }
 
+/// Turns `e` at once, without gliding there. For a camera that follows the mouse, in every frame.
+pub fn World.face(mut w: World, e: Entity, rotation: math.Quat) fails { EcsError } {
+    w.motions.update(e.key) { mut m =>
+        m.previous.rotation = rotation
+        m.current.rotation = rotation
+    } catch { NotFound { .. } => fail EcsError.Stale }
+}
+
 /// Starts a fixed step: what is current becomes the previous pose.
 pub fn World.begin_step(mut w: World) {
     let motions = w.motions.values_mut()

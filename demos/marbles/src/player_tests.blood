@@ -1,0 +1,166 @@
+namespace marbles
+
+priv const STEP_NS: u64 = 16_666_667
+priv const CLICK: engine_core.InputEvent = .Down { button: engine_core.Button.MOUSE_LEFT }
+priv const UNCLICK: engine_core.InputEvent = .Up { button: engine_core.Button.MOUSE_LEFT }
+priv const ESCAPE: engine_core.InputEvent = .Down { button: engine_core.Button.ESCAPE }
+
+priv fn press(button: engine_core.Button) -> engine_core.InputEvent { .Down { button } }
+
+priv fn mouse(x: f32, y: f32) -> engine_core.InputEvent { .Moved { by: math.Vec2.new(x, y) } }
+
+/// Each time the game took the mouse (true) or gave it back.
+priv service Locks {
+    fn seen() -> Vec<bool>;
+}
+
+/// A player who does `script[i]` in frame `i`, then nothing.
+priv layer Hands(script: Vec<Vec<engine_core.InputEvent>>): engine_core.Input, Locks {
+    let locks: std.sync.Shared<std.sync.Mutex<Vec<bool>>> = std.sync.Shared.new_mutex([])
+    let polls: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
+    fn poll() -> Vec<engine_core.InputEvent> {
+        let n = polls.with_mutex { mut p =>
+            p += 1
+            p
+        }
+        script.get_cloned(n - 1) ?? []
+    }
+    fn lock_mouse(locked: bool) -> bool {
+        locks.with_mutex { mut l => l.push(locked) }
+        true
+    }
+    fn seen() -> Vec<bool> { locks.with_mutex { mut l => l.clone() } }
+}
+
+priv struct Played {
+    eye: engine_ecs.Transform
+    thrown: u64
+    steps: u64
+    frames: u64
+    locks: Vec<bool>
+    /// The speed of the newest marble, and where it is.
+    last: (math.Vec3, math.Vec3)
+}
+
+/// Plays `script` until the player leaves or `steps` are done, with a picture every `frame_ns`.
+priv fn play(script: Vec<Vec<engine_core.InputEvent>>, steps: u64, frame_ns: u64) -> Played fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed, image.Error } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Hands(script.clone()), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+        let frames = 0u64
+        while m.ticks < steps {
+            std.sys.Clock.Test.advance(std.time.nanos(frame_ns))
+            let .Some(frame) = game.next() else { break }
+            advance(mut m, mut game, frame)?
+            frames += 1
+        }
+        let newest = m.marbles[m.marbles.len() - 1]
+        let speed = m.physics.speed(newest) ?? engine_physics.Speed {}
+        Played { eye: m.world.transform(m.camera)?, thrown: m.player.thrown, steps: m.ticks, frames, locks: Locks.seen(), last: (speed.velocity, m.world.transform(newest)?.translation) }
+    }
+}
+
+test "every action has a button, and no button has two" {
+    let k = default_keys()
+    for i in 0..k.all.len() {
+        let x = k.all[i]
+        assert x.button != engine_core.Button.ESCAPE
+        for j in 0..i { assert k.all[j].button != x.button }
+    }
+    for a in [Action.Ahead, Action.Back, Action.Left, Action.Right, Action.Rise, Action.Sink, Action.Hurry, Action.Throw] { assert k.all.any { x => x.action == a } }
+}
+
+test "the camera sways by itself until the player takes it, without a jump" {
+    let alone = play([], 60, STEP_NS)?
+    assert alone.eye == camera_at(1.0) && alone.locks.is_empty() && alone.thrown == 0
+    let wait: Vec<engine_core.InputEvent> = []
+    let taken = play([wait, [CLICK].to_vec()].to_vec(), 2, STEP_NS)?
+    let sways = camera_at(STEP_NS.to_f32() * 1.0e-9)
+    assert taken.eye.translation.sub(sways.translation).length() < 0.001 && taken.eye.rotation.dot(sways.rotation).abs() > 0.99999
+}
+
+test "a click takes the mouse, more clicks throw, and Escape gives it back before it quits" {
+    let wait: Vec<engine_core.InputEvent> = []
+    let p = play([[CLICK, UNCLICK].to_vec(), [CLICK, UNCLICK].to_vec(), [CLICK].to_vec(), wait.clone(), [UNCLICK, ESCAPE].to_vec(), [press(engine_core.Button.F)].to_vec(), wait.clone(), [ESCAPE].to_vec(), wait.clone()].to_vec(), 100, STEP_NS)?
+    assert p.thrown == 3 && p.locks == [true, false].to_vec() && p.frames == 7
+}
+
+test "the mouse turns the camera in the same frame, also between two steps" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX), engine_core.Input.QuitAfter(0) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        let still = m.world.transform(m.camera)?
+        look(mut m, math.Vec2.new(100.0, 0.0))?
+        // Nobody holds the mouse yet.
+        assert m.world.transform(m.camera)? == still
+        m.player.looking = true
+        m.player.flying = true
+        look(mut m, math.Vec2.new(-std.f32.PI / 2.0 / TURN, 0.0))?
+        let .Some(at) = m.world.index_of(m.camera) else { assert false; return }
+        for alpha in [0.0f32, 0.5f32, 1.0f32] {
+            // To the left, for a mouse that goes left.
+            let ahead = m.world.motions()[at].at(alpha).rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+            assert ahead.sub(math.Vec3.new(-1.0, 0.0, 0.0)).length() < 0.001
+        }
+        // Up for a mouse that goes away, but never over the top.
+        look(mut m, math.Vec2.new(0.0, -99_999.0))?
+        assert m.player.pitch == MOST_PITCH
+    }
+}
+
+test "keys move the camera where it looks, as far at any frame rate, and not out of the scene" {
+    let w = engine_core.Button.W
+    let start = camera_at(0.0)
+    let ahead = start.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    let places: Vec<math.Vec3> = []
+    for frame_ns in [33_333_334u64, STEP_NS, 6_944_445u64] {
+        let way = play([[press(w)].to_vec()].to_vec(), 60, frame_ns)?.eye.translation.sub(start.translation)
+        // A second at full speed, less the time to get there.
+        assert way.normalize_or_zero().dot(ahead) > 0.999 && way.length() > FLY * 0.85 && way.length() < FLY
+        places.push(way)
+    }
+    assert places[0] == places[1] && places[1] == places[2]
+    let quick = play([[press(w), press(engine_core.Button.SHIFT)].to_vec()].to_vec(), 60, STEP_NS)?.eye.translation.sub(start.translation)
+    assert (quick.length() / places[0].length() - HURRY / FLY).abs() < 0.01
+    // Two at once are no faster, and opposite ones cancel out.
+    let slant = play([[press(w), press(engine_core.Button.D)].to_vec()].to_vec(), 60, STEP_NS)?.eye.translation.sub(start.translation)
+    assert (slant.length() - places[0].length()).abs() < 0.01 && slant.normalize_or_zero().dot(ahead) < 0.8
+    let none = play([[press(w), press(engine_core.Button.S), press(engine_core.Button.E)].to_vec()].to_vec(), 60, STEP_NS)?.eye.translation.sub(start.translation)
+    assert none.x.abs() < 0.01 && none.z.abs() < 0.01 && none.y > FLY * 0.85
+    let far = play([[press(engine_core.Button.SHIFT), press(engine_core.Button.Q)].to_vec()].to_vec(), 120, STEP_NS)?
+    assert far.eye.translation.y == LOWEST.y
+}
+
+test "a marble leaves the way the camera looks" {
+    // Turned away from the stairs and a little up, so nothing is in the way.
+    let p = play([[CLICK, UNCLICK].to_vec(), [mouse(std.f32.PI / TURN, -250.0)].to_vec(), [CLICK].to_vec()].to_vec(), 3, STEP_NS)?
+    let ahead = p.eye.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
+    assert p.thrown == 1 && ahead.y > 0.1 && ahead.z > 0.5
+    assert p.last.0.normalize_or_zero().dot(ahead) > 0.999 && (p.last.0.length() - THROW).abs() < 0.3
+    assert p.last.1.sub(p.eye.translation).normalize_or_zero().dot(ahead) > 0.999
+}
+
+test "thrown marbles do not go through the stairs" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        for n in 0..300u64 {
+            // From all over, at the fastest a player can throw.
+            let eye = math.Vec3.new((chance(n * 4) - 0.5) * 3.0, 4.5 + 3.0 * chance(n * 4 + 1), 3.0 - 8.0 * chance(n * 4 + 2))
+            let to = math.Vec3.new((chance(n * 4 + 3) - 0.5) * 3.0, 0.0, 1.5 - 7.0 * chance(n * 4 + 5))
+            add_marble(mut m, n, THROWN, eye, math.Quat.IDENTITY, to.sub(eye).normalize_or_zero().scale(THROW + HURRY))?
+            m.step(STEP_NS)?
+            for e in m.marbles {
+                let p = m.world.transform(e)?.translation
+                if p.x.abs() < HALF_WIDE && p.z < TRAY_DEEP && p.z > -(STEPS - 1).to_f32() * RUN - TOP_DEEP { assert p.y > height_at(p.z) }
+            }
+        }
+    }
+}

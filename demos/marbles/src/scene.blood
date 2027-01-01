@@ -27,6 +27,7 @@ pub struct Marbles {
     priv world: engine_ecs.World
     priv physics: engine_physics.Physics
     priv camera: engine_ecs.Entity
+    priv player: Player
     /// Under the water: what gets there is gone.
     priv depths: engine_ecs.Entity
     priv pool: engine_ecs.Entity
@@ -109,7 +110,7 @@ pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.Shade
     world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(5.2, 4.3, 3.1), shadow_distance: engine_ecs.Distance(30.0) })?
     let camera = world.spawn(camera_at(0.0))?
     world.set_camera(camera, engine_ecs.Camera { far: engine_ecs.Distance(800.0), exposure: engine_ecs.Exposure(0.6), occlusion: engine_ecs.Reach(0.35), bloom: engine_ecs.Share(0.04), mirror: engine_ecs.Reach(10.0) })?
-    Marbles { world, physics, camera, depths, pool, ball, looks, marbles: [], ticks: 0 }
+    Marbles { world, physics, camera, player: Player { keys: default_keys() }, depths, pool, ball, looks, marbles: [], ticks: 0 }
 }
 
 /// Where the camera is after `seconds`: it sways slowly from side to side.
@@ -125,14 +126,18 @@ priv fn camera_at(seconds: f32) -> engine_ecs.Transform {
 
 /// Drops marble number `n` onto the top of the stairs.
 priv fn drop_marble(mut m: Marbles, n: u64) fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let place = math.Vec3.new((chance(n * 5 + 1) - 0.5) * 2.6, STEPS.to_f32() * RISE + 1.2 + chance(n * 5 + 2), -(STEPS - 1).to_f32() * RUN - 0.9 - 0.4 * chance(n * 5 + 3))
+    add_marble(mut m, n, 0.085 + 0.06 * chance(n * 5), place, math.Quat.from_rotation_x(chance(n * 5 + 4) * std.f32.TAU), math.Vec3.new(0.0, 0.0, 1.6))?
+}
+
+/// Adds a marble that moves with `velocity`. `n` picks its colours.
+priv fn add_marble(mut m: Marbles, n: u64, radius: f32, place: math.Vec3, rotation: math.Quat, velocity: math.Vec3) fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
     if m.marbles.len() >= MANY {
         let oldest = m.marbles[0]
         m.forget(oldest)
         m.world.despawn(oldest)?
     }
-    let radius = 0.085 + 0.06 * chance(n * 5)
-    let place = math.Vec3.new((chance(n * 5 + 1) - 0.5) * 2.6, STEPS.to_f32() * RISE + 1.2 + chance(n * 5 + 2), -(STEPS - 1).to_f32() * RUN - 0.9 - 0.4 * chance(n * 5 + 3))
-    let e = m.world.spawn(engine_ecs.Transform { translation: place, rotation: math.Quat.from_rotation_x(chance(n * 5 + 4) * std.f32.TAU), scale: math.Vec3.splat(radius * 2.0) })?
+    let e = m.world.spawn(engine_ecs.Transform { translation: place, rotation, scale: math.Vec3.splat(radius * 2.0) })?
     m.world.set_mesh(e, m.ball, m.looks[n % m.looks.len()])?
     m.physics.set_body(m.world, e, engine_physics.Body {
         shape: engine_physics.Shape.Sphere { radius: engine_physics.Length(radius) }
@@ -141,7 +146,7 @@ priv fn drop_marble(mut m: Marbles, n: u64) fails { engine_ecs.EcsError, engine_
         static_friction: engine_physics.Friction(0.4), dynamic_friction: engine_physics.Friction(0.35)
         restitution: engine_ecs.Share(0.55), spin_damping: engine_physics.Damping(0.2)
     })?
-    m.physics.set_speed(e, engine_physics.Speed { velocity: math.Vec3.new(0.0, 0.0, 1.6) })?
+    m.physics.set_speed(e, engine_physics.Speed { velocity })?
     m.marbles.push(e)
 }
 
@@ -152,7 +157,9 @@ pub fn Marbles.step(mut m: Marbles, step_ns: u64) fails { engine_ecs.EcsError, e
     m.ticks += 1
     let seconds = step_ns.to_f32() * 1.0e-9
     let now = m.ticks.to_f32() * seconds
-    m.world.set_transform(m.camera, camera_at(now))?
+    let eye = if m.player.flying { fly(mut m.player, m.world.transform(m.camera)?, seconds) } else { camera_at(now) }
+    m.world.set_transform(m.camera, eye)?
+    if m.player.throws { throw_marble(mut m)? }
     // The ripples drift with it.
     m.world.set_transform(m.pool, engine_ecs.Transform { translation: math.Vec3.new(now * 0.05, WATER, now * 0.09) })?
     m.physics.step(mut m.world, seconds)?
@@ -190,7 +197,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
         return
     }
     while game.next() is .Some(frame) {
-        for _ in 0..frame.steps { m.step(game.step_ns())? }
+        advance(mut m, mut game, frame)?
         let _ = stage.draw(m.world, 0, frame.alpha)?
         engine_render.Renderer.present()
     }
