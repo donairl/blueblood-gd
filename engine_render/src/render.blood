@@ -299,6 +299,9 @@ pub service Renderer {
     fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture);
     /// The textures are units 0, 1 and 2, in order.
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams);
+    /// As `draw`, but mixed into the pass: it hides `share` of what is behind it, is hidden by what is in
+    /// front of it, and hides nothing that is drawn later. So draw these after all else, the furthest first.
+    fn draw_mixed(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams, share: f32);
     /// Fills the `halvings()` smaller levels of `target`'s picture, each from the one before, by running
     /// `shader` with that as texture unit 0. Call it between passes; until then they are undefined.
     fn shrink(target: Target, shader: Shader);

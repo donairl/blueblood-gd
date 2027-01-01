@@ -13,6 +13,8 @@ pub struct Stats {
     pub clouds: u64 = 0
     /// How often words were drawn on the screen.
     pub overlays: u64 = 0
+    /// Draws by `draw_mixed`, which `draws` does not count.
+    pub mixed: u64 = 0
     /// How often the picture before was given to shaders.
     pub lasts: u64 = 0
     pub shadow_passes: u64 = 0
@@ -36,6 +38,8 @@ pub struct DrawCall {
     pub metallic: f32
     pub emissive: math.Vec3
     pub roughness: f32
+    /// The share it hides of what is behind it: 1 unless it came by `draw_mixed`.
+    pub share: f32 = 1.0
 }
 
 /// What a headless renderer has seen, for tests.
@@ -170,6 +174,12 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
                 emissive: params.emissive
                 roughness: params.roughness
             })
+        }
+    }
+    fn draw_mixed(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams, share: f32) {
+        st.with_mutex { mut h =>
+            h.stats.mixed += 1
+            h.calls.push(DrawCall { shadow: h.shadow, mesh: mesh.raw.object, shader: shader.raw, albedo: albedo.raw, normal: normal.raw, metal_rough: metal_rough.raw, tint: params.tint, metallic: params.metallic, emissive: params.emissive, roughness: params.roughness, share })
         }
     }
     fn draw_overlay(mesh: Mesh, shader: Shader, picture: Texture, params: ObjectParams) { st.with_mutex { mut h => h.stats.overlays += 1 } }

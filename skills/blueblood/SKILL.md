@@ -318,6 +318,31 @@ there, and without it the contact shadows are grainy.
 
 - `stage.assets.load_model("x.glb", stage.surface)` loads a binary glTF file, and `model.spawn(mut w, place)` puts it
   into the world. `blood run viewer.main -- x.glb --shot /tmp/x.png` shows how the engine draws it.
+- A file with bones or clips gives a model whose `rig` is set. Such a model moves as an actor, which has meshes of
+  its own:
+
+  ```blood
+  let model = stage.assets.load_model("demos/viewer/models/walker.glb", stage.surface)?
+  let actor = model.act(mut world, mut stage.assets, engine_ecs.Transform {})?
+  let _ = actor.play(model, "walk", engine_render.Play {})             // false if there is no such clip
+  actor.advance(model, seconds)                                        // in the step
+  actor.show(model, mut stage.assets)?                                 // once before each `stage.draw`
+  ```
+
+  `Play { loops: false, speed: 2.0, fade: 0.3 }` plays once, twice as fast, and takes 0.3 s to get there from how
+  the actor stands. `actor.is_over(model)` says when such a clip has ended, `actor.playing(model)` names the clip,
+  and `actor.bone(model, "head")` is where a bone is in the actor's own space, for what it carries. `model.rig` has
+  the names: `rig.clips[i].name`, `rig.bones[i].name`. `demos/viewer/src/viewer.blood` does all of it.
+- An actor is moved by its `entity`, like a spawned model. Its clips do not move it through the world: a walk
+  stays on the spot, and the game moves the entity.
+- The vertices are worked out on the CPU, about 35 ns for each in a release build: 0.08 ms for the walker's 2400.
+  Each point follows at most four bones. Curves in a clip play as straight lines, and shapes that melt into
+  each other (morph targets) are left out.
+- `Material { opacity: engine_render.Unit(0.3), .. }` is seen through, as is a glTF material with `alphaMode`
+  `BLEND`, by the fourth number of its `baseColorFactor`. `Stage` draws such meshes after the sky, from the
+  furthest to the nearest. They cast no shadows, are the same all over (a texture's own opacity is left out), and
+  are sorted by their middles: two that pass through each other come out wrong in places. With a pipeline of
+  your own, call `assets.draw_mixed(world, mut scene, aspect)` after `draw` and the background.
 - Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making such models from code.
   Read `skills/bloodshot/SKILL.md` before you make one: it has the whole way from there into a game, with an example.
 - Without another tool, `carve` in `demos/temple/src/carving.blood` makes a mesh from a function that says how far a
@@ -325,9 +350,10 @@ there, and without it the contact shadows are grainy.
 
 ## What is missing
 
-There is no skeletal animation, and models do not move by themselves. Joints have no limits and no motors, and
-nothing breaks them. Cloth does not tear. Sound is WAV only, without music streamed from a file or effects such as echo. Text is one font of
+Bones do not reach for a place by themselves (no inverse kinematics), clips are not mixed by parts of the body,
+and morph targets are left out. Joints have no limits and no motors, and nothing breaks them. Cloth does not tear. Sound is WAV only, without music streamed from a file or effects such as echo. Text is one font of
 ASCII letters, without buttons, lists or other widgets. Gamepads do not rumble. Say so, rather than calling
 something that is not there.
 
-Reflections show only what is on the screen. Transparent surfaces are not sorted or blended.
+Reflections show only what is on the screen. What is seen through is sorted by whole meshes, casts no shadow,
+and does not bend the light: `demos/marbles/shaders/glass.frag` does that for solid glass.

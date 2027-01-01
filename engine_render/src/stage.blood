@@ -92,6 +92,7 @@ pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) ->
     s.last = if s.scene.view(w, aspect) is .Some(view) { .Some(view.view_proj) } else { .None }
     s.scene.picture += 1
     s.around.draw(s.assets)
+    let drawn = drawn + s.assets.draw_mixed(w, mut s.scene, aspect)
     s.assets.draw_particles(w, s.scene, s.specks, size, now_ns)
     s.assets.shrink(s.smaller, s.target)
     Renderer.begin_frame(math.Vec3.ZERO)

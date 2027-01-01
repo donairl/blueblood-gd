@@ -22,7 +22,9 @@ and opens its window with SDL3.
   - Ambient occlusion gathered over several pictures, bloom, fog with light beams, and particles that stream or burst, glowing or see-through
   - Shaders of your own, which can use the engine's lights and shadows and a clock, for wind and water
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
-  - Models from binary glTF files (`.glb`), with their materials and textures, without movement
+  - Models from binary glTF files (`.glb`), with their materials and textures
+  - Models on bones, with clips that play, loop and ease into each other
+  - Surfaces that are seen through, drawn from the furthest to the nearest
   - Frustum culling
 - **Scene**: an entity-component world with parents and children. Each component type is packed in one
   array.
@@ -67,6 +69,7 @@ blood run --release cloth.main     # flags, curtains and a batik blanket at suns
 blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run viewer.main              # a barrel from a model file; give it a .glb file to see another
+blood run viewer.main -- demos/viewer/models/walker.glb   # a figure that walks, waves and waits
 blood run --release marbles.main   # any of them, optimised
 ```
 
@@ -138,6 +141,12 @@ repository or in one of its own. There is also a [skill for AI agents](skills/bl
 
 [skills/bloodshot](skills/bloodshot/SKILL.md) is a guide, also for AI agents, to making such a model and putting it
 into a game.
+
+A file with bones and clips moves. The viewer plays the clips of `walker.glb` one after the other, four seconds
+each. Its helmet is glass that is seen through. The figure is made by `demos/viewer/models/make_walker.py`, a
+Python script without dependencies:
+
+![The viewer demo: a small figure in an orange suit and a glass helmet, in the middle of a step](docs/walker.png)
 
 ## Packages
 

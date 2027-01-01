@@ -30,6 +30,9 @@ pub struct Material {
     pub roughness: Unit = 1.0
     /// Linear RGB light the surface gives off. Values above 1 are brighter than white.
     pub emissive: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The share it hides of what is behind it. Under 1 it is seen through: then it casts no shadow, and
+    /// is drawn by `draw_mixed` after all else, the furthest first.
+    pub opacity: Unit = 1.0
 }
 
 /// Owns every GPU resource a scene uses and turns the ECS's handles into them. Linear, so it must
@@ -203,6 +206,49 @@ priv fn draw_view(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, 
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)
 }
 
+/// Draws what is seen through, as the camera of the last `draw` sees it, into the current pass: from the
+/// furthest to the nearest, each mixed with what is behind it. Call it after `draw` and the background,
+/// and before the particles. Returns how many meshes that was.
+// ponytail: sorted by their middles, whole meshes at a time. Two that go through each other, or one that
+// folds over itself, come out wrong in places: cut such meshes up, or weight the mix if it matters.
+pub fn Assets.draw_mixed(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) -> u64 needs { Renderer } {
+    if !a.materials.any({ m => m.opacity < 1.0 }) { return 0 }
+    let .Some(view) = scene.view(w, aspect) else { return 0 }
+    let eye = view.lens.eye.translation
+    let items = scene.cull(w, engine_math.Frustum.from_view_proj_no(view.view_proj), a.bounds).to_vec()
+    // How far each is, in the order to draw them.
+    let (order, far): (Vec<u64>, Vec<f32>) = ([], [])
+    for i in 0..items.len() {
+        if a.materials[items[i].material.index.to_u64()].opacity >= 1.0 { continue }
+        let model = scene.world_of(w, items[i].entity) ?? math.Transform.IDENTITY
+        let away = a.bounds[items[i].mesh.index.to_u64()].transformed(model).center.distance(eye)
+        let at = order.len()
+        order.push(i)
+        far.push(away)
+        while at > 0 && far[at - 1] < away {
+            order[at] = order[at - 1]
+            far[at] = far[at - 1]
+            at -= 1
+        }
+        order[at] = i
+        far[at] = away
+    }
+    for i in order {
+        let item = items[i]
+        let material: view Material = a.materials[item.material.index.to_u64()]
+        Renderer.draw_mixed(
+            a.meshes.view_linear()[item.mesh.index.to_u64()],
+            a.shaders.view_linear()[material.shader.index],
+            a.textures.view_linear()[material.albedo.index],
+            a.textures.view_linear()[material.normal.index],
+            a.textures.view_linear()[material.metal_rough.index],
+            ObjectParams { model: (scene.world_of(w, item.entity) ?? math.Transform.IDENTITY).to_mat4(), tint: material.tint, metallic: material.metallic, emissive: material.emissive, roughness: material.roughness },
+            material.opacity,
+        )
+    }
+    order.len()
+}
+
 priv fn list_lamps(placed: [engine_core.PlacedLamp]) -> LampList {
     let list = LampList { count: placed.len().to_i32() }
     for i in 0..placed.len() {
@@ -235,9 +281,13 @@ priv fn view_lamp(l: engine_core.PlacedLamp) -> LampParams {
 /// Draws every mesh that may be in `frustum`, with `only` in place of their own shaders if given.
 priv fn draw_within(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, frustum: engine_math.Frustum, only: Option<ShaderHandle>) -> u64 needs { Renderer } {
     let items = scene.cull(w, frustum, a.bounds).to_vec()
+    let drawn = 0u64
     for item in items {
-        let model = scene.world_of(w, item.entity) ?? math.Transform.IDENTITY
         let material: view Material = a.materials[item.material.index.to_u64()]
+        // What is seen through waits for `draw_mixed`, and is in no picture of depths.
+        if material.opacity < 1.0 { continue }
+        drawn += 1
+        let model = scene.world_of(w, item.entity) ?? math.Transform.IDENTITY
         let shader = only ?? material.shader
         Renderer.draw(
             a.meshes.view_linear()[item.mesh.index.to_u64()],
@@ -254,7 +304,7 @@ priv fn draw_within(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene
             },
         )
     }
-    items.len()
+    drawn
 }
 
 /// Draws the world's particles into the current pass, which is `size` big, as they are at `now_ns`: any

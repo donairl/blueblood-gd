@@ -1,7 +1,7 @@
 /// Models from binary glTF 2.0 files (`.glb`), such as Bloodshot and Blender write: their triangles,
-/// vertex colours, and materials with colour, roughness and normal textures. Bones, movement, glass,
-/// cut-outs and textures that glow are left out. A file that would come out wrong in other ways is
-/// refused.
+/// vertex colours, materials with colour, roughness and normal textures, and the bones and clips that
+/// move them. Shapes that melt into each other, cut-outs and textures that glow are left out. A file
+/// that would come out wrong in other ways is refused.
 namespace engine_render
 
 /// What a model is drawn with: one mesh for each of its materials.
@@ -14,6 +14,8 @@ pub struct Model {
     /// Two corners of the box around it: the lowest x, y and z, and the highest.
     pub low: math.Vec3
     pub high: math.Vec3
+    /// Its bones and clips, if the file has any: then `act` puts one into a world that can move.
+    pub rig: Option<Rig> = .None
 }
 
 /// Puts the model at `t`. The entity stands for all of it: move it or despawn it, and the parts follow.
@@ -43,7 +45,12 @@ priv fn add_model(mut a: Assets, bytes: [u8], shader: ShaderHandle) -> Model nee
     let bin = bytes[rest.0..rest.1]
     let m = Model { parts: [], low: math.Vec3.splat(std.f32.MAX), high: math.Vec3.splat(-std.f32.MAX) }
     let loaded: Vec<Loaded> = []
-    for piece in read_pieces(doc, bin)? {
+    let pieces = if doc.skins.is_empty() && doc.animations.is_empty() { read_pieces(doc, bin)? } else {
+        let (pieces, rig) = read_moving(doc, bin)?
+        m.rig = .Some(move rig)
+        pieces
+    }
+    for piece in pieces {
         for i in 0..piece.data.vertices.len() / VERTEX_FLOATS {
             let p = math.Vec3.new(piece.data.vertices[i * VERTEX_FLOATS], piece.data.vertices[i * VERTEX_FLOATS + 1], piece.data.vertices[i * VERTEX_FLOATS + 2])
             m.low = m.low.min(p)
@@ -67,7 +74,7 @@ priv struct GltfView { buffer: u64, byteOffset: u64 = 0, byteLength: u64, byteSt
 priv struct GltfAccessor { bufferView: Option<u64>, byteOffset: u64 = 0, componentType: u64, count: u64, type: str, normalized: bool = false, sparse: Option<std.json.Value> }
 
 @derive(Copy, std.Json)
-priv struct GltfAttributes { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, COLOR_0: Option<u64> }
+priv struct GltfAttributes { POSITION: Option<u64>, NORMAL: Option<u64>, TEXCOORD_0: Option<u64>, COLOR_0: Option<u64>, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64> }
 
 @derive(std.Json)
 priv struct GltfPrimitive { attributes: GltfAttributes, indices: Option<u64>, material: Option<u64>, mode: u64 = 4 }
@@ -76,7 +83,22 @@ priv struct GltfPrimitive { attributes: GltfAttributes, indices: Option<u64>, ma
 priv struct GltfMesh { primitives: Vec<GltfPrimitive> }
 
 @derive(std.Json)
-priv struct GltfNode { children: Vec<u64> = [], mesh: Option<u64>, matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>, rotation: Option<Vec<f32>>, scale: Option<Vec<f32>> }
+priv struct GltfNode { name: Option<str>, children: Vec<u64> = [], mesh: Option<u64>, skin: Option<u64>, matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>, rotation: Option<Vec<f32>>, scale: Option<Vec<f32>> }
+
+@derive(std.Json)
+priv struct GltfSkin { joints: Vec<u64> = [], inverseBindMatrices: Option<u64> }
+
+@derive(std.Json)
+priv struct GltfTarget { node: Option<u64>, path: str }
+
+@derive(std.Json)
+priv struct GltfChannel { sampler: u64, target: GltfTarget }
+
+@derive(std.Json)
+priv struct GltfSampler { input: u64, output: u64, interpolation: Option<str> }
+
+@derive(std.Json)
+priv struct GltfAnimation { name: Option<str>, channels: Vec<GltfChannel> = [], samplers: Vec<GltfSampler> = [] }
 
 @derive(std.Json)
 priv struct GltfScene { nodes: Vec<u64> = [] }
@@ -97,7 +119,7 @@ priv struct GltfStrength { emissiveStrength: f32 = 1.0 }
 priv struct GltfGlow { KHR_materials_emissive_strength: Option<GltfStrength> }
 
 @derive(std.Json)
-priv struct GltfMaterial { pbrMetallicRoughness: Option<GltfSurface>, normalTexture: Option<GltfSlot>, emissiveFactor: Option<Vec<f32>>, emissiveTexture: Option<GltfSlot>, doubleSided: bool = false, extensions: Option<GltfGlow> }
+priv struct GltfMaterial { pbrMetallicRoughness: Option<GltfSurface>, normalTexture: Option<GltfSlot>, emissiveFactor: Option<Vec<f32>>, emissiveTexture: Option<GltfSlot>, doubleSided: bool = false, alphaMode: Option<str>, extensions: Option<GltfGlow> }
 
 @derive(Copy, std.Json)
 priv struct GltfTexture { source: Option<u64> }
@@ -110,6 +132,7 @@ priv struct GltfDoc {
     scene: u64 = 0, scenes: Vec<GltfScene> = [], nodes: Vec<GltfNode> = [], meshes: Vec<GltfMesh> = []
     accessors: Vec<GltfAccessor> = [], bufferViews: Vec<GltfView> = []
     materials: Vec<GltfMaterial> = [], textures: Vec<GltfTexture> = [], images: Vec<GltfImage> = []
+    skins: Vec<GltfSkin> = [], animations: Vec<GltfAnimation> = []
     extensionsRequired: Vec<str> = []
 }
 
@@ -147,7 +170,7 @@ priv fn numbers(doc: GltfDoc, bin: [u8], i: u64, what: str) -> Numbers fails { R
     let .Some(in_view) = a.bufferView else { fail bad("its $what are missing") }
     if a.sparse is .Some(_) { fail bad("its $what are stored sparsely, which is not supported") }
     let .Some(v) = doc.bufferViews.get_view(in_view) else { fail bad("its $what are missing") }
-    let channels = match a.type.clone() { "SCALAR" => 1u64, "VEC2" => 2u64, "VEC3" => 3u64, "VEC4" => 4u64, _ => 0u64 }
+    let channels = match a.type.clone() { "SCALAR" => 1u64, "VEC2" => 2u64, "VEC3" => 3u64, "VEC4" => 4u64, "MAT4" => 16u64, _ => 0u64 }
     let wide = match a.componentType { 5121 => 1u64, 5123 => 2u64, 5125 => 4u64, 5126 => 4u64, _ => 0u64 }
     let size = channels * wide
     if size == 0 { fail bad("its $what are stored in a way that is not supported") }
@@ -183,8 +206,9 @@ priv fn per_vertex(doc: GltfDoc, bin: [u8], i: u64, channels: u64, what: str) ->
 
 priv fn vec3_of(bin: [u8], n: Numbers, i: u64) -> math.Vec3 { math.Vec3.new(number(bin, n, i, 0), number(bin, n, i, 1), number(bin, n, i, 2)) }
 
-/// Everything with one material.
-priv struct Piece { material: Option<u64>, data: MeshData }
+/// Everything with one material. `from` says which of its primitive's vertices each vertex was. The rest
+/// is for models that move, as in `Skin`.
+priv struct Piece { material: Option<u64>, data: MeshData, from: Vec<u32> = [], holds: Vec<Hold> = [], bones: Vec<u32> = [], weights: Vec<f32> = [] }
 
 /// All that the file's scene shows, in the model's space.
 // ponytail: what a file shows many times is copied as often; give it nodes of its own if files get large.
@@ -286,12 +310,185 @@ priv fn add_primitive(doc: GltfDoc, bin: [u8], p: GltfPrimitive, place: math.Mat
             let (u, v) = if uvs is .Some(n) { (number(bin, n, i, 0), number(bin, n, i, 1)) } else { (0.0f32, 0.0f32) }
             let color = if colors is .Some(n) { vec3_of(bin, n, i) } else { math.Vec3.splat(1.0) }
             pieces[into].data.push_vertex(place.transform_point3(vec3_of(bin, points, i)), if far_side { normal.neg() } else { normal }, color, u, v)
+            pieces[into].from.push(order[k])
         }
         for t in 0..corners.len() / 3 {
             let (b, c) = if mirrored != far_side { (2u64, 1u64) } else { (1u64, 2u64) }
             for k in [0u64, b, c] { pieces[into].data.indices.push(base + corners[t * 3 + k]) }
         }
     }
+}
+
+/// Where a node is in the one above it, as a place, a turn and a size. Of a matrix that also slants, the
+/// slant is left out.
+priv fn rest_of(node: GltfNode) -> engine_ecs.Transform fails { RenderError } {
+    if node.matrix is .None {
+        let t = listed(node.translation, [0.0f32, 0.0f32, 0.0f32])?
+        let r = listed(node.rotation, [0.0f32, 0.0f32, 0.0f32, 1.0f32])?
+        let s = listed(node.scale, [1.0f32, 1.0f32, 1.0f32])?
+        return engine_ecs.Transform { translation: math.Vec3.new(t[0], t[1], t[2]), rotation: math.Quat { x: r[0], y: r[1], z: r[2], w: r[3] }.normalize_or_identity(), scale: math.Vec3.new(s[0], s[1], s[2]) }
+    }
+    let m = listed(node.matrix, [0.0f32; 16])?
+    let (x, y, z) = (math.Vec3.new(m[0], m[1], m[2]), math.Vec3.new(m[4], m[5], m[6]), math.Vec3.new(m[8], m[9], m[10]))
+    // A mirror is a size under 0 along one of them.
+    let scale = math.Vec3.new(if x.cross(y).dot(z) < 0.0 { -x.length() } else { x.length() }, y.length(), z.length())
+    if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 { fail bad("a node is squeezed flat") }
+    engine_ecs.Transform { translation: math.Vec3.new(m[12], m[13], m[14]), rotation: turn_of(x.scale(1.0 / scale.x), y.scale(1.0 / scale.y), z.scale(1.0 / scale.z)), scale }
+}
+
+/// The turn that takes the three axes to `x`, `y` and `z`, which are about a unit long and square to each other.
+priv fn turn_of(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Quat {
+    let trace = x.x + y.y + z.z
+    let q = if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0) * 2.0
+        math.Quat { x: (y.z - z.y) / s, y: (z.x - x.z) / s, z: (x.y - y.x) / s, w: 0.25 * s }
+    } else if x.x > y.y && x.x > z.z {
+        let s = std.f32.sqrt(1.0 + x.x - y.y - z.z) * 2.0
+        math.Quat { x: 0.25 * s, y: (y.x + x.y) / s, z: (z.x + x.z) / s, w: (y.z - z.y) / s }
+    } else if y.y > z.z {
+        let s = std.f32.sqrt(1.0 + y.y - x.x - z.z) * 2.0
+        math.Quat { x: (y.x + x.y) / s, y: 0.25 * s, z: (z.y + y.z) / s, w: (z.x - x.z) / s }
+    } else {
+        let s = std.f32.sqrt(1.0 + z.z - x.x - y.y) * 2.0
+        math.Quat { x: (z.x + x.z) / s, y: (z.y + y.z) / s, z: 0.25 * s, w: (x.y - y.x) / s }
+    }
+    q.normalize_or_identity()
+}
+
+priv fn bone_at(bone_of: [Option<u32>], node: u64) -> Option<u32> { if node < bone_of.len() { bone_of[node] } else { .None } }
+
+priv fn piece_with(pieces: [Piece], material: Option<u64>) -> Option<u64> {
+    for i in 0..pieces.len() { if pieces[i].material == material { return .Some(i) } }
+    .None
+}
+
+/// All that the file's scene shows, as it is at rest, and what moves it. Every node of the scene is a
+/// bone, and what is on no bone of a skin follows its own node.
+priv fn read_moving(doc: GltfDoc, bin: [u8]) -> (Vec<Piece>, Rig) fails { RenderError } {
+    let rig = Rig { bones: [], clips: [], skins: [] }
+    // Which bone each node is. Parents come before their children.
+    let bone_of: Vec<Option<u32>> = Vec.filled(doc.nodes.len(), .None)
+    let todo: Vec<(u64, Option<u32>)> = []
+    if doc.scenes.get_view(doc.scene) is .Some(scene) { for i in 0..scene.nodes.len() { todo.push((scene.nodes[scene.nodes.len() - 1 - i], .None)) } }
+    let with_meshes: Vec<u64> = []
+    while !todo.is_empty() {
+        let (n, parent) = todo.pop() ?? (0u64, .None)
+        let .Some(node) = doc.nodes.get_view(n) else { fail bad("node $n is missing") }
+        if bone_of[n] is .Some(_) { fail bad("node $n is in two places") }
+        let me = rig.bones.len().to_u32()
+        bone_of[n] = .Some(me)
+        rig.bones.push(Bone { name: node.name.clone() ?? "", parent, rest: rest_of(node)? })
+        for i in 0..node.children.len() { todo.push((node.children[node.children.len() - 1 - i], .Some(me))) }
+        if node.mesh is .Some(_) { with_meshes.push(n) }
+    }
+
+    let pieces: Vec<Piece> = []
+    for n in with_meshes {
+        let node = doc.nodes[n]
+        let (.Some(me), .Some(which)) = (bone_of[n], node.mesh) else { continue }
+        let .Some(mesh) = doc.meshes.get_view(which) else { fail bad("mesh $which is missing") }
+        // The bones of its skin, and where its vertices are in each.
+        let held: Vec<Hold> = []
+        if node.skin is .Some(s) {
+            let .Some(skin) = doc.skins.get_view(s) else { fail bad("skin $s is missing") }
+            let binds: Option<Numbers> = if skin.inverseBindMatrices is .Some(i) { .Some(numbers(doc, bin, i, "bones")?) } else { .None }
+            if binds is .Some(b) { if b.channels != 16 || b.kind != 5126 || b.count < skin.joints.len() { fail bad("its bones are stored in a way that is not supported") } }
+            for j in 0..skin.joints.len() {
+                let .Some(bone) = bone_at(bone_of, skin.joints[j]) else { fail bad("a bone of skin $s is not in the scene") }
+                let bind = if binds is .Some(b) {
+                    math.Transform.from_cols(
+                        math.Vec3.new(number(bin, b, j, 0), number(bin, b, j, 1), number(bin, b, j, 2)),
+                        math.Vec3.new(number(bin, b, j, 4), number(bin, b, j, 5), number(bin, b, j, 6)),
+                        math.Vec3.new(number(bin, b, j, 8), number(bin, b, j, 9), number(bin, b, j, 10)),
+                        math.Vec3.new(number(bin, b, j, 12), number(bin, b, j, 13), number(bin, b, j, 14)),
+                    )
+                } else { math.Transform.IDENTITY }
+                held.push(Hold { bone, bind })
+            }
+            if held.is_empty() { fail bad("skin $s has no bones") }
+        }
+        for p in mesh.primitives {
+            let before = if piece_with(pieces, p.material) is .Some(i) { pieces[i].from.len() } else { 0 }
+            add_primitive(doc, bin, p, math.Mat4.IDENTITY, mut pieces)?
+            let .Some(into) = piece_with(pieces, p.material) else { continue }
+            let first = pieces[into].holds.len().to_u32()
+            if held.is_empty() {
+                pieces[into].holds.push(Hold { bone: me, bind: math.Transform.IDENTITY })
+                for _ in before..pieces[into].from.len() {
+                    for k in 0..4u32 {
+                        pieces[into].bones.push(first)
+                        pieces[into].weights.push(if k == 0 { 1.0 } else { 0.0 })
+                    }
+                }
+                continue
+            }
+            let (.Some(on), .Some(much)) = (p.attributes.JOINTS_0, p.attributes.WEIGHTS_0) else { fail bad("it has a skin, but its points are on no bones") }
+            let (on, much) = (numbers(doc, bin, on, "bones")?, numbers(doc, bin, much, "bones")?)
+            let wide = match on.kind { 5121 => 1u64, 5123 => 2u64, _ => 0u64 }
+            if on.channels != 4 || much.channels != 4 || wide == 0 || !on.whole || much.whole || much.kind == 5125 { fail bad("its points are on bones in a way that is not supported") }
+            for h in held { pieces[into].holds.push(h) }
+            for v in before..pieces[into].from.len() {
+                let i = pieces[into].from[v].to_u64()
+                if i >= on.count || i >= much.count { fail bad("its bones do not fit its points") }
+                let (all, shares) = (0.0f32, [0.0f32; 4])
+                for k in 0..4u64 {
+                    shares[k] = std.f32.max(number(bin, much, i, k), 0.0)
+                    if !std.f32.is_finite(shares[k]) { shares[k] = 0.0 }
+                    all += shares[k]
+                }
+                for k in 0..4u64 {
+                    let bone = little(bin, on.from + i * on.step + k * wide, wide)
+                    // A bone that holds nothing of it may be any number.
+                    if shares[k] > 0.0 && bone.to_u64() >= held.len() { fail bad("a point is on a bone that its skin does not have") }
+                    pieces[into].bones.push(first + (if shares[k] > 0.0 { bone } else { 0 }))
+                    // They add up to all of it. A point on no bone goes with the first.
+                    pieces[into].weights.push(if all > 0.0 { shares[k] / all } else if k == 0 { 1.0 } else { 0.0 })
+                }
+            }
+        }
+    }
+
+    for i in 0..doc.animations.len() {
+        let clip = Clip { name: doc.animations[i].name.clone() ?? "clip $i", seconds: 0.0, tracks: [] }
+        for c in doc.animations[i].channels {
+            let .Some(n) = c.target.node else { continue }
+            let .Some(bone) = bone_at(bone_of, n) else { continue }
+            // Shapes that melt into each other are left out.
+            let moves = match c.target.path.clone() { "translation" => Moves.Place, "rotation" => Moves.Turn, "scale" => Moves.Size, _ => continue }
+            let .Some(sampler) = doc.animations[i].samplers.get_view(c.sampler) else { fail bad("a clip is missing a part") }
+            let (times, values) = (numbers(doc, bin, sampler.input, "clips")?, numbers(doc, bin, sampler.output, "clips")?)
+            let wide = if moves is .Turn { 4u64 } else { 3u64 }
+            // Curves have a slope before and after each value. They are played as straight lines.
+            let curved = sampler.interpolation == .Some("CUBICSPLINE")
+            let each = if curved { 3u64 } else { 1u64 }
+            if times.channels != 1 || times.kind != 5126 || values.channels != wide || values.kind != 5126 || values.count != times.count * each { fail bad("a clip is stored in a way that is not supported") }
+            let track = Track { bone, moves, times: [], values: [], jumps: sampler.interpolation == .Some("STEP") }
+            for k in 0..times.count {
+                let at = number(bin, times, k, 0)
+                if !std.f32.is_finite(at) || at < 0.0 || k > 0 && at <= track.times[k - 1] { fail bad("the times of a clip are out of order") }
+                track.times.push(at)
+                for x in 0..wide {
+                    let value = number(bin, values, k * each + (if curved { 1 } else { 0 }), x)
+                    if !std.f32.is_finite(value) { fail bad("a clip has a number that is none") }
+                    track.values.push(value)
+                }
+            }
+            clip.seconds = std.f32.max(clip.seconds, track.times[times.count - 1])
+            clip.tracks.push(move track)
+        }
+        rig.clips.push(move clip)
+    }
+
+    // The model as it stands at rest, for its size and for those that never move.
+    let (pose, places): (Vec<engine_ecs.Transform>, Vec<math.Transform>) = ([], [])
+    rig.pose(.None, 0.0, mut pose)
+    rig.place(pose, mut places)
+    for i in 0..pieces.len() {
+        let skin = Skin { base: pieces[i].data.vertices.clone(), indices: pieces[i].data.indices.clone(), holds: pieces[i].holds.clone(), bones: pieces[i].bones.clone(), weights: pieces[i].weights.clone() }
+        shape_skin(skin, places, mut pieces[i].data.vertices)
+        rig.skins.push(move skin)
+    }
+    (pieces, rig)
 }
 
 /// A picture that is on the GPU already.
@@ -308,6 +505,8 @@ priv fn read_material(mut a: Assets, doc: GltfDoc, bin: [u8], which: Option<u64>
         look.metallic = unit(s.metallicFactor)
         look.roughness = unit(s.roughnessFactor)
         if s.baseColorFactor is .Some(c) { if c.len() >= 3 { look.tint = math.Vec3.new(c[0], c[1], c[2]) } }
+        // Seen through all over by as much. What a texture says of it is left out.
+        if s.baseColorFactor is .Some(c) { if c.len() == 4 && m.alphaMode == .Some("BLEND") { look.opacity = unit(c[3]) } }
         look.albedo = read_texture(mut a, doc, bin, s.baseColorTexture, .Color, WHITE, mut loaded)?
         look.metal_rough = read_texture(mut a, doc, bin, s.metallicRoughnessTexture, .Data, WHITE, mut loaded)?
     }

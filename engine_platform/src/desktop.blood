@@ -94,6 +94,24 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.bind_vertex_array(mesh.raw.object)
         Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
     }
+    fn draw_mixed(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams, share: f32) {
+        Gl.buffer_write_object(common.object, 0, OBJECT_BYTES, params)
+        Gl.enable(BLEND)
+        // The share is the same all over, so shaders need not know of it. The picture's fourth number is
+        // not a share but what surfaces remember between pictures, and stays that of what is behind.
+        Gl.blend_color(0.0, 0.0, 0.0, share)
+        Gl.blend_func_separate(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA, ZERO, ONE)
+        Gl.depth_mask(0)
+        Gl.front_face(if params.model.determinant() < 0.0 { CLOCKWISE } else { COUNTER_CLOCKWISE })
+        Gl.use_program(shader.raw)
+        Gl.bind_texture_unit(0, albedo.raw)
+        Gl.bind_texture_unit(1, normal.raw)
+        Gl.bind_texture_unit(2, metal_rough.raw)
+        Gl.bind_vertex_array(mesh.raw.object)
+        Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
+        Gl.depth_mask(1)
+        Gl.disable(BLEND)
+    }
     fn shrink(target: engine_render.Target, shader: engine_render.Shader) { shrink_target(target.raw, shader.raw, common.no_vertices) }
     fn draw_fullscreen(shader: engine_render.Shader, source: engine_render.Target) {
         resolve_target(source.raw)

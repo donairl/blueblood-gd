@@ -1,0 +1,246 @@
+/// Models that move: bones, the clips that move them, and the vertices that follow the bones. The
+/// vertices are worked out here and sent to the GPU anew for each picture, as cloth is, so every shader
+/// and every shadow shows them as they are.
+// ponytail: on the CPU, about 35 ns for a vertex. Move it into the vertex shaders when there are crowds.
+namespace engine_render
+
+/// A place in a moving model that other things hang on: a bone, or any other node of its file.
+pub struct Bone {
+    pub name: str
+    /// Always an earlier one.
+    pub parent: Option<u32>
+    /// Where it is in its parent while nothing moves it.
+    pub rest: engine_ecs.Transform
+}
+
+@derive(Copy, Eq)
+priv enum Moves { Place, Turn, Size }
+
+/// What a clip does to one part of one bone: `values` has three numbers for each of `times`, or four for
+/// turns.
+priv struct Track { bone: u32, moves: Moves, times: Vec<f32>, values: Vec<f32>, jumps: bool }
+
+/// A movement of some bones, such as a step or a wave of the hand.
+pub struct Clip {
+    pub name: str
+    pub seconds: f32
+    priv tracks: Vec<Track>
+}
+
+/// A bone that vertices follow, and where the vertices' own space is in that bone.
+@derive(Copy)
+priv struct Hold { bone: u32, bind: math.Transform }
+
+/// One part of a model as it was made, and the bones that each of its vertices follows: four of `holds`
+/// and how much of each.
+priv struct Skin { base: Vec<f32>, indices: Vec<u32>, holds: Vec<Hold>, bones: Vec<u32>, weights: Vec<f32> }
+
+/// All of a model that is needed to move it.
+pub struct Rig {
+    pub bones: Vec<Bone>
+    pub clips: Vec<Clip>
+    /// One for each part of the model.
+    priv skins: Vec<Skin>
+}
+
+priv fn Track.key(t: Track, i: u64) -> math.Vec4 {
+    if t.moves is .Turn { return math.Vec4.new(t.values[i * 4], t.values[i * 4 + 1], t.values[i * 4 + 2], t.values[i * 4 + 3]) }
+    math.Vec4.new(t.values[i * 3], t.values[i * 3 + 1], t.values[i * 3 + 2], 0.0)
+}
+
+/// What it says at a time: before its first time the first of its values, and after its last the last.
+priv fn Track.at(t: Track, seconds: f32) -> math.Vec4 {
+    let last = t.times.len() - 1
+    if seconds <= t.times[0] { return t.key(0) }
+    if seconds >= t.times[last] { return t.key(last) }
+    let (low, high) = (0u64, last)
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if t.times[mid] <= seconds { low = mid } else { high = mid }
+    }
+    let (a, b) = (t.key(low), t.key(high))
+    if t.jumps { return a }
+    let share = (seconds - t.times[low]) / (t.times[high] - t.times[low])
+    if t.moves is .Turn {
+        let q = math.Quat { x: a.x, y: a.y, z: a.z, w: a.w }.slerp(math.Quat { x: b.x, y: b.y, z: b.z, w: b.w }, share)
+        return math.Vec4.new(q.x, q.y, q.z, q.w)
+    }
+    math.Vec4.new(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share, a.z + (b.z - a.z) * share, 0.0)
+}
+
+/// The clip with this name, if there is one.
+pub fn Rig.clip(r: Rig, name: str) -> Option<u64> {
+    for i in 0..r.clips.len() { if r.clips[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The bone with this name, if there is one.
+pub fn Rig.bone(r: Rig, name: str) -> Option<u64> {
+    for i in 0..r.bones.len() { if r.bones[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Where each bone is in its parent, `seconds` into a clip, or at rest without one.
+pub fn Rig.pose(r: Rig, clip: Option<u64>, seconds: f32, mut out: Vec<engine_ecs.Transform>) {
+    out.clear()
+    for b in r.bones { out.push(b.rest) }
+    let .Some(which) = clip else { return }
+    for t in r.clips[which].tracks {
+        let (v, b) = (t.at(seconds), t.bone.to_u64())
+        match t.moves {
+            .Place => { out[b] = engine_ecs.Transform { translation: math.Vec3.new(v.x, v.y, v.z), ..out[b] } }
+            .Turn => { out[b] = engine_ecs.Transform { rotation: math.Quat { x: v.x, y: v.y, z: v.z, w: v.w }.normalize_or_identity(), ..out[b] } }
+            .Size => { out[b] = engine_ecs.Transform { scale: math.Vec3.new(v.x, v.y, v.z), ..out[b] } }
+        }
+    }
+}
+
+/// Moves each of `pose` towards the same one of `other`: not at all for a share of 0, and all the way for 1.
+pub fn mix_poses(mut pose: Vec<engine_ecs.Transform>, other: [engine_ecs.Transform], share: f32) {
+    for i in 0..std.num.min(pose.len(), other.len()) {
+        pose[i] = engine_ecs.Transform {
+            translation: pose[i].translation.lerp(other[i].translation, share)
+            rotation: pose[i].rotation.slerp(other[i].rotation, share)
+            scale: pose[i].scale.lerp(other[i].scale, share)
+        }
+    }
+}
+
+/// Where each bone is in the model, from where each is in its parent.
+pub fn Rig.place(r: Rig, pose: [engine_ecs.Transform], mut out: Vec<math.Transform>) {
+    out.clear()
+    for i in 0..r.bones.len() {
+        let own = pose[i].to_affine()
+        out.push(if r.bones[i].parent is .Some(p) { out[p.to_u64()].mul(own) } else { own })
+    }
+}
+
+/// The vertices of this part, with the bones at `places`.
+priv fn shape_skin(s: Skin, places: [math.Transform], mut out: Vec<f32>) {
+    let moved: Vec<math.Transform> = []
+    for h in s.holds { moved.push(places[h.bone.to_u64()].mul(h.bind)) }
+    out.clear()
+    for v in 0..s.base.len() / VERTEX_FLOATS {
+        let at = v * VERTEX_FLOATS
+        let (p, n) = (math.Vec3.new(s.base[at], s.base[at + 1], s.base[at + 2]), math.Vec3.new(s.base[at + 3], s.base[at + 4], s.base[at + 5]))
+        let (point, normal) = (math.Vec3.ZERO, math.Vec3.ZERO)
+        for k in 0..4u64 {
+            let share = s.weights[v * 4 + k]
+            if share == 0.0 { continue }
+            let m = moved[s.bones[v * 4 + k].to_u64()]
+            point = point.add(m.transform_point3(p).scale(share))
+            normal = normal.add(m.transform_vector3(n).scale(share))
+        }
+        let normal = normal.normalize_or_zero()
+        for x in [point.x, point.y, point.z, normal.x, normal.y, normal.z] { out.push(x) }
+        for k in 6..VERTEX_FLOATS { out.push(s.base[at + k]) }
+    }
+}
+
+/// How a clip is played.
+@derive(Copy)
+pub struct Play {
+    /// Whether it starts again when it is over. Otherwise it stays as it ends.
+    pub loops: bool = true
+    /// 2 is twice as fast, and under 0 is backwards.
+    pub speed: f32 = 1.0
+    /// How many seconds the model takes to get from how it stands into the clip.
+    pub fade: f32 = 0.2
+}
+
+/// One of a model that moves, in a world: it has meshes of its own, which change their form.
+// ponytail: its meshes stay in `Assets` when it is gone. Hand them on to the next if many come and go.
+pub struct Actor {
+    /// Stands for all of it: move it or despawn it, and the parts follow.
+    pub entity: engine_ecs.Entity
+    priv meshes: Vec<engine_ecs.MeshHandle>
+    priv clip: Option<u64>
+    priv at: f32
+    priv how: Play
+    /// How it stood when the clip began, and for how long it has played.
+    priv from: Vec<engine_ecs.Transform>
+    priv played: f32
+    priv pose: Vec<engine_ecs.Transform>
+    priv places: Vec<math.Transform>
+    priv vertices: Vec<f32>
+}
+
+/// Puts one of the model at `t`, at rest. Fails `Invalid` if nothing in the model moves: `spawn` is for those.
+pub fn Model.act(m: Model, mut w: engine_ecs.World, mut a: Assets, t: engine_ecs.Transform) -> Actor needs { Renderer } fails { engine_ecs.EcsError, RenderError } {
+    let .Some(rig) = m.rig else { fail RenderError.Invalid { what: "this model has nothing that moves" } }
+    let x = Actor { entity: w.spawn(t)?, meshes: [], clip: .None, at: 0.0, how: Play {}, from: [], played: 0.0, pose: [], places: [], vertices: [] }
+    rig.pose(.None, 0.0, mut x.pose)
+    rig.place(x.pose, mut x.places)
+    for i in 0..rig.skins.len() {
+        shape_skin(rig.skins[i], x.places, mut x.vertices)
+        let mesh = a.add_mesh(MeshData { vertices: x.vertices.clone(), indices: rig.skins[i].indices.clone() })?
+        let e = w.spawn(engine_ecs.Transform {})?
+        w.set_parent(e, .Some(x.entity))?
+        w.set_mesh(e, mesh, m.parts[i].material)?
+        x.meshes.push(mesh)
+    }
+    x
+}
+
+/// Begins the clip with this name, from its start, and says whether there is one.
+pub fn Actor.play(mut x: Actor, m: Model, name: str, how: Play) -> bool {
+    let .Some(rig) = m.rig else { return false }
+    let .Some(clip) = rig.clip(name) else { return false }
+    x.from = x.pose.clone()
+    x.clip = .Some(clip)
+    x.how = how
+    x.at = if how.speed < 0.0 { rig.clips[clip].seconds } else { 0.0 }
+    x.played = 0.0
+    true
+}
+
+/// The name of the clip it plays, if any.
+pub fn Actor.playing(x: Actor, m: Model) -> Option<str> {
+    let .Some(rig) = m.rig else { return .None }
+    let .Some(clip) = x.clip else { return .None }
+    .Some(rig.clips[clip].name.clone())
+}
+
+/// Whether its clip has come to its end. One that loops never does.
+pub fn Actor.is_over(x: Actor, m: Model) -> bool {
+    let .Some(rig) = m.rig else { return true }
+    let .Some(clip) = x.clip else { return true }
+    !x.how.loops && (if x.how.speed < 0.0 { x.at <= 0.0 } else { x.at >= rig.clips[clip].seconds })
+}
+
+/// Moves it on by this much time. Call it in the fixed step, or with the time between pictures.
+pub fn Actor.advance(mut x: Actor, m: Model, seconds: f32) {
+    let .Some(rig) = m.rig else { return }
+    let .Some(clip) = x.clip else { return }
+    let long = rig.clips[clip].seconds
+    x.at += seconds * x.how.speed
+    x.played += seconds
+    if !x.how.loops || long <= 0.0 { x.at = x.at.clamp(0.0, long) } else {
+        x.at = x.at - long * std.f32.floor(x.at / long)
+    }
+    rig.pose(x.clip, x.at, mut x.pose)
+    if x.played < x.how.fade {
+        // Gently at both ends.
+        let share = x.played / x.how.fade
+        let from = x.from.clone()
+        mix_poses(mut from, x.pose, share * share * (3.0 - 2.0 * share))
+        x.pose = move from
+    }
+}
+
+/// Gives its meshes the form it has now. Call it once for each picture, before drawing.
+pub fn Actor.show(mut x: Actor, m: Model, mut a: Assets) needs { Renderer } fails { RenderError } {
+    let .Some(rig) = m.rig else { return }
+    rig.place(x.pose, mut x.places)
+    for i in 0..x.meshes.len() {
+        shape_skin(rig.skins[i], x.places, mut x.vertices)
+        a.update_mesh(x.meshes[i], x.vertices)?
+    }
+}
+
+/// Where a bone is in the actor's own space as of the last `show`, to put a hat on a head or a sword in a hand.
+pub fn Actor.bone(x: Actor, m: Model, name: str) -> Option<math.Transform> {
+    let .Some(rig) = m.rig else { return .None }
+    let .Some(i) = rig.bone(name) else { return .None }
+    if i < x.places.len() { .Some(x.places[i]) } else { .None }
+}

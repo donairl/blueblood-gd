@@ -293,3 +293,56 @@ test "a mesh can change its form, and is then looked for where it is now" {
         assert refused && HeadlessStats.stats().updates == 1
     }
 }
+
+test "what is seen through is drawn after the rest, the furthest first, and is in no picture of depths" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let pane = a.add_mesh(box())?
+        let shader = a.load_shader("/s.vert", "/s.frag")?
+        let depth = a.load_shader("/s.vert", "/s.frag")?
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 5.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        // Not in the order they stand in: how far each is, and how much it hides.
+        for (z, share) in [(-2.0f32, 0.5f32), (2.0f32, 0.25f32), (-6.0f32, 1.0f32), (-4.0f32, 0.75f32), (40.0f32, 0.5f32)] {
+            let e = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, z) })?
+            w.set_mesh(e, pane, a.add_material(Material { shader, tint: math.Vec3.splat(share), opacity: Unit(share) }))?
+        }
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        Renderer.begin_frame(math.Vec3.ZERO)
+        // Only the solid one, then the three that are in view.
+        assert a.draw(w, mut scene, 1.0) == 1
+        assert a.draw_mixed(w, mut scene, 1.0) == 3
+        let shares: Vec<f32> = []
+        for call in HeadlessStats.drawn() {
+            shares.push(call.share)
+            assert call.tint == math.Vec3.splat(call.share)
+        }
+        assert shares == [1.0f32, 0.75f32, 0.5f32, 0.25f32]
+        assert HeadlessStats.stats().draws == 1 && HeadlessStats.stats().mixed == 3
+
+        // From the other side the order is the other way round.
+        w.set_transform(camera, engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, -9.0), rotation: math.Quat.from_rotation_y(std.f32.PI) })?
+        scene.place(w, 1.0)
+        Renderer.present()
+        Renderer.begin_frame(math.Vec3.ZERO)
+        // And the one that was behind the camera is now the furthest in front of it.
+        assert a.draw_mixed(w, mut scene, 1.0) == 4
+        let turned: Vec<f32> = []
+        for call in HeadlessStats.drawn() { turned.push(call.share) }
+        assert turned == [0.5f32, 0.25f32, 0.5f32, 0.75f32]
+
+        // A pass that draws all with one shader, as for shadows, leaves them out.
+        Renderer.present()
+        let .Some(view) = scene.view(w, 1.0) else { fail RenderError.Invalid { what: "no camera" } }
+        assert draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .Some(depth)) == 1
+
+        // With nothing seen through, nothing is looked for.
+        let plain = Assets.new()?
+        defer Assets.destroy(move plain)
+        assert plain.draw_mixed(w, mut scene, 1.0) == 0
+    }
+}

@@ -1,4 +1,5 @@
-/// Shows a model from a `.glb` file on a grey floor in the sun, as the engine draws it.
+/// Shows a model from a `.glb` file on a grey floor in the sun, as the engine draws it. One with clips
+/// plays them one after the other.
 namespace viewer
 
 priv const USAGE: str = "usage: viewer [FILE.glb [--shot FILE.png]]   (run from the workspace root)"
@@ -12,6 +13,12 @@ priv const DAY: engine_render.Sky = engine_render.Sky {
     ground: math.Vec3 { x: 0.20, y: 0.19, z: 0.18 }
 }
 
+/// Made by `make_walker.py` beside it: a figure on bones with three clips and a helmet that is seen through.
+pub const WALKER: str = "demos/viewer/models/walker.glb"
+
+/// How long each clip of a model plays before the next.
+priv const EACH_CLIP: f32 = 4.0
+
 /// How fast the camera goes around, in radians per second.
 priv const AROUND: f32 = 0.5
 
@@ -22,6 +29,9 @@ pub struct View {
     /// Half the model's size from corner to corner.
     priv reach: f32
     priv seconds: f32
+    priv model: engine_render.Model
+    /// The model in the world, if it can move.
+    priv actor: Option<engine_render.Actor>
 }
 
 pub fn View.new(mut stage: engine_render.Stage, path: str) -> View needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError } {
@@ -29,7 +39,10 @@ pub fn View.new(mut stage: engine_render.Stage, path: str) -> View needs { engin
     let middle = model.low.add(model.high).scale(0.5)
     let reach = std.f32.max(model.high.sub(model.low).length() * 0.5, 0.001)
     let world = engine_ecs.World.new(1024)
-    let _ = model.spawn(mut world, engine_ecs.Transform {})?
+    let actor: Option<engine_render.Actor> = if model.rig is .Some(_) { .Some(model.act(mut world, mut stage.assets, engine_ecs.Transform {})?) } else {
+        let _ = model.spawn(mut world, engine_ecs.Transform {})?
+        .None
+    }
 
     let white = math.Vec3.splat(1.0)
     let box = stage.assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
@@ -42,7 +55,7 @@ pub fn View.new(mut stage: engine_render.Stage, path: str) -> View needs { engin
     world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(3.2, 2.9, 2.5), shadow_distance: metres(reach * 12.0) })?
     let camera = world.spawn(eye(middle, reach, 0.0))?
     world.set_camera(camera, engine_ecs.Camera { fov_y: engine_ecs.FovY(0.6), near: metres(reach * 0.05), far: metres(reach * 60.0), exposure: engine_ecs.Exposure(0.7), occlusion: engine_ecs.Reach.check(reach * 0.15) ?? engine_ecs.Reach(0.0), bloom: engine_ecs.Share(0.03) })?
-    View { world, camera, middle, reach, seconds: 0.0 }
+    View { world, camera, middle, reach, seconds: 0.0, model, actor }
 }
 
 priv fn metres(x: f32) -> engine_ecs.Distance { engine_ecs.Distance.check(x) ?? engine_ecs.Distance(1.0) }
@@ -57,6 +70,31 @@ pub fn View.step(mut v: View, seconds: f32) fails { engine_ecs.EcsError } {
     v.world.begin_step()
     v.seconds += seconds
     v.world.set_transform(v.camera, eye(v.middle, v.reach, v.seconds))?
+    let .Some(rig) = v.model.rig else { return }
+    if rig.clips.is_empty() { return }
+    match move std.mem.replace(mut v.actor, .None) {
+        .Some(actor) => {
+            // Each in its turn, and then from the first again.
+            let turn = (v.seconds / EACH_CLIP).to_u64() % rig.clips.len()
+            let name = rig.clips[turn].name.clone()
+            if actor.playing(v.model) != .Some(name.clone()) { let _ = actor.play(v.model, name, engine_render.Play { fade: 0.35 }) }
+            actor.advance(v.model, seconds)
+            v.actor = .Some(move actor)
+        }
+        .None => {}
+    }
+}
+
+/// Gives the model the form it has now, and writes the name of its clip on the screen.
+pub fn View.show(mut v: View, mut stage: engine_render.Stage) needs { engine_render.Renderer } fails { engine_render.RenderError } {
+    match move std.mem.replace(mut v.actor, .None) {
+        .Some(actor) => {
+            actor.show(v.model, mut stage.assets)?
+            if actor.playing(v.model) is .Some(name) { stage.words.text(.Bottom, math.Vec2.new(0.0, 3.0), 2.6, math.Vec3.splat(1.0), name) }
+            v.actor = .Some(move actor)
+        }
+        .None => {}
+    }
 }
 
 /// Shows the model in the file at `path` until `Input` asks to quit, or writes one picture of it to `shot`.
@@ -64,14 +102,21 @@ pub fn run(path: str, shot: Option<str>) needs { engine_render.Renderer, engine_
     let stage = engine_render.Stage.new(DAY, engine_render.SHADERS)?
     defer engine_render.Stage.destroy(move stage)
     let v = View.new(mut stage, path)?
+    stage.load_font(engine_render.FONT)?
     if shot is .Some(picture) {
-        for _ in 0..engine_render.SETTLED { let _ = stage.draw(v.world, 0, 1.0)? }
+        // A moment into its first clip, if it has one.
+        for _ in 0..40u32 { v.step(1.0 / 60.0)? }
+        for _ in 0..engine_render.SETTLED {
+            v.show(mut stage)?
+            let _ = stage.draw(v.world, 0, 1.0)?
+        }
         std.sys.Fs.write(picture, engine_render.capture_png()?)?
         return
     }
     let game = engine_core.GameLoop.start(60)
     while game.next() is .Some(frame) {
         for _ in 0..frame.steps { v.step(game.step_ns().to_f32() * 1.0e-9)? }
+        v.show(mut stage)?
         let _ = stage.draw(v.world, 0, frame.alpha)?
         engine_render.Renderer.present()
     }

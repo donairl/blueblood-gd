@@ -33,3 +33,46 @@ test "a file that is no model says which one it is, and the barrel turns until o
         assert s.presents == 3 && s.live == 0
     }
 }
+
+test "the walker has its bones and clips, plays them in turn, and its helmet is drawn after the rest" {
+    provide { std.sys.Host, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        {
+            let stage = engine_render.Stage.new(DAY, engine_render.SHADERS)?
+            defer engine_render.Stage.destroy(move stage)
+            let v = View.new(mut stage, WALKER)?
+            let .Some(rig) = v.model.rig else { fail engine_render.RenderError.Invalid { what: "no bones" } }
+            let names: Vec<str> = []
+            for c in rig.clips { names.push(c.name.clone()) }
+            assert rig.bones.len() == 14 && names == ["walk", "wave", "idle"] && rig.bone("fore.R") is .Some(_)
+            // 1.8 m tall with its helmet, on the floor.
+            assert v.model.parts.len() == 4 && v.model.low.y.abs() < 0.005 && (v.model.high.y - 1.36).abs() < 0.01
+
+            let clips: Vec<str> = []
+            let updates = engine_render.HeadlessStats.stats().updates
+            for second in 0..14u32 {
+                for _ in 0..60u32 { v.step(1.0 / 60.0)? }
+                v.show(mut stage)?
+                // Suit, rubber, eyes and the floor, and then the glass.
+                assert stage.draw(v.world, 0, 1.0)? == 5
+                let calls = engine_render.HeadlessStats.drawn()
+                let last = calls.len() - 1
+                for i in 0..calls.len() { assert (calls[i].share < 1.0) == (i == last) || calls[i].shadow is .Some(_) }
+                assert calls[last].share < 0.5 && calls[last].shadow is .None
+                engine_render.Renderer.present()
+                if second % 4 == 1 { if v.actor is .Some(actor) { clips.push(actor.playing(v.model) ?? "") } }
+            }
+            assert clips == ["walk", "wave", "idle", "walk"]
+            // Its four meshes each time.
+            assert engine_render.HeadlessStats.stats().updates - updates == 14 * 4
+
+            // Three seconds on it is a second into its wave, and its right elbow is up beside its head.
+            for _ in 0..180u32 { v.step(1.0 / 60.0)? }
+            v.show(mut stage)?
+            if v.actor is .Some(actor) {
+                let (.Some(hand), .Some(head)) = (actor.bone(v.model, "fore.R"), actor.bone(v.model, "head")) else { fail engine_render.RenderError.Invalid { what: "no bones" } }
+                assert actor.playing(v.model) == .Some("wave") && hand.translation.y > head.translation.y - 0.1 && hand.translation.x < -0.3
+            }
+        }
+        assert engine_render.HeadlessStats.stats().live == 0
+    }
+}
