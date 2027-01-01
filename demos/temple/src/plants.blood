@@ -147,13 +147,13 @@ priv fn grass(seed: u64) -> engine_render.MeshData {
     m
 }
 
-/// Thick shrubs, which close the view under the trees.
-priv fn shrub(seed: u64) -> engine_render.MeshData {
+/// Thick shrubs, which close the view under the trees. Far ones have fewer and larger leaves.
+priv fn shrub(seed: u64, far: bool) -> engine_render.MeshData {
     let (m, d) = (empty(), Dice { n: seed })
     for i in 0..4u32 {
         let (sin, cos) = std.f32.sin_cos(i.to_f32() * 1.7 + roll(mut d))
         let (middle, size) = (v3(sin, 0.0, cos).scale(0.9), among(mut d, 0.9, 1.6))
-        push_crown(mut m, mut d, middle.add(v3(0.0, size * 0.75, 0.0)), v3(size, size * 0.95, size), 120, 0.46, if i % 2 == 0 { GREEN } else { YOUNG.lerp(GREEN, 0.6) }, false)
+        push_crown(mut m, mut d, middle.add(v3(0.0, size * 0.75, 0.0)), v3(size, size * 0.95, size), if far { 42 } else { 120 }, if far { 0.78 } else { 0.46 }, if i % 2 == 0 { GREEN } else { YOUNG.lerp(GREEN, 0.6) }, far)
     }
     m
 }

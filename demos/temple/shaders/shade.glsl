@@ -1,7 +1,7 @@
 // What the temple's surfaces have in common.
 
 // Finer shafts of light than the engine makes by itself, and rougher contact shadows.
-#define SUN_STEPS 8
+#define SUN_STEPS 6
 #define OPEN_RAYS 16
 #include "../../../engine_render/shaders/surface.glsl"
 
@@ -25,9 +25,16 @@ Surface surface_of(vec3 albedo, vec3 normal, float roughness) {
     return s;
 }
 
+// What a surface reflects of all around it, but not sharp enough to look for that on the screen, which
+// takes long: only the water does that.
+vec3 softly_around(Surface s) {
+    s.roughness = max(s.roughness, 0.55);
+    return reflected_around(s);
+}
+
 // The light a surface sends to the eye: from the sky, the sun and the lamps.
 vec3 lit(Surface s, vec3 flat_normal, float open) {
-    vec3 color = reflected_around(s) * open + reflected(s, frame.to_light) * frame.light_color * sunlight(flat_normal);
+    vec3 color = softly_around(s) * open + reflected(s, frame.to_light) * frame.light_color * sunlight(flat_normal);
     for (int i = 0; i < lamp_count; i++) {
         vec3 to_lamp = lamps[i].position - v_world;
         float d2 = max(dot(to_lamp, to_lamp), 1e-4);

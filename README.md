@@ -66,7 +66,7 @@ changes between it and walking:
 | Free the mouse, then quit | Esc, Esc again (a click takes the mouse back) |
 
 The steps lead into the temple, and the path to the water. The demo is made for a graphics card: in a
-window of 1600 x 900, a GeForce RTX 3060 Ti takes 8 to 15 ms for a frame.
+window of 1600 x 900, a GeForce RTX 3060 Ti takes 8 to 14 ms for a frame.
 
 In the marbles demo you can take the camera and throw marbles yourself:
 

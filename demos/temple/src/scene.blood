@@ -135,7 +135,7 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
     for at in GUARDS { posts.push(Post { at, radius: 0.95 }) }
     for (place, size) in boulders() { if size > 0.35 { posts.push(Post { at: math.Vec2.new(place.x, place.z), radius: size }) } }
 
-    let (trees, far_trees, palms, shrubs): (Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>) = ([], [], [], [])
+    let (trees, far_trees, palms, shrubs, far_shrubs): (Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>) = ([], [], [], [], [])
     for i in 0..5u64 {
         let (wood, green) = tree(61 + i * 1001, 18.0, false)
         trees.push(Kind { parts: [(assets.add_mesh(wood)?, trunk), (assets.add_mesh(green)?, leaves)] })
@@ -150,7 +150,8 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
     }
     let (ferns, broads, taros, grasses, lotuses): (Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>) = ([], [], [], [], [])
     for i in 0..3u64 {
-        shrubs.push(Kind { parts: [(assets.add_mesh(shrub(860 + i * 97))?, leaves)] })
+        shrubs.push(Kind { parts: [(assets.add_mesh(shrub(860 + i * 97, false))?, leaves)] })
+        far_shrubs.push(Kind { parts: [(assets.add_mesh(shrub(870 + i * 97, true))?, leaves)] })
         ferns.push(Kind { parts: [(assets.add_mesh(fern(810 + i * 97))?, leaves)] })
         broads.push(Kind { parts: [(assets.add_mesh(broadleaf(820 + i * 97, if i == 2 { 1.35 } else { 0.62 }))?, glossy)] })
         taros.push(Kind { parts: [(assets.add_mesh(taro(830 + i * 97))?, glossy)] })
@@ -173,14 +174,15 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
         stand.push((at, among(mut d, 0.78, 1.25)))
     }
     for (at, size) in stand {
-        let far = at.distance(CLEARING) > 37.0
+        let far = at.distance(CLEARING) > 33.0
         plant(mut world, if far { far_trees } else { trees }, mut d, at, size, 0.1)?
-        if !far { posts.push(Post { at, radius: 0.75 * size }) }
+        if at.distance(CLEARING) < CLEAR + 2.0 { posts.push(Post { at, radius: 0.75 * size }) }
     }
     for (at, size) in sow(mut world, palms, mut d, 26, 17.0, 32.0, 0.9, 1.0, true)? { posts.push(Post { at, radius: 0.3 * size }) }
     let _ = sow(mut world, broads, mut d, 95, 13.0, 34.0, 2.0, 1.0, false)?
-    let _ = sow(mut world, shrubs, mut d, 230, 23.0, 48.0, 2.2, 1.15, true)?
-    let _ = sow(mut world, shrubs, mut d, 150, 42.0, 62.0, 2.2, 2.3, true)?
+    let _ = sow(mut world, shrubs, mut d, 75, 23.0, 31.0, 2.2, 1.15, true)?
+    let _ = sow(mut world, far_shrubs, mut d, 165, 31.0, 48.0, 2.2, 1.25, true)?
+    let _ = sow(mut world, far_shrubs, mut d, 150, 42.0, 62.0, 2.2, 2.3, true)?
     let _ = sow(mut world, ferns, mut d, 260, 5.0, 33.0, 0.3, 1.1, false)?
     let _ = sow(mut world, grasses, mut d, 560, 3.0, 28.0, 0.05, 1.1, false)?
     // Along the water, and on it.

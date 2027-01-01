@@ -33,7 +33,7 @@ priv fn rock_at(side: f32, t: f32) -> math.Vec3 {
 
 priv fn rock_mesh() -> engine_render.MeshData {
     let m = empty()
-    let (rows, columns) = (300u32, 280u32)
+    let (rows, columns) = (230u32, 220u32)
     for r in 0..=rows {
         for c in 0..=columns {
             let (side, t) = (c.to_f32() / columns.to_f32() * 34.0 - 17.0, (1.0 - r.to_f32() / rows.to_f32()) * (FACE.len() - 1).to_f32())
