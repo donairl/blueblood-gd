@@ -1,0 +1,120 @@
+namespace engine_physics
+
+priv fn both(a: math.Aabb, b: math.Aabb) -> math.Aabb { math.Aabb { min: a.min.min(b.min), max: a.max.max(b.max) } }
+
+/// Items a leaf may hold.
+priv const LEAF: u64 = 2
+
+/// Past this depth, halves have equally many items, so no tree of up to 2^32 is deeper than the 64 that
+/// searches leave room for.
+priv const MIDPOINT_DEPTH: u32 = 30
+
+/// A branch's first child follows it, and `next` is the second. A leaf has `count` items from `next`.
+@derive(Copy)
+priv struct Node { bounds: math.Aabb, next: u32, count: u32 }
+
+/// A tree of boxes inside boxes (a BVH), which finds the few things near a place without looking at the
+/// rest. An item is an index into the boxes it was built from.
+priv struct Bvh { nodes: Vec<Node>, items: Vec<u32> }
+
+pub fn Bvh.new() -> Bvh { Bvh { nodes: [], items: [] } }
+
+/// Starts over with `bounds`, reusing the memory.
+pub fn Bvh.build(mut t: Bvh, bounds: [math.Aabb]) {
+    t.nodes.clear()
+    t.items.clear()
+    t.items.reserve(bounds.len())
+    for i in 0..bounds.len() { t.items.push(i.to_u32()) }
+    if bounds.len() > 0 { t.split(bounds, 0, bounds.len(), 0) }
+}
+
+/// Adds the node for the `count` items from `first`, and everything under it.
+priv fn Bvh.split(mut t: Bvh, bounds: [math.Aabb], first: u64, count: u64, depth: u32) {
+    let at = t.nodes.len()
+    let (all, middles) = (math.Aabb.EMPTY, math.Aabb.EMPTY)
+    for i in first..first + count {
+        let b = bounds[t.items[i].to_u64()]
+        all = both(all, b)
+        middles = middles.expand(b.center())
+    }
+    t.nodes.push(Node { bounds: all, next: first.to_u32(), count: count.to_u32() })
+    if count <= LEAF { return }
+
+    let size = middles.max.sub(middles.min)
+    let axis = if size.x >= size.y && size.x >= size.z { math.Vec3.new(1.0, 0.0, 0.0) } else if size.y >= size.z { math.Vec3.new(0.0, 1.0, 0.0) } else { math.Vec3.new(0.0, 0.0, 1.0) }
+    let half = middles.center().dot(axis)
+    let (low, high) = (first, first + count)
+    while low < high {
+        if bounds[t.items[low].to_u64()].center().dot(axis) < half { low += 1 } else {
+            high -= 1
+            t.items.swap(low, high)
+        }
+    }
+    // All in one place, or a long row of ever smaller steps.
+    if low == first || low == first + count || depth >= MIDPOINT_DEPTH { low = first + count / 2 }
+    t.split(bounds, first, low - first, depth + 1)
+    let second = t.nodes.len()
+    t.split(bounds, low, first + count - low, depth + 1)
+    t.nodes[at] = Node { bounds: all, next: second.to_u32(), count: 0 }
+}
+
+/// Follows items that moved a little, without changing the tree. It stays right however far they
+/// went, only slower.
+pub fn Bvh.refit(mut t: Bvh, bounds: [math.Aabb]) {
+    let at = t.nodes.len()
+    while at > 0 {
+        at -= 1
+        let node = t.nodes[at]
+        let all = math.Aabb.EMPTY
+        if node.count == 0 { all = both(t.nodes[at + 1].bounds, t.nodes[node.next.to_u64()].bounds) } else {
+            for i in node.next..node.next + node.count { all = both(all, bounds[t.items[i.to_u64()].to_u64()]) }
+        }
+        t.nodes[at] = Node { bounds: all, ..node }
+    }
+}
+
+/// Adds to `out` every item whose leaf touches `box`: all that do themselves, and maybe a few more.
+pub fn Bvh.near(t: Bvh, box: math.Aabb, mut out: Vec<u32>) {
+    if t.nodes.len() == 0 { return }
+    let stack: [u32; 64] = [0; 64]
+    let (top, at) = (1u64, 0u32)
+    while top > 0 {
+        let node = t.nodes[at.to_u64()]
+        if node.bounds.intersects(box) {
+            if node.count == 0 {
+                stack[top] = node.next
+                top += 1
+                at += 1
+                continue
+            }
+            for i in node.next..node.next + node.count { out.push(t.items[i.to_u64()]) }
+        }
+        top -= 1
+        at = stack[top]
+    }
+}
+
+/// Calls `hit` with each item the ray may meet before `far`, which `hit` answers with the new `far`:
+/// nearer if the item was hit there. Returns the last.
+pub fn Bvh.cast(t: Bvh, ray: math.Ray, far: f32, hit: (u32, f32) -> f32) -> f32 {
+    if t.nodes.len() == 0 { return far }
+    let nearest = far
+    let stack: [u32; 64] = [0; 64]
+    let (top, at) = (1u64, 0u32)
+    while top > 0 {
+        let node = t.nodes[at.to_u64()]
+        let enters = ray.intersect_aabb(node.bounds) ?? std.f32.INFINITY
+        if enters <= nearest {
+            if node.count == 0 {
+                stack[top] = node.next
+                top += 1
+                at += 1
+                continue
+            }
+            for i in node.next..node.next + node.count { nearest = hit(t.items[i.to_u64()], nearest) }
+        }
+        top -= 1
+        at = stack[top]
+    }
+    nearest
+}

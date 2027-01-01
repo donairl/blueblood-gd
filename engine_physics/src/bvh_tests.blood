@@ -1,0 +1,67 @@
+namespace engine_physics
+
+priv fn draw_boxes(mut t: std.Tape, n: u64) -> Vec<math.Aabb> {
+    let out: Vec<math.Aabb> = []
+    // Some share one middle, which cannot be split by place.
+    let pile = draw_vec3(mut t, 12.0)
+    for i in 0..n {
+        let at = if i % 5 == 0 { pile } else { draw_vec3(mut t, 12.0) }
+        let half = draw_vec3(mut t, 3.0).abs()
+        out.push(math.Aabb.new(at.sub(half), at.add(half)))
+    }
+    out
+}
+
+/// What `near` must give, from looking at every box, and that it gives nothing twice.
+priv fn assert_near(tree: Bvh, boxes: [math.Aabb], box: math.Aabb) {
+    let found: Vec<u32> = []
+    tree.near(box, mut found)
+    found.sort_unstable()
+    for i in 1..found.len() { assert found[i - 1] < found[i] }
+    for i in 0..boxes.len() { assert !boxes[i].intersects(box) || (try found.binary_search(i.to_u32())) is .Ok(_) }
+}
+
+test "the tree finds everything near a box and along a ray, also after things move" (seed: u64, mut t: std.Tape) {
+    let tree = Bvh.new()
+    for n in [0u64, 1u64, 2u64, 3u64, 40u64, 7u64] {
+        let boxes = draw_boxes(mut t, n)
+        tree.build(boxes)
+        for moved in [false, true] {
+            if moved {
+                boxes = draw_boxes(mut t, n)
+                tree.refit(boxes)
+            }
+            for box in draw_boxes(mut t, 6) { assert_near(tree, boxes, box) }
+            for _ in 0..8 {
+                let ray = math.Ray.new(draw_vec3(mut t, 20.0), draw_vec3(mut t, 1.0).try_normalize() ?? math.Vec3.new(1.0, 0.0, 0.0))
+                let nearest: f32 = 80.0
+                for b in boxes { nearest = std.f32.min(nearest, ray.intersect_aabb(b) ?? std.f32.INFINITY) }
+                let got = tree.cast(ray, 80.0, { i, far => std.f32.min(far, ray.intersect_aabb(boxes[i.to_u64()]) ?? std.f32.INFINITY) })
+                assert got == nearest
+            }
+        }
+    }
+}
+
+test "the tree only looks at a few of many things, and a long row of boxes does not break it" {
+    let row: Vec<math.Aabb> = []
+    let x: f32 = 1.0e-30
+    for _ in 0..200 {
+        row.push(math.Aabb.new(math.Vec3.new(x, 0.0, 0.0), math.Vec3.new(x, 1.0, 1.0)))
+        x *= 2.0
+    }
+    let grid: Vec<math.Aabb> = []
+    for i in 0u32..4096u32 {
+        let at = math.Vec3.new((i % 16).to_f32(), (i / 16 % 16).to_f32(), (i / 256).to_f32()).scale(2.0)
+        grid.push(math.Aabb.new(at, at.add(math.Vec3.splat(1.0))))
+    }
+    let tree = Bvh.new()
+    let found: Vec<u32> = []
+    tree.build(row)
+    tree.near(math.Aabb.new(math.Vec3.splat(-1.0), math.Vec3.splat(2.0)), mut found)
+    assert found.len() >= 100
+    found.clear()
+    tree.build(grid)
+    tree.near(math.Aabb.new(math.Vec3.splat(10.2), math.Vec3.splat(10.4)), mut found)
+    assert found.len() >= 1 && found.len() <= 2 * LEAF
+}

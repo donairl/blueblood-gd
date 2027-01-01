@@ -1,0 +1,75 @@
+/// Rigid bodies that fall, collide, stack and roll. Lengths are in metres, masses in kilograms and
+/// times in seconds: the built-in tolerances expect things from about 5 cm to 50 m big.
+namespace engine_physics
+
+pub type Length = f32 where self > 0.0
+
+/// Names a triangle mesh that `Physics.add_mesh` made.
+@derive(Copy, Eq, Show)
+pub struct MeshShape { priv index: u32 }
+
+/// The form of a body, around its entity's place and turned with it. An entity's scale only counts
+/// for drawing.
+@derive(Copy, Eq)
+pub enum Shape {
+    Sphere { radius: Length }
+    /// Half its size along each of its axes.
+    Box { x: Length, y: Length, z: Length }
+    /// Everything within `radius` of a line along Y that reaches `half` up and down.
+    Capsule { half: Length, radius: Length }
+    /// Everything below the entity's own XZ plane, without end. Such a body cannot have mass.
+    Plane
+    /// Triangles that are solid from the front, where their corners go round counter-clockwise. Such a
+    /// body cannot have mass.
+    Mesh { mesh: MeshShape }
+}
+
+/// Where a body is and which way it is turned.
+@derive(Copy, Eq)
+priv struct Pose { place: math.Vec3, turn: math.Quat }
+
+@inline
+pub fn Pose.out(p: Pose, v: math.Vec3) -> math.Vec3 { p.turn.mul_vec3(v).add(p.place) }
+
+/// A point in the world as the body sees it.
+@inline
+pub fn Pose.inward(p: Pose, v: math.Vec3) -> math.Vec3 { p.turn.conjugate().mul_vec3(v.sub(p.place)) }
+
+/// Spheres, capsules and boxes are all a box grown by a radius in every direction: `half` is 0 along
+/// the axes where there is only the radius.
+@derive(Copy, Eq)
+priv struct Rounded { half: math.Vec3, radius: f32 }
+
+pub fn Shape.rounded(s: Shape) -> Option<Rounded> {
+    match s {
+        .Sphere { radius } => .Some(Rounded { half: math.Vec3.ZERO, radius })
+        .Box { x, y, z } => .Some(Rounded { half: math.Vec3.new(x, y, z), radius: 0.0 })
+        .Capsule { half, radius } => .Some(Rounded { half: math.Vec3.new(0.0, half, 0.0), radius })
+        .Plane | .Mesh { .. } => .None
+    }
+}
+
+/// The smallest box along the world's axes around it.
+pub fn Rounded.bounds(r: Rounded, p: Pose) -> math.Aabb {
+    let m = p.turn.to_mat3()
+    let reach = m.x_axis.abs().scale(r.half.x).add(m.y_axis.abs().scale(r.half.y)).add(m.z_axis.abs().scale(r.half.z)).add(math.Vec3.splat(r.radius))
+    math.Aabb.new(p.place.sub(reach), p.place.add(reach))
+}
+
+/// How hard a body of mass 1 and this shape is to turn about each of its axes. Zero for shapes that
+/// cannot have mass.
+pub fn Shape.inertia(s: Shape) -> math.Vec3 {
+    match s {
+        .Sphere { radius } => math.Vec3.splat(0.4 * radius * radius)
+        .Box { x, y, z } => math.Vec3.new(y * y + z * z, x * x + z * z, x * x + y * y).scale(1.0 / 3.0)
+        .Capsule { half, radius } => {
+            // A cylinder and two halves of a sphere, which share the mass by volume.
+            let r2 = radius * radius
+            let ends = 2.0 * radius / (2.0 * radius + 3.0 * half)
+            let middle = 1.0 - ends
+            let across = middle * (half * half / 3.0 + r2 / 4.0) + ends * (0.4 * r2 + half * half + 0.75 * half * radius)
+            math.Vec3.new(across, middle * r2 / 2.0 + ends * 0.4 * r2, across)
+        }
+        .Plane | .Mesh { .. } => math.Vec3.ZERO
+    }
+}

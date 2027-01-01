@@ -1,0 +1,8 @@
+Package {
+    name: "engine_physics"
+    caps: []
+    deps: [
+        Dep { name: "engine_ecs" }
+        Dep { name: "math", source: .Blood }
+    ]
+}

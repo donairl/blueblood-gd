@@ -1,0 +1,77 @@
+namespace engine_physics
+
+/// Uniform in `[lo, hi]`.
+priv fn draw_f32(mut t: std.Tape, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * (t.pick(1_000_001).to_f32() / 1_000_000.0) }
+
+priv fn draw_vec3(mut t: std.Tape, reach: f32) -> math.Vec3 {
+    let (x, y, z) = (draw_f32(mut t, -reach, reach), draw_f32(mut t, -reach, reach), draw_f32(mut t, -reach, reach))
+    math.Vec3.new(x, y, z)
+}
+
+priv fn draw_pose(mut t: std.Tape, reach: f32) -> Pose {
+    let axis = draw_vec3(mut t, 1.0).try_normalize() ?? math.Vec3.new(0.0, 1.0, 0.0)
+    let turn = math.Quat.from_axis_angle(axis, draw_f32(mut t, 0.0, std.f32.TAU))
+    Pose { place: draw_vec3(mut t, reach), turn }
+}
+
+priv fn draw_length(mut t: std.Tape) -> Length { Length(draw_f32(mut t, 0.1, 2.0)) }
+
+priv fn ball(radius: f32) -> Shape { Shape.Sphere { radius: Length(radius) } }
+priv fn block(x: f32, y: f32, z: f32) -> Shape { Shape.Box { x: Length(x), y: Length(y), z: Length(z) } }
+priv fn pill(half: f32, radius: f32) -> Shape { Shape.Capsule { half: Length(half), radius: Length(radius) } }
+
+/// A shape that can have mass.
+priv fn draw_shape(mut t: std.Tape) -> Shape {
+    match t.pick(3) {
+        0 => Shape.Sphere { radius: draw_length(mut t) }
+        1 => Shape.Box { x: draw_length(mut t), y: draw_length(mut t), z: draw_length(mut t) }
+        _ => Shape.Capsule { half: draw_length(mut t), radius: draw_length(mut t) }
+    }
+}
+
+/// Whether a shape contains a point near its own origin, straight from what the shape means.
+priv fn holds(s: Shape, p: math.Vec3) -> bool {
+    match s {
+        .Sphere { radius } => p.length() <= radius
+        .Box { x, y, z } => p.x.abs() <= x && p.y.abs() <= y && p.z.abs() <= z
+        .Capsule { half, radius } => p.distance(math.Vec3.new(0.0, std.f32.clamp(p.y, -half, half), 0.0)) <= radius
+        .Plane | .Mesh { .. } => false
+    }
+}
+
+test "inertia is what adding up small pieces gives" {
+    for s in [ball(0.5), block(0.2, 0.7, 0.4), pill(0.6, 0.3), pill(0.05, 0.8)] {
+        let (sum, count) = (math.Vec3.ZERO, 0.0f32)
+        let n = 40u32
+        for i in 0..n * n * n {
+            let cell = math.Vec3.new((i % n).to_f32(), (i / n % n).to_f32(), (i / n / n).to_f32())
+            let p = cell.add(math.Vec3.splat(0.5)).scale(2.0 / n.to_f32()).sub(math.Vec3.splat(1.0))
+            if !holds(s, p) { continue }
+            let q = p.mul(p)
+            sum = sum.add(math.Vec3.new(q.y + q.z, q.x + q.z, q.x + q.y))
+            count += 1.0
+        }
+        let (got, want) = (s.inertia(), sum.scale(1.0 / count))
+        for (a, b) in [(got.x, want.x), (got.y, want.y), (got.z, want.z)] { assert (a - b).abs() < 0.03 * b }
+    }
+}
+
+test "bounds hold a shape and fit it" (seed: u64, mut t: std.Tape) {
+    for _ in 0..16 {
+        let (s, pose) = (draw_shape(mut t), draw_pose(mut t, 20.0))
+        let .Some(r) = s.rounded() else { assert false; return }
+        let box = r.bounds(pose)
+        // The furthest point of the shape along each axis, from its corners.
+        for axis in [math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(0.0, 0.0, 1.0)] {
+            let far = -std.f32.INFINITY
+            for c in 0u32..8u32 {
+                let sign = math.Vec3.new(if c & 1 == 0 { -1.0 } else { 1.0 }, if c & 2 == 0 { -1.0 } else { 1.0 }, if c & 4 == 0 { -1.0 } else { 1.0 })
+                far = std.f32.max(far, pose.out(r.half.mul(sign)).dot(axis) + r.radius)
+            }
+            assert (box.max.dot(axis) - far).abs() < 1.0e-4
+            assert (box.min.dot(axis) - (2.0 * pose.place.dot(axis) - far)).abs() < 1.0e-4
+        }
+        let p = draw_vec3(mut t, 5.0)
+        assert pose.inward(pose.out(p)).distance(p) < 1.0e-4
+    }
+}
