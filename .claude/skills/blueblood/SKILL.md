@@ -236,7 +236,7 @@ may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact sha
 
 ## Detailed models
 
-- Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making detailed 3D models from code. Read `../orc-blood/docs/looks.md` and `../orc-blood/starters/art/README.md` for models and figures.
+- Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making detailed 3D models from code.
 
 ## What is missing
 
