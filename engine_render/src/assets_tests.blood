@@ -39,7 +39,7 @@ test "each entity is drawn with its own mesh, shader, texture and tint" {
 
         let w = engine_ecs.World.new(8)
         let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 5.0) })?
-        w.set_camera(camera, engine_ecs.Camera {})?
+        w.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(2.0) })?
         let one = w.spawn(engine_ecs.Transform {})?
         w.set_mesh(one, ball_mesh, red)?
         let two = w.spawn(engine_ecs.Transform {})?
@@ -56,7 +56,7 @@ test "each entity is drawn with its own mesh, shader, texture and tint" {
             DrawCall { mesh: 3, shader: 6, albedo: 1, normal: 2, metal_rough: 7, tint: BLUE, metallic: 0.0, emissive: RED, roughness: 1.0 },
         ].to_vec()
         let .Some(frame) = HeadlessStats.frame() else { assert false; return }
-        assert frame.eye == math.Vec3.new(0.0, 0.0, 5.0)
+        assert frame.eye == math.Vec3.new(0.0, 0.0, 5.0) && frame.exposure == 2.0
         w.despawn(one)?
         scene.place(w, 1.0)
         assert a.draw(w, mut scene, 1.0) == 1

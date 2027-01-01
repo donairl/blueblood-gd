@@ -16,6 +16,7 @@ layout(std140, binding = 0) uniform Frame {
     vec3 to_light; // unit, surface -> light, world space
     float ambient;
     vec3 light_color; // what a white surface facing the light reflects
+    float exposure;
     vec3 eye;
 } frame;
 

@@ -12,6 +12,7 @@ layout(std140, binding = 0) uniform Frame {
     vec3 to_light;
     float ambient;
     vec3 light_color;
+    float exposure;
     vec3 eye;
 } frame;
 

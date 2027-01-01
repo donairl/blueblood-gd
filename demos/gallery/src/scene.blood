@@ -3,7 +3,7 @@ namespace gallery
 pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
 pub const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
 pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
-pub const PRESENT_FRAG: str = "demos/gallery/shaders/present.frag"
+pub const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
 pub const TILES: str = "demos/gallery/textures/tiles.png"
 pub const TILES_NORMAL: str = "demos/gallery/textures/tiles_normal.png"
 pub const TILES_METAL_ROUGH: str = "demos/gallery/textures/tiles_metal_rough.png"
@@ -70,7 +70,7 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     }
 
     let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 3.4, 7.2), rotation: math.Quat.from_rotation_x(-0.38) })?
-    world.set_camera(camera, engine_ecs.Camera {})?
+    world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(1.6) })?
     let to_light = math.Vec3.new(0.5, 0.9, 0.55).normalize_or_zero()
     let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
     world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(1.0, 0.96, 0.9), ambient: 0.15 })?
@@ -106,7 +106,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
     let assets = engine_render.Assets.new()?
     defer engine_render.Assets.destroy(move assets)
     let g = Gallery.new(mut assets)?
-    let show = assets.load_shader(FULLSCREEN_VERT, PRESENT_FRAG)?
+    let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
     let target = engine_render.Renderer.create_target(engine_render.Renderer.window_size())?
     defer engine_render.Renderer.destroy_target(move target)
     let scene = engine_core.Scene.new()

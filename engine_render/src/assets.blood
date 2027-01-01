@@ -129,6 +129,7 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         to_light: view.to_light
         ambient: view.light.ambient
         light_color: view.light.color
+        exposure: view.exposure
         eye: view.eye
     })
     let items = scene.cull(w, view, a.bounds).to_vec()

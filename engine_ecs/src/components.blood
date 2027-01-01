@@ -31,6 +31,14 @@ pub type FovY = f32 where self > 0.0 && self < 3.1
 
 pub type Distance = f32 where self > 0.0
 
+/// How much light a camera lets in: 2 is twice as bright as 1.
+pub type Exposure = f32 where self > 0.0
+
 /// A perspective camera looking along its entity's -Z axis.
 @derive(Copy, Eq)
-pub struct Camera { pub fov_y: FovY = 0.8, pub near: Distance = 0.1, pub far: Distance = 100.0 }
+pub struct Camera {
+    pub fov_y: FovY = 0.8
+    pub near: Distance = 0.1
+    pub far: Distance = 100.0
+    pub exposure: Exposure = 1.0
+}

@@ -275,6 +275,8 @@ priv fn build_target(size: engine_render.Size) -> engine_render.Target needs { G
     engine_render.Target.from_raw(t)
 }
 
+// ponytail: averages before tone mapping, so edges of very bright things stay jagged; weight the
+// samples by brightness in a shader if that shows.
 priv fn resolve_target(t: engine_render.RawTarget) needs { Gl } {
     let (w, h) = (t.size.width.to_i32(), t.size.height.to_i32())
     Gl.blit_framebuffer(t.draw_buffer, t.resolve_buffer, 0, 0, w, h, 0, 0, w, h, COLOR, LINEAR)
