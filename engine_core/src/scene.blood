@@ -7,6 +7,8 @@ pub struct DrawItem { pub mesh: engine_ecs.MeshHandle, pub material: engine_ecs.
 /// What a camera sees and how it is lit.
 pub struct View {
     pub view_proj: math.Mat4
+    /// The camera's place in the world.
+    pub eye: math.Vec3
     /// Unit vector towards the light, in world space.
     pub to_light: math.Vec3
     pub light: engine_ecs.Light
@@ -73,6 +75,7 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
     let proj = math.Mat4.perspective_rh_no(cam.fov_y, aspect, cam.near, cam.far)
     let view = View {
         view_proj: proj.mul(eye.inverse().to_mat4())
+        eye: eye.translation
         to_light: math.Vec3.new(0.0, 1.0, 0.0)
         light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
     }

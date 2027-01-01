@@ -45,7 +45,7 @@ priv fn Demo.draw(d: Demo, mut scene: engine_core.Scene, assets: engine_render.A
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the demo after a second to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
-    let assets = engine_render.Assets.new()
+    let assets = engine_render.Assets.new()?
     defer engine_render.Assets.destroy(move assets)
     let mesh = assets.add_mesh(engine_render.cube([
         math.Vec3.new(0.80, 0.10, 0.08),
@@ -56,8 +56,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
         math.Vec3.new(0.85, 0.50, 0.05),
     ]))?
     let shader = assets.load_shader(VERT_PATH, FRAG_PATH)?
-    let albedo = assets.add_white()?
-    let demo = Demo.new(mesh, assets.add_material(engine_render.Material { shader, albedo }))?
+    let demo = Demo.new(mesh, assets.add_material(engine_render.Material { shader }))?
     let scene = engine_core.Scene.new()
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
 

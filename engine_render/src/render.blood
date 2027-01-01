@@ -59,7 +59,16 @@ pub linear struct Mesh { pub raw: RawMesh }
 /// A linked vertex + fragment program.
 pub linear struct Shader { pub raw: u32 }
 
-/// An sRGB image with mipmaps, which shaders read as linear colour.
+/// What a texture's numbers mean.
+@derive(Copy, Eq, Show)
+pub enum TextureKind {
+    /// sRGB colour, which shaders read as linear colour.
+    Color
+    /// Numbers that shaders read as they are, from 0 to 1: normals, roughness and so on.
+    Data
+}
+
+/// An image with mipmaps.
 pub linear struct Texture { pub raw: u32 }
 
 /// An offscreen picture in linear HDR colour, to draw into and then read from a shader.
@@ -94,8 +103,12 @@ pub struct FrameParams {
     /// Unit vector from the surface towards the light, in world space.
     pub to_light: math.Vec3
     pub ambient: f32
+    /// What a white surface facing the light reflects.
     pub light_color: math.Vec3
     pub pad: f32 = 0.0
+    /// The camera's place in the world.
+    pub eye: math.Vec3
+    pub pad_end: f32 = 0.0
 }
 
 /// What differs between objects. The layout is the `Object` uniform block's (std140).
@@ -103,7 +116,9 @@ pub struct FrameParams {
 pub struct ObjectParams {
     pub model: math.Mat4
     pub tint: math.Vec3
-    pub pad: f32 = 0.0
+    pub metallic: f32
+    pub emissive: math.Vec3
+    pub roughness: f32
 }
 
 /// Every op after `begin_frame` or `begin_pass` applies to that pass, until the next one begins.
@@ -113,8 +128,8 @@ pub service Renderer {
     fn destroy_mesh(move mesh: Mesh);
     fn create_shader(vert: str, frag: str) -> Shader fails { RenderError };
     fn destroy_shader(move shader: Shader);
-    /// `rgba` is sRGB, 4 bytes per pixel, top row first. Fails `Invalid` unless `check_texture` accepts it.
-    fn create_texture(size: Size, rgba: [u8]) -> Texture fails { RenderError };
+    /// `rgba` is 4 bytes per pixel, top row first. Fails `Invalid` unless `check_texture` accepts it.
+    fn create_texture(size: Size, rgba: [u8], kind: TextureKind) -> Texture fails { RenderError };
     fn destroy_texture(move texture: Texture);
     fn create_target(size: Size) -> Target fails { RenderError };
     fn destroy_target(move target: Target);
@@ -126,8 +141,8 @@ pub service Renderer {
     /// Clears `target` and draws to it instead of the window.
     fn begin_pass(target: Target, clear: math.Vec3);
     fn set_frame(params: FrameParams);
-    /// `albedo` is texture unit 0.
-    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, params: ObjectParams);
+    /// The textures are units 0, 1 and 2, in order.
+    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams);
     /// Runs `shader` once for every pixel of the pass, with `source`'s picture as texture unit 0.
     fn draw_fullscreen(shader: Shader, source: Target);
 

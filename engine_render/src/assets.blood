@@ -6,13 +6,30 @@ pub struct ShaderHandle { priv index: u64 }
 @derive(Copy, Eq, Show)
 pub struct TextureHandle { priv index: u64 }
 
-/// How a surface looks: a shader and what to feed it.
+/// The textures every `Assets` starts with, for materials that do without one of their own.
+pub const WHITE: TextureHandle = TextureHandle { index: 0 }
+pub const FLAT: TextureHandle = TextureHandle { index: 1 }
+
+/// A share from none to all.
+pub type Unit = f32 where self >= 0.0 && self <= 1.0
+
+/// How a surface looks: a shader and what to feed it. Numbers and textures multiply, and mean what
+/// they do in glTF.
 @derive(Copy)
 pub struct Material {
     pub shader: ShaderHandle
-    pub albedo: TextureHandle
-    /// Linear RGB that multiplies the texture. Values above 1 glow in an HDR target.
+    /// Base colour: a `.Color` texture.
+    pub albedo: TextureHandle = WHITE
+    /// Tangent-space normals with +Y towards the top of the picture: a `.Data` texture.
+    pub normal: TextureHandle = FLAT
+    /// Roughness in green and metallic in blue: a `.Data` texture.
+    pub metal_rough: TextureHandle = WHITE
+    /// Linear RGB.
     pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub metallic: Unit = 0.0
+    pub roughness: Unit = 1.0
+    /// Linear RGB light the surface gives off. Values above 1 are brighter than white.
+    pub emissive: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
 }
 
 /// Owns every GPU resource a scene uses and turns the ECS's handles into them. Linear, so it must
@@ -26,14 +43,21 @@ pub linear struct Assets {
     priv materials: Vec<Material>
 }
 
-pub fn Assets.new() -> Assets {
-    Assets {
+priv const PIXEL: Size = Size { width: 1, height: 1 }
+
+/// An asset table with only `WHITE` and `FLAT` in it.
+pub fn Assets.new() -> Assets needs { Renderer } fails { RenderError } {
+    let a = Assets {
         meshes: Vec.new_linear<Mesh>()
         bounds: []
         shaders: Vec.new_linear<Shader>()
         textures: Vec.new_linear<Texture>()
         materials: []
     }
+    errdefer Assets.destroy(move a)
+    let _ = a.add_texture(PIXEL, [255u8, 255u8, 255u8, 255u8], .Data)?
+    let _ = a.add_texture(PIXEL, [128u8, 128u8, 255u8, 255u8], .Data)?
+    a
 }
 
 pub fn Assets.destroy(move a: Assets) needs { Renderer } {
@@ -75,25 +99,20 @@ pub fn Assets.load_shader(mut a: Assets, vert: str, frag: str) -> ShaderHandle n
     ShaderHandle { index: a.shaders.len_linear() - 1 }
 }
 
-pub fn Assets.add_texture(mut a: Assets, size: Size, rgba: [u8]) -> TextureHandle needs { Renderer } fails { RenderError } {
-    let texture = Renderer.create_texture(size, rgba)?
+pub fn Assets.add_texture(mut a: Assets, size: Size, rgba: [u8], kind: TextureKind) -> TextureHandle needs { Renderer } fails { RenderError } {
+    let texture = Renderer.create_texture(size, rgba, kind)?
     a.textures.push_linear(move texture)
     TextureHandle { index: a.textures.len_linear() - 1 }
 }
 
-/// One white pixel, for materials that are a plain tint.
-pub fn Assets.add_white(mut a: Assets) -> TextureHandle needs { Renderer } fails { RenderError } {
-    a.add_texture(Size { width: 1, height: 1 }, [255u8, 255u8, 255u8, 255u8])?
-}
-
 /// Decodes the image file at `path`: PNG, JPEG and the other formats `image` reads.
-pub fn Assets.load_texture(mut a: Assets, path: str) -> TextureHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
+pub fn Assets.load_texture(mut a: Assets, path: str, kind: TextureKind) -> TextureHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
     let bytes = std.sys.Fs.read(path)?
     let picture = image.decode(bytes, image.Caps {}) catch { e => fail RenderError.Invalid { what: "$path: $e" } }
     let (.Some(width), .Some(height)) = (Extent.check(picture.w), Extent.check(picture.h)) else {
         fail RenderError.Invalid { what: "$path: ${picture.w} x ${picture.h} is not a usable size" }
     }
-    a.add_texture(Size { width, height }, picture.pixels)?
+    a.add_texture(Size { width, height }, picture.pixels, kind)?
 }
 
 pub fn Assets.add_material(mut a: Assets, m: Material) -> engine_ecs.MaterialHandle {
@@ -110,16 +129,25 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         to_light: view.to_light
         ambient: view.light.ambient
         light_color: view.light.color
+        eye: view.eye
     })
     let items = scene.cull(w, view, a.bounds).to_vec()
     for item in items {
         let model = scene.world_of(w, item.entity) ?? math.Transform.IDENTITY
-        let material = a.materials[item.material.index.to_u64()]
+        let material: view Material = a.materials[item.material.index.to_u64()]
         Renderer.draw(
             a.meshes.view_linear()[item.mesh.index.to_u64()],
             a.shaders.view_linear()[material.shader.index],
             a.textures.view_linear()[material.albedo.index],
-            ObjectParams { model: model.to_mat4(), tint: material.tint },
+            a.textures.view_linear()[material.normal.index],
+            a.textures.view_linear()[material.metal_rough.index],
+            ObjectParams {
+                model: model.to_mat4()
+                tint: material.tint
+                metallic: material.metallic
+                emissive: material.emissive
+                roughness: material.roughness
+            },
         )
     }
     items.len()

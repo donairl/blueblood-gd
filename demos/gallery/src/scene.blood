@@ -2,15 +2,16 @@ namespace gallery
 
 pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
 pub const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
-pub const LAMBERT_FRAG: str = "demos/gallery/shaders/lambert.frag"
-pub const GLOW_FRAG: str = "demos/gallery/shaders/glow.frag"
+pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
 pub const PRESENT_FRAG: str = "demos/gallery/shaders/present.frag"
 pub const TILES: str = "demos/gallery/textures/tiles.png"
+pub const TILES_NORMAL: str = "demos/gallery/textures/tiles_normal.png"
+pub const TILES_METAL_ROUGH: str = "demos/gallery/textures/tiles_metal_rough.png"
 pub const CRATE: str = "demos/gallery/textures/crate.png"
+pub const CRATE_NORMAL: str = "demos/gallery/textures/crate_normal.png"
 
 priv const STEPS_PER_SECOND: engine_core.Hz = 60
 priv const TURN_NS: u64 = 12_000_000_000
-priv const BALLS: u32 = 6
 
 priv fn at(x: f32, y: f32, z: f32) -> engine_ecs.Transform { engine_ecs.Transform { translation: math.Vec3.new(x, y, z) } }
 
@@ -26,24 +27,25 @@ pub struct Gallery {
     priv ticks: u64
 }
 
-/// Loads the materials and lays out the scene: a tiled floor, a crate, a ring of balls that share
-/// one mesh and one shader, a lamp, and a crate behind the camera that should never be drawn.
+/// Loads the materials and lays out the scene: a tiled floor, a crate, a ring of plastic and metal
+/// balls, a lamp, and a crate behind the camera that should never be drawn.
 pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
     let white = math.Vec3.splat(1.0)
     let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
     let ball = assets.add_mesh(engine_render.sphere(24))?
-    let lambert = assets.load_shader(SURFACE_VERT, LAMBERT_FRAG)?
-    let glow = assets.load_shader(SURFACE_VERT, GLOW_FRAG)?
-    let plain = assets.add_white()?
-    let tiles_image = assets.load_texture(TILES)?
-    let crate_image = assets.load_texture(CRATE)?
-    let tiles = assets.add_material(engine_render.Material { shader: lambert, albedo: tiles_image })
-    let wood = assets.add_material(engine_render.Material { shader: lambert, albedo: crate_image })
-    let lamp = assets.add_material(engine_render.Material { shader: glow, albedo: plain, tint: math.Vec3.new(4.0, 2.6, 1.0) })
+    let shader = assets.load_shader(SURFACE_VERT, PBR_FRAG)?
+    let tiles = assets.load_texture(TILES, .Color)?
+    let tiles_normal = assets.load_texture(TILES_NORMAL, .Data)?
+    let tiles_metal_rough = assets.load_texture(TILES_METAL_ROUGH, .Data)?
+    let planks = assets.load_texture(CRATE, .Color)?
+    let planks_normal = assets.load_texture(CRATE_NORMAL, .Data)?
+    let stone = assets.add_material(engine_render.Material { shader, albedo: tiles, normal: tiles_normal, metal_rough: tiles_metal_rough })
+    let wood = assets.add_material(engine_render.Material { shader, albedo: planks, normal: planks_normal, roughness: engine_render.Unit(0.7) })
+    let lamp = assets.add_material(engine_render.Material { shader, tint: math.Vec3.ZERO, emissive: math.Vec3.new(4.0, 2.6, 1.0) })
 
     let world = engine_ecs.World.new(64)
     let floor = world.spawn(scaled(at(0.0, -0.1, 0.0), 12.0, 0.2, 12.0))?
-    world.set_mesh(floor, box, tiles)?
+    world.set_mesh(floor, box, stone)?
     let crate = world.spawn(scaled(at(0.0, 0.75, 0.0), 1.5, 1.5, 1.5))?
     world.set_mesh(crate, box, wood)?
     let light = world.spawn(scaled(at(0.0, 2.4, 0.0), 0.35, 0.35, 0.35))?
@@ -52,15 +54,19 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     world.set_mesh(unseen, box, wood)?
 
     let carousel = world.spawn(at(0.0, 0.5, 0.0))?
-    let colors = [
-        math.Vec3.new(0.80, 0.06, 0.05), math.Vec3.new(0.85, 0.45, 0.04), math.Vec3.new(0.20, 0.55, 0.08),
-        math.Vec3.new(0.04, 0.45, 0.55), math.Vec3.new(0.08, 0.14, 0.75), math.Vec3.new(0.50, 0.08, 0.55),
+    let looks = [
+        engine_render.Material { shader, tint: math.Vec3.new(0.80, 0.05, 0.04), roughness: engine_render.Unit(0.15) }
+        engine_render.Material { shader, tint: math.Vec3.new(1.00, 0.71, 0.29), roughness: engine_render.Unit(0.25), metallic: engine_render.Unit(1.0) }
+        engine_render.Material { shader, tint: math.Vec3.new(0.12, 0.50, 0.08), roughness: engine_render.Unit(0.40) }
+        engine_render.Material { shader, tint: math.Vec3.new(0.95, 0.64, 0.54), roughness: engine_render.Unit(0.50), metallic: engine_render.Unit(1.0) }
+        engine_render.Material { shader, tint: math.Vec3.new(0.06, 0.14, 0.75), roughness: engine_render.Unit(0.80) }
+        engine_render.Material { shader, tint: math.Vec3.new(0.56, 0.57, 0.58), roughness: engine_render.Unit(0.35), metallic: engine_render.Unit(1.0) }
     ]
-    for i in 0..BALLS {
-        let (sin, cos) = std.f32.sin_cos(i.to_f32() / BALLS.to_f32() * std.f32.TAU)
+    for i in 0..looks.len() {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() / looks.len().to_f32() * std.f32.TAU)
         let e = world.spawn(at(sin * 2.4, 0.0, cos * 2.4))?
         world.set_parent(e, .Some(carousel))?
-        world.set_mesh(e, ball, assets.add_material(engine_render.Material { shader: lambert, albedo: plain, tint: colors[i.to_u64()] }))?
+        world.set_mesh(e, ball, assets.add_material(looks[i]))?
     }
 
     let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 3.4, 7.2), rotation: math.Quat.from_rotation_x(-0.38) })?
@@ -97,7 +103,7 @@ priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_re
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a second to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
-    let assets = engine_render.Assets.new()
+    let assets = engine_render.Assets.new()?
     defer engine_render.Assets.destroy(move assets)
     let g = Gallery.new(mut assets)?
     let show = assets.load_shader(FULLSCREEN_VERT, PRESENT_FRAG)?

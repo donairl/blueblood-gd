@@ -89,6 +89,7 @@ priv const COLOR: u32 = 0x4000
 priv const UNIFORM_BUFFER: u32 = 0x8A11
 priv const TEXTURE_2D: u32 = 0x0DE1
 priv const SRGB8_ALPHA8: u32 = 0x8C43
+priv const RGBA8: u32 = 0x8058
 priv const RGBA16F: u32 = 0x881A
 priv const DEPTH_24: u32 = 0x81A6
 priv const MIN_FILTER: u32 = 0x2801
@@ -103,8 +104,8 @@ priv const COLOR_ATTACHMENT: u32 = 0x8CE0
 priv const DEPTH_ATTACHMENT: u32 = 0x8D00
 priv const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
 priv const TARGET_SAMPLES: i32 = 4
-priv const FRAME_BYTES: i64 = 96
-priv const OBJECT_BYTES: i64 = 80
+priv const FRAME_BYTES: i64 = 112
+priv const OBJECT_BYTES: i64 = 96
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
@@ -219,7 +220,7 @@ priv fn link(vert: str, frag: str) -> engine_render.Shader needs { Gl } fails { 
     engine_render.Shader.from_raw(program)
 }
 
-priv fn upload_texture(size: engine_render.Size, rgba: [u8]) -> engine_render.Texture needs { Gl } fails { engine_render.RenderError } {
+priv fn upload_texture(size: engine_render.Size, rgba: [u8], kind: engine_render.TextureKind) -> engine_render.Texture needs { Gl } fails { engine_render.RenderError } {
     engine_render.check_texture(size, rgba)?
     let (w, h) = (size.width.to_i32(), size.height.to_i32())
     let levels: i32 = 1
@@ -227,7 +228,11 @@ priv fn upload_texture(size: engine_render.Size, rgba: [u8]) -> engine_render.Te
     let id: u32 = 0
     Gl.create_textures(TEXTURE_2D, 1, mut id)
     errdefer Gl.delete_textures(1, [id])
-    Gl.texture_storage(id, levels, SRGB8_ALPHA8, w, h)
+    let format = match kind {
+        .Color => SRGB8_ALPHA8
+        .Data => RGBA8
+    }
+    Gl.texture_storage(id, levels, format, w, h)
     Gl.texture_write(id, 0, 0, 0, w, h, RGBA, UNSIGNED_BYTE, rgba)
     Gl.generate_mipmap(id)
     Gl.texture_parameter(id, MIN_FILTER, LINEAR_MIPMAP_LINEAR)

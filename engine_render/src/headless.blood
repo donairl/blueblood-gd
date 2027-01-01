@@ -13,21 +13,33 @@ pub struct Stats {
 
 /// One `Renderer.draw`. Resources are named by the order they were created in, from 1.
 @derive(Copy, Eq)
-pub struct DrawCall { pub mesh: u32, pub shader: u32, pub albedo: u32, pub tint: math.Vec3 }
+pub struct DrawCall {
+    pub mesh: u32
+    pub shader: u32
+    pub albedo: u32
+    pub normal: u32
+    pub metal_rough: u32
+    pub tint: math.Vec3
+    pub metallic: f32
+    pub emissive: math.Vec3
+    pub roughness: f32
+}
 
 /// What a headless renderer has seen, for tests.
 pub service HeadlessStats {
     fn stats() -> Stats;
     /// The draws since the last `present`.
     fn drawn() -> Vec<DrawCall>;
+    /// What `set_frame` was last given.
+    fn frame() -> Option<FrameParams>;
     /// Changes what `window_size` reports, as if the user had resized the window.
     fn resize(size: Size);
 }
 
-priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall> }
+priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams> }
 
 priv fn new_headless(size: Size, fail_at: u64) -> std.sync.Shared<std.sync.Mutex<Headless>> {
-    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [] })
+    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None })
 }
 
 /// Counts one more resource and names it, or fails if it is the unlucky one.
@@ -59,7 +71,7 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
         let _ = Shader.into_raw(move shader)
         release(st)
     }
-    fn create_texture(size: Size, rgba: [u8]) -> Texture fails { RenderError } {
+    fn create_texture(size: Size, rgba: [u8], kind: TextureKind) -> Texture fails { RenderError } {
         check_texture(size, rgba)?
         Texture.from_raw(claim(st)?)
     }
@@ -78,11 +90,21 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn window_size() -> Size { st.with_mutex { mut h => h.size } }
     fn begin_frame(clear: math.Vec3) { st.with_mutex { mut h => h.stats.passes += 1 } }
     fn begin_pass(target: Target, clear: math.Vec3) { st.with_mutex { mut h => h.stats.passes += 1 } }
-    fn set_frame(params: FrameParams) {}
-    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, params: ObjectParams) {
+    fn set_frame(params: FrameParams) { st.with_mutex { mut h => h.frame = .Some(params.clone()) } }
+    fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams) {
         st.with_mutex { mut h =>
             h.stats.draws += 1
-            h.calls.push(DrawCall { mesh: mesh.raw.object, shader: shader.raw, albedo: albedo.raw, tint: params.tint })
+            h.calls.push(DrawCall {
+                mesh: mesh.raw.object
+                shader: shader.raw
+                albedo: albedo.raw
+                normal: normal.raw
+                metal_rough: metal_rough.raw
+                tint: params.tint
+                metallic: params.metallic
+                emissive: params.emissive
+                roughness: params.roughness
+            })
         }
     }
     fn draw_fullscreen(shader: Shader, source: Target) { st.with_mutex { mut h => h.stats.fullscreen += 1 } }
@@ -102,5 +124,6 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     }
     fn stats() -> Stats { st.with_mutex { mut h => h.stats } }
     fn drawn() -> Vec<DrawCall> { st.with_mutex { mut h => h.calls.clone() } }
+    fn frame() -> Option<FrameParams> { st.with_mutex { mut h => h.frame.clone() } }
     fn resize(size: Size) { st.with_mutex { mut h => h.size = size } }
 }

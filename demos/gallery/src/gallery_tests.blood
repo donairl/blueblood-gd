@@ -2,18 +2,17 @@ namespace gallery
 
 priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
 
-/// Two meshes, three shaders, three textures and the target.
-priv const RESOURCES: u64 = 9
+/// Two meshes, two shaders, seven textures and the target.
+priv const RESOURCES: u64 = 12
 
 /// Everything but the crate behind the camera.
 priv const IN_VIEW: u64 = 9
 
 priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     for dir in ["engine_render/shaders", "demos/gallery/shaders", "demos/gallery/textures"] { std.sys.Fs.make_dir_all(dir)? }
-    for path in [SURFACE_VERT, FULLSCREEN_VERT, LAMBERT_FRAG, GLOW_FRAG, PRESENT_FRAG] { std.sys.Fs.write(path, b"glsl")? }
+    for path in [SURFACE_VERT, FULLSCREEN_VERT, PBR_FRAG, PRESENT_FRAG] { std.sys.Fs.write(path, b"glsl")? }
     let pixel = image.png_encode(image.Image { w: 1, h: 1, pixels: [9u8, 9u8, 9u8, 255u8] })?
-    std.sys.Fs.write(TILES, pixel)?
-    std.sys.Fs.write(CRATE, pixel)?
+    for path in [TILES, TILES_NORMAL, TILES_METAL_ROUGH, CRATE, CRATE_NORMAL] { std.sys.Fs.write(path, pixel)? }
 }
 
 test "each frame is one offscreen pass and one to the window" {

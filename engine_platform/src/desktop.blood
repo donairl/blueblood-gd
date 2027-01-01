@@ -26,8 +26,8 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
     fn destroy_shader(move shader: engine_render.Shader) {
         Gl.delete_program(engine_render.Shader.into_raw(move shader))
     }
-    fn create_texture(size: engine_render.Size, rgba: [u8]) -> engine_render.Texture fails { engine_render.RenderError } {
-        upload_texture(size, rgba)?
+    fn create_texture(size: engine_render.Size, rgba: [u8], kind: engine_render.TextureKind) -> engine_render.Texture fails { engine_render.RenderError } {
+        upload_texture(size, rgba, kind)?
     }
     fn destroy_texture(move texture: engine_render.Texture) {
         Gl.delete_textures(1, [engine_render.Texture.into_raw(move texture)])
@@ -45,13 +45,15 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         start_pass(target.raw.draw_buffer, target.raw.size, clear)
     }
     fn set_frame(params: engine_render.FrameParams) { Gl.buffer_write_frame(common.frame, 0, FRAME_BYTES, params) }
-    fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, params: engine_render.ObjectParams) {
+    fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams) {
         // ponytail: one small upload per draw; batch or instance when scenes reach thousands of objects.
         Gl.buffer_write_object(common.object, 0, OBJECT_BYTES, params)
         // Mirroring a model turns its triangles the other way round.
         Gl.front_face(if params.model.determinant() < 0.0 { CLOCKWISE } else { COUNTER_CLOCKWISE })
         Gl.use_program(shader.raw)
         Gl.bind_texture_unit(0, albedo.raw)
+        Gl.bind_texture_unit(1, normal.raw)
+        Gl.bind_texture_unit(2, metal_rough.raw)
         Gl.bind_vertex_array(mesh.raw.object)
         Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
     }

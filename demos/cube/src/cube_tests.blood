@@ -26,6 +26,6 @@ test "the loop draws until quit and frees everything" {
         run(.None)?
         let s = engine_render.HeadlessStats.stats()
         assert s.draws == 3 && s.presents == 3
-        assert s.created == 3 && s.live == 0
+        assert s.created == 4 && s.live == 0
     }
 }
