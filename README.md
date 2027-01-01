@@ -19,13 +19,15 @@ and opens its window with SDL3.
   - PBR materials (glTF's metallic-roughness model) with normal maps
   - Sun shadows in four cascades, plus spot and point lights with shadows
   - Image-based lighting from a sky, and reflections of whatever else is in view
-  - Ambient occlusion, bloom, fog with light beams, and particles that stream or burst
+  - Ambient occlusion, bloom, fog with light beams, and particles that stream or burst, glowing or see-through
+  - Shaders of your own, which can use the engine's lights and shadows and a clock, for wind and water
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
   - Frustum culling
 - **Scene**: an entity-component world with parents and children. Each component type is packed in one
   array.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
-  not depend on the frame rate.
+  not depend on the frame rate. Pictures come no more often than the screen shows them, also where vsync
+  does not work.
 - **Input**: keyboard and mouse, through named actions whose buttons can be changed. Every press counts
   exactly once at any frame rate, and the mouse can be locked to turn a camera.
 - **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
@@ -65,10 +67,16 @@ changes between it and walking:
 | Look around on foot | Mouse |
 | Free the mouse, then quit | Esc, Esc again (a click takes the mouse back) |
 
-The steps lead into the temple, and the path to the water. The statues are carved in code after those of
-Central Java: the guards of Candi Sewu, the Buddha of Candi Mendut, and crowned bodhisattvas in the niches.
-The demo is made for a graphics card: in a window of 1600 x 900, a GeForce RTX 3060 Ti takes 9 to 15 ms
-for a frame.
+The steps lead into the temple, and the path to the water, where salmon leap. The demo takes a few seconds
+to open, and it is made for a graphics card: in a window of 1600 x 900, a GeForce RTX 3060 Ti takes 9 to
+15 ms for a frame.
+
+![Two statues of the temple demo: a kneeling guard with a club beside the steps, and a Buddha between two flames](docs/temple-statues.png)
+
+The statues are carved in code, after photographs of those of Central Java: the guards follow
+[Candi Sewu](https://commons.wikimedia.org/wiki/File:Arca_Dwarapala_Candi_Sewu.jpg), and the Buddha
+[Candi Mendut](https://commons.wikimedia.org/wiki/File:Buddha_Mendut.jpg), though he sits with crossed legs as at
+Borobudur. Crowned bodhisattvas sit in the niches outside. They are free versions, not copies.
 
 In the marbles demo you can take the camera and throw marbles yourself:
 
