@@ -234,6 +234,10 @@ may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact sha
   simulations, write a plain test that loops over seeds with `std.tape.fresh(seed)`.
 - Break the code on purpose once, to see that the new test fails.
 
+## Detailed models
+
+- Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making detailed 3D models from code. Read `../orc-blood/docs/looks.md` and `../orc-blood/starters/art/README.md` for models and figures.
+
 ## What is missing
 
 There is no gamepad input, sound, text, model files, skeletal animation or joints, and resting
