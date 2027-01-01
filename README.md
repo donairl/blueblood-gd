@@ -1,0 +1,87 @@
+# Blueblood
+
+A small, modular 3D game engine prototype written in [Blood](https://github.com/anomalyco/blood), a
+compiled language with compile-time ownership checks and no garbage collector. It draws with OpenGL 4.5
+and opens its window with SDL3.
+
+![The gallery demo: a crate and six balls on a tiled floor, under a glowing lamp with sparks](docs/gallery.png)
+
+> This is a prototype for learning and experiments. Its API changes without notice, and so does Blood,
+> which is pre-alpha.
+
+## What works
+
+- **Rendering**
+  - PBR materials (glTF's metallic-roughness model) with normal maps
+  - Sun shadows in four cascades, plus spot and point lights with shadows
+  - Image-based lighting from a sky
+  - Ambient occlusion, bloom, fog with light beams, and particles
+  - HDR with ACES tone mapping, camera exposure and 4× MSAA
+  - Frustum culling
+- **Scene**: an entity-component world with parents and children. Each component type is packed in one
+  array.
+- **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
+  not depend on the frame rate.
+- **Physics** (in progress): collision shapes and a bounding volume tree are in. Contacts, the rigid body
+  solver, ray casts and collision events come next, and no demo uses physics yet.
+
+## Requirements
+
+- Linux on x86-64. Other systems are not set up: only Linux has link settings.
+- Blood 0.0.29, the version `workspace.blood` pins, and Clang 16 or newer, which Blood needs
+- SDL3 and libOpenGL (part of GLVND), with their development files
+- A graphics driver with OpenGL 4.5
+
+## Run the demos
+
+Run these from the project folder, because the demos load their shaders and textures from there:
+
+```sh
+blood run gallery.main             # the scene in the picture
+blood run cube.main                # a spinning cube with one simple shader
+blood run --release gallery.main   # the same, optimised
+```
+
+Press Esc or close the window to quit.
+
+To save one frame as a PNG instead of opening a window:
+
+```sh
+SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
+```
+
+## Packages
+
+| Package | What it does |
+|---|---|
+| `engine_math` | Frustums, bounding spheres, shadow views and SIMD batch transforms, on top of Blood's `math` |
+| `engine_ecs` | Entities, components, parents and children |
+| `engine_core` | Fixed-step game loop, input, and gathering what a camera sees |
+| `engine_physics` | Rigid body physics (in progress) |
+| `engine_render` | Meshes, materials, textures, shaders and the drawing passes, without any OpenGL calls |
+| `engine_platform` | The SDL3 window and the OpenGL 4.5 backend |
+| `demos/*` | Programs that use the engine |
+
+A few rules hold throughout:
+
+- **All foreign and unsafe code is in `engine_platform`.** The other engine packages are plain checked
+  Blood.
+- **GPU objects are linear types**, so the compiler refuses code that forgets to free one.
+- **The renderer and input are services.** `engine_render` says what it needs, and the program provides
+  either the real backend or a headless one for tests.
+- **Limits are in the types.** A field of view or a step rate outside its range is not a valid value.
+
+## Test
+
+```sh
+blood check
+blood lint
+blood test
+```
+
+The tests need no window or GPU. Many of them generate random input; to try more of it, natively and
+fast:
+
+```sh
+blood test --release --seeds 0:500
+```
