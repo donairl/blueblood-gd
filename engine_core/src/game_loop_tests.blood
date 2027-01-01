@@ -14,7 +14,8 @@ test "uneven frames give the right number of even steps" {
         assert seen[1].steps == 0 && (seen[1].alpha - 0.8).abs() < 0.0001
         assert seen[2].steps == 1 && (seen[2].alpha - 0.2).abs() < 0.0001
         assert seen[3].steps == 2 && (seen[3].alpha - 0.7).abs() < 0.0001
-        assert seen[4].steps == 0 && (seen[4].alpha - 0.7).abs() < 0.0001
+        // No time at all had passed, so the loop waited for the shortest frame: 4 ms.
+        assert seen[4].steps == 1 && (seen[4].alpha - 0.1).abs() < 0.0001
         assert game.next() is .None
     }
 }
@@ -36,9 +37,23 @@ test "no time is lost or invented, whatever the frame rate" (seed: u64, mut t: s
 
 test "a long stall is dropped, not replayed" {
     provide { std.sys.Clock.Test, Input.QuitAfter(2) } {
-        let game = GameLoop.start(60)
+        let game = GameLoop.start(100)
         std.sys.Clock.Test.advance(std.time.millis(60_000))
         assert game.next() is .Some(Frame { steps: 8, .. })
         assert game.next() is .Some(Frame { steps: 0, .. })
+    }
+}
+
+test "only frames that are too short wait" {
+    provide { std.sys.Clock.Test, Input.QuitAfter(4) } {
+        let game = GameLoop.start(60)
+        let took: Vec<u64> = []
+        for us in [0u64, 385u64, 4_000u64, 16_667u64] {
+            let before = std.sys.Clock.Test.reading()
+            std.sys.Clock.Test.advance(std.time.nanos(us * 1_000))
+            assert game.next() is .Some(_)
+            took.push((std.sys.Clock.Test.reading() - before) / 1_000)
+        }
+        assert took == [4_000u64, 4_000u64, 4_000u64, 16_667u64].to_vec()
     }
 }
