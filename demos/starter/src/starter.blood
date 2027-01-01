@@ -1,0 +1,105 @@
+/// The smallest program that uses the whole engine: copy this folder to start a game of your own.
+/// `docs/new-project.md` explains how.
+namespace starter
+
+priv const SKY: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.10, y: 0.24, z: 0.55 }
+    horizon: math.Vec3 { x: 0.62, y: 0.70, z: 0.78 }
+    ground: math.Vec3 { x: 0.16, y: 0.17, z: 0.17 }
+}
+
+/// What the game keeps between steps.
+pub struct Game {
+    priv world: engine_ecs.World
+    priv physics: engine_physics.Physics
+}
+
+/// Loads what the game needs and lays out its world.
+pub fn Game.new(mut stage: engine_render.Stage) -> Game needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let white = math.Vec3.splat(1.0)
+    let box = stage.assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
+    let sphere = stage.assets.add_mesh(engine_render.sphere(24))?
+    let grey = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.splat(0.4), roughness: engine_render.Unit(0.7) })
+    let red = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.new(0.8, 0.06, 0.04), roughness: engine_render.Unit(0.25) })
+
+    let g = Game { world: engine_ecs.World.new(64), physics: engine_physics.Physics.new() }
+    let camera = g.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 3.0, 8.0), rotation: math.Quat.from_rotation_x(-0.25) })?
+    g.world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(0.6), occlusion: engine_ecs.Reach(0.5) })?
+    let to_light = math.Vec3.new(0.5, 1.0, 0.4).normalize_or_zero()
+    let sun = g.world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    g.world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(2.4, 2.2, 1.9) })?
+
+    // A body without mass stays where it is put.
+    let floor = g.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, -0.5, 0.0), scale: math.Vec3.new(20.0, 1.0, 20.0) })?
+    g.world.set_mesh(floor, box, grey)?
+    g.physics.set_body(g.world, floor, engine_physics.Body { shape: engine_physics.Shape.Box { x: engine_physics.Length(10.0), y: engine_physics.Length(0.5), z: engine_physics.Length(10.0) } })?
+    let ball = g.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 4.0, 0.0) })?
+    g.world.set_mesh(ball, sphere, red)?
+    g.physics.set_body(g.world, ball, engine_physics.Body { shape: engine_physics.Shape.Sphere { radius: engine_physics.Length(0.5) }, mass: engine_physics.Mass(1.0), restitution: engine_ecs.Share(0.7) })?
+    g
+}
+
+/// Advances the game by one fixed step. Game rules go here.
+pub fn Game.step(mut g: Game, seconds: f32) fails { engine_ecs.EcsError } {
+    g.world.begin_step()
+    g.physics.step(mut g.world, seconds)?
+}
+
+/// Runs until the player presses Esc or closes the window.
+pub fn run(shaders: str) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(SKY, shaders)?
+    defer engine_render.Stage.destroy(move stage)
+    let g = Game.new(mut stage)?
+    let game_loop = engine_core.GameLoop.start(60)
+    while game_loop.next() is .Some(frame) {
+        for _ in 0..frame.steps { g.step(game_loop.step_ns().to_f32() * 1.0e-9)? }
+        let _ = stage.draw(g.world, 0, frame.alpha)?
+        engine_render.Renderer.present()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let size = engine_render.Size { width: 1280, height: 720 }
+            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"My game", size) } {
+                try {
+                    run(engine_render.SHADERS)?
+                    0
+                } catch {
+                    engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle => report("the world could not be built")
+                    engine_physics.PhysicsError.BadMesh { .. } | engine_physics.PhysicsError.Massless | engine_physics.PhysicsError.NoBody => report("a body could not be built")
+                    std.sys.IoError { path, kind } => report("$path: $kind (run it from the workspace's root)")
+                    std.Malformed { at } => report("a shader file is not UTF-8 (byte $at)")
+                    _ => ?
+                }
+            }
+        } catch {
+            e => report(e.message())
+        }
+    }
+}
+
+priv fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+test "the ball lands on the floor and the game frees everything" {
+    let screen = engine_render.Size { width: 64, height: 48 }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(screen, std.u64.MAX) } {
+        std.sys.Fs.make_dir_all("shaders")?
+        for name in engine_render.SHADER_FILES { std.sys.Fs.write("shaders/$name", b"glsl")? }
+        std.sys.Clock.Test.set_step(std.time.millis(16))
+        run("shaders")?
+        let s = engine_render.HeadlessStats.stats()
+        assert s.presents == 3 && s.draws == 6 && s.live == 0
+
+        let stage = engine_render.Stage.new(SKY, "shaders")?
+        defer engine_render.Stage.destroy(move stage)
+        let g = Game.new(mut stage)?
+        for _ in 0..600 { g.step(1.0 / 60.0)? }
+        let .Some(under) = g.physics.raycast(math.Ray { origin: math.Vec3.new(0.0, 9.0, 0.0), dir: math.Vec3.new(0.0, -1.0, 0.0) }, 20.0, 1) else { assert false; return }
+        assert (under.far - 8.0).abs() < 0.02
+    }
+}

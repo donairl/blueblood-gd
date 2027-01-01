@@ -43,6 +43,7 @@ Run these from the project folder, because the demos load their shaders and text
 blood run gallery.main             # the first picture: materials, lights, shadows, fog
 blood run marbles.main             # the second: up to 800 marbles falling down stairs
 blood run cube.main                # a spinning cube with one simple shader
+blood run starter.main             # a ball on a floor: the least a game needs
 blood run --release marbles.main   # any of them, optimised
 ```
 
@@ -55,6 +56,11 @@ SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
 
 `marbles.main` takes `--shot` too.
+
+## Use it in a project of your own
+
+[docs/new-project.md](docs/new-project.md) shows how to start a game from `demos/starter`, either in this
+repository or in one of its own.
 
 ## Packages
 

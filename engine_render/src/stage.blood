@@ -1,25 +1,18 @@
 namespace engine_render
 
-/// The engine's own shaders, by their paths from the workspace root.
-pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
-pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
-priv const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
-priv const DEPTH_FRAG: str = "engine_render/shaders/depth.frag"
-priv const SKY_VERT: str = "engine_render/shaders/sky.vert"
-priv const SKY_FRAG: str = "engine_render/shaders/sky.frag"
-priv const PARTICLE_VERT: str = "engine_render/shaders/particle.vert"
-priv const PARTICLE_FRAG: str = "engine_render/shaders/particle.frag"
-priv const SHRINK_FRAG: str = "engine_render/shaders/shrink.frag"
-priv const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
+/// The folder of the engine's own shaders, for programs that run from the root of its workspace.
+pub const SHADERS: str = "engine_render/shaders"
 
-/// All of them, for tests that run without files.
-pub const SHADER_FILES: [str; 10] = [SURFACE_VERT, PBR_FRAG, FULLSCREEN_VERT, DEPTH_FRAG, SKY_VERT, SKY_FRAG, PARTICLE_VERT, PARTICLE_FRAG, SHRINK_FRAG, TONEMAP_FRAG]
+/// All that `Stage` loads from there.
+pub const SHADER_FILES: [str; 10] = ["surface.vert", "pbr.frag", "fullscreen.vert", "depth.frag", "sky.vert", "sky.frag", "particle.vert", "particle.frag", "shrink.frag", "tonemap.frag"]
 
 /// Draws a world with everything the engine has: shadows, a sky, particles, bloom and tone mapping. A
 /// game with a look of its own can put the same parts together differently. Linear, so it must end in
 /// `Stage.destroy`.
 pub linear struct Stage {
     pub assets: Assets
+    /// For materials: `surface.vert` with `pbr.frag`.
+    pub surface: ShaderHandle
     priv shadows: Shadows
     priv around: Environment
     priv target: Target
@@ -29,18 +22,24 @@ pub linear struct Stage {
     priv scene: engine_core.Scene
 }
 
-pub fn Stage.new(sky: Sky) -> Stage needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
+/// `folder` is where the engine's shaders are: `SHADERS`, or the way there from where the program runs.
+pub fn Stage.new(sky: Sky, folder: str) -> Stage needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
     let assets = Assets.new()?
     errdefer Assets.destroy(move assets)
-    let specks = assets.load_shader(PARTICLE_VERT, PARTICLE_FRAG)?
-    let smaller = assets.load_shader(FULLSCREEN_VERT, SHRINK_FRAG)?
-    let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
-    let shadows = Shadows.new(assets.load_shader(SURFACE_VERT, DEPTH_FRAG)?)?
+    let surface = load(mut assets, folder, "surface.vert", "pbr.frag")?
+    let specks = load(mut assets, folder, "particle.vert", "particle.frag")?
+    let smaller = load(mut assets, folder, "fullscreen.vert", "shrink.frag")?
+    let show = load(mut assets, folder, "fullscreen.vert", "tonemap.frag")?
+    let shadows = Shadows.new(load(mut assets, folder, "surface.vert", "depth.frag")?)?
     errdefer Shadows.destroy(move shadows)
-    let around = Environment.new(sky, assets.load_shader(SKY_VERT, SKY_FRAG)?)?
+    let around = Environment.new(sky, load(mut assets, folder, "sky.vert", "sky.frag")?)?
     errdefer Environment.destroy(move around)
     let target = Renderer.create_target(Renderer.window_size())?
-    Stage { assets, shadows, around, target, specks, smaller, show, scene: engine_core.Scene.new() }
+    Stage { assets, surface, shadows, around, target, specks, smaller, show, scene: engine_core.Scene.new() }
+}
+
+priv fn load(mut assets: Assets, folder: str, vert: str, frag: str) -> ShaderHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
+    assets.load_shader(std.path.join(folder, vert), std.path.join(folder, frag))?
 }
 
 pub fn Stage.destroy(move s: Stage) needs { Renderer } {

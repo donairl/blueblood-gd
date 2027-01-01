@@ -96,11 +96,10 @@ priv fn chance(n: u64) -> f32 {
     ((x ^ (x >> 16)) & 0xffff).to_f32() / 65535.0
 }
 
-pub fn Marbles.new(mut assets: engine_render.Assets) -> Marbles needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.ShaderHandle) -> Marbles needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError } {
     let white = math.Vec3.splat(1.0)
     let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
     let ball = assets.add_mesh(engine_render.sphere(16))?
-    let shader = assets.load_shader(engine_render.SURFACE_VERT, engine_render.PBR_FRAG)?
     let stone = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.62, 0.55, 0.46), roughness: engine_render.Unit(0.45) })
     let slate = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.075, 0.09, 0.11), roughness: engine_render.Unit(0.5) })
     let water = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.01, 0.05, 0.065), roughness: engine_render.Unit(0.06) })
@@ -227,9 +226,9 @@ priv fn Marbles.forget(mut m: Marbles, e: engine_ecs.Entity) {
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a while to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
-    let stage = engine_render.Stage.new(MORNING)?
+    let stage = engine_render.Stage.new(MORNING, engine_render.SHADERS)?
     defer engine_render.Stage.destroy(move stage)
-    let m = Marbles.new(mut stage.assets)?
+    let m = Marbles.new(mut stage.assets, stage.surface)?
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
 
     if shot is .Some(path) {

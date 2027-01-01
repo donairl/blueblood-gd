@@ -32,11 +32,10 @@ pub struct Gallery {
 
 /// Loads the materials and lays out the scene: a tiled floor, a crate, a ring of plastic and metal
 /// balls, a lamp, and a crate behind the camera that should never be drawn.
-pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+pub fn Gallery.new(mut assets: engine_render.Assets, shader: engine_render.ShaderHandle) -> Gallery needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError } {
     let white = math.Vec3.splat(1.0)
     let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
     let ball = assets.add_mesh(engine_render.sphere(24))?
-    let shader = assets.load_shader(engine_render.SURFACE_VERT, engine_render.PBR_FRAG)?
     let tiles = assets.load_texture(TILES, .Color)?
     let tiles_normal = assets.load_texture(TILES_NORMAL, .Data)?
     let tiles_metal_rough = assets.load_texture(TILES_METAL_ROUGH, .Data)?
@@ -117,9 +116,9 @@ pub fn Gallery.step(mut g: Gallery, step_ns: u64) fails { engine_ecs.EcsError } 
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a second to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
-    let stage = engine_render.Stage.new(DUSK)?
+    let stage = engine_render.Stage.new(DUSK, engine_render.SHADERS)?
     defer engine_render.Stage.destroy(move stage)
-    let g = Gallery.new(mut stage.assets)?
+    let g = Gallery.new(mut stage.assets, stage.surface)?
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
 
     if shot is .Some(path) {
