@@ -131,7 +131,7 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     }
     fn set_frame(params: FrameParams) { st.with_mutex { mut h => h.frame = .Some(params.clone()) } }
     fn set_lamps(params: LampList) { st.with_mutex { mut h => h.lamps = .Some(params.clone()) } }
-    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
+    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap, view: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
     fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture) { st.with_mutex { mut h => h.environment = .Some(params.clone()) } }
     fn draw_background(shader: Shader) { st.with_mutex { mut h => h.stats.backgrounds += 1 } }
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams) {

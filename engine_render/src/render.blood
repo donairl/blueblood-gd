@@ -157,7 +157,9 @@ pub struct ShadowParams {
     pub cascades: i32 = 0
     /// How many lamp maps are drawn.
     pub lamp_maps: i32 = 0
-    pub pad: [i32; 2] = [0; 2]
+    /// How far away things in view dim the light from all around: 0 means they do not.
+    pub occlusion: f32 = 0.0
+    pub pad: i32 = 0
     /// World space to each of the lamps' maps.
     pub lamps: [math.Mat4; 16] = [math.Mat4.IDENTITY; 16]
 }
@@ -224,9 +226,9 @@ pub service Renderer {
     fn begin_shadow_pass(map: ShadowMap, layer: u32);
     fn set_frame(params: FrameParams);
     fn set_lamps(params: LampList);
-    /// Gives shaders `sun` and `lamps` as texture units 3 and 4, until the next call. Before the
-    /// first, `ShadowParams {}` holds.
-    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap);
+    /// Gives shaders `sun`, `lamps` and `view` as texture units 3, 4 and 7, until the next call.
+    /// `view` holds the depth of what the camera sees. Before the first, `ShadowParams {}` holds.
+    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap, view: ShadowMap);
     /// Gives shaders `reflections` as texture unit 5 and `returned` as 6, until the next call. Before
     /// the first, `EnvironmentParams {}` holds.
     fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture);

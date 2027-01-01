@@ -16,6 +16,7 @@ layout(binding = 3) uniform sampler2DArrayShadow u_sun_shadow;
 layout(binding = 4) uniform sampler2DArrayShadow u_lamp_shadows;
 layout(binding = 5) uniform samplerCube u_reflections; // one level per step of roughness
 layout(binding = 6) uniform sampler2D u_returned; // how much of them, by viewing angle and roughness
+layout(binding = 7) uniform sampler2DArrayShadow u_view; // the depth of what the camera sees
 
 layout(std140, binding = 0) uniform Frame {
     mat4 view_proj;
@@ -39,6 +40,7 @@ layout(std140, binding = 2) uniform Shadows {
     vec4 sun_texels; // the size of a texel of each in the world
     int cascades;    // how many of them to use
     int lamp_maps;   // how many of these are drawn
+    float occlusion; // how far away things dim the light from all around, or 0
     mat4 lamps[16];  // world space to each lamp map
 } shadows;
 
@@ -170,6 +172,59 @@ vec3 reflected(Surface s, vec3 l) {
     return (s.diffuse * (1.0 - fresnel) + PI * facets * masking * fresnel) * n_l;
 }
 
+// Whether the camera sees past the point `at`, in clip space.
+float in_view(vec4 at) {
+    vec3 p = at.xyz / at.w * 0.5 + 0.5;
+    return at.w > 0.0 ? texture(u_view, vec4(p.xy, 0.0, p.z)) : 1.0;
+}
+
+// How much of the light from all around reaches this point: the share of short rays that nothing in
+// view blocks. `flat_normal` is the mesh's own.
+// Each pixel of a 2 x 2 block looks along its own quarter of the rays, and then they share.
+// ponytail: it runs for every pixel of every surface; move it to a smaller picture and blur that
+// if a profile shows it.
+float openness(vec3 flat_normal) {
+    const int RAYS = 32;
+    const int STEPS = 4;
+    if (shadows.occlusion == 0.0) return 1.0;
+    vec3 to_eye = frame.eye - v_world;
+    // The size of the map's texels here. Starting one and a half off the surface keeps it out of
+    // its own way, whatever its slope.
+    mat4 m = transpose(frame.view_proj);
+    float texel = 2.0 / (gl_FragCoord.w * min(length(m[0].xyz), length(m[1].xyz)) * float(textureSize(u_view, 0).x));
+    vec4 from = frame.view_proj * vec4(v_world + flat_normal * 1.5 * texel, 1.0);
+    // Only what is less than this far in front of a ray can be in its way.
+    vec4 nearer = frame.view_proj * vec4(to_eye * min(shadows.occlusion / length(to_eye), 0.5), 0.0);
+
+    vec3 across = normalize(abs(flat_normal.y) > 0.9 ? cross(vec3(1.0, 0.0, 0.0), flat_normal) : cross(vec3(0.0, 1.0, 0.0), flat_normal));
+    vec3 up = cross(flat_normal, across);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    ivec2 corner = pixel & 1;
+    int first = corner.x + 2 * corner.y;
+    // Each block turns its rays by its own angle, which makes grain of what would be visible edges
+    // (interleaved gradient noise, Jimenez 2014).
+    float turn = 6.2831853 * fract(52.9829189 * fract(dot(vec2(pixel >> 1), vec2(0.06711056, 0.00583715))));
+    float open = 0.0;
+    for (int i = first; i < RAYS; i += 4) {
+        // Towards where a diffuse surface gets its light from, on a golden-angle spiral.
+        float share = (float(i) + 0.5) / float(RAYS);
+        float angle = float(i) * 2.3999632 + turn;
+        vec3 d = (across * cos(angle) + up * sin(angle)) * sqrt(share) + flat_normal * sqrt(1.0 - share);
+        vec4 along = frame.view_proj * vec4(d * shadows.occlusion, 0.0);
+        float clear = 1.0;
+        for (int j = 0; j < STEPS; j++) {
+            vec4 at = from + along * (float(j) + (float(first) + 0.5) / 4.0) / float(STEPS);
+            float seen = in_view(at);
+            if (seen < 1.0) clear = min(clear, 1.0 - in_view(at + nearer) * (1.0 - seen));
+        }
+        open += clear;
+    }
+    open /= float(RAYS / 4);
+    open += dFdxFine(open) * (0.5 - float(corner.x));
+    open += dFdyFine(open) * (0.5 - float(corner.y));
+    return open;
+}
+
 // What a white diffuse surface facing `n` reflects of the environment.
 vec3 diffuse_around(vec3 n) {
     vec4 sum = environment.diffuse[0]
@@ -210,7 +265,7 @@ void main() {
     s.a2 = roughness * roughness * roughness * roughness;
     vec3 flat_normal = normalize(v_normal);
 
-    vec3 color = object.emissive + reflected_around(s);
+    vec3 color = object.emissive + reflected_around(s) * openness(flat_normal);
     color += reflected(s, frame.to_light) * frame.light_color * sunlight(flat_normal);
 
     for (int i = 0; i < lamp_count; i++) {

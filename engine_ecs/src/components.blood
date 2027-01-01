@@ -35,6 +35,9 @@ pub struct Light {
     pub shadow_distance: Distance = 50.0
 }
 
+/// A distance that may be 0.
+pub type Reach = f32 where self >= 0.0
+
 /// Radians from the middle of a cone to its edge.
 pub type ConeAngle = f32 where self > 0.0 && self < 1.5
 
@@ -70,4 +73,7 @@ pub struct Camera {
     pub near: Distance = 0.1
     pub far: Distance = 100.0
     pub exposure: Exposure = 1.0
+    /// How far away things in view still dim the light from all around, as in corners and where
+    /// objects touch. 0 for not at all.
+    pub occlusion: Reach = 0.0
 }

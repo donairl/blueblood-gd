@@ -60,10 +60,11 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
     }
     fn begin_shadow_pass(map: engine_render.ShadowMap, layer: u32) { start_shadow_pass(map.raw, layer) }
     fn set_lamps(params: engine_render.LampList) { Gl.buffer_write_lamps(common.lamps, 0, LAMP_BYTES, params) }
-    fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap, lamps: engine_render.ShadowMap) {
+    fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap, lamps: engine_render.ShadowMap, view: engine_render.ShadowMap) {
         Gl.buffer_write_shadows(common.shadows, 0, SHADOW_BYTES, params)
         Gl.bind_texture_unit(3, sun.raw.texture)
         Gl.bind_texture_unit(4, lamps.raw.texture)
+        Gl.bind_texture_unit(7, view.raw.texture)
     }
     fn set_environment(params: engine_render.EnvironmentParams, reflections: engine_render.CubeMap, returned: engine_render.Texture) {
         Gl.buffer_write_environment(common.environment, 0, ENVIRONMENT_BYTES, params)

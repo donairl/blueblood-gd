@@ -81,7 +81,7 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     }
 
     let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 3.4, 7.2), rotation: math.Quat.from_rotation_x(-0.38) })?
-    world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(1.6) })?
+    world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(1.6), occlusion: engine_ecs.Reach(0.8) })?
     let to_light = math.Vec3.new(0.5, 0.9, 0.55).normalize_or_zero()
     let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
     world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(0.50, 0.44, 0.36), shadow_distance: engine_ecs.Distance(30.0) })?

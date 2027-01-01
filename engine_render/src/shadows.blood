@@ -6,21 +6,28 @@ priv const SUN_SIDE: Extent = 2048
 /// And along each side of each lamp's.
 priv const LAMP_SIDE: Extent = 1024
 
-/// The shadows of a scene's lights. Linear, so it must end in `Shadows.destroy`.
-pub linear struct Shadows { priv sun: ShadowMap, priv lamps: ShadowMap, priv shader: ShaderHandle }
+/// And of the camera's own map, whatever the shape of its picture.
+priv const VIEW_SIDE: Extent = 1024
+
+/// The shadows of a scene's lights, and of the light from all around. Linear, so it must end in
+/// `Shadows.destroy`.
+pub linear struct Shadows { priv sun: ShadowMap, priv lamps: ShadowMap, priv view: ShadowMap, priv shader: ShaderHandle }
 
 /// `shader` draws the casters: `surface.vert` with `depth.frag`.
 pub fn Shadows.new(shader: ShaderHandle) -> Shadows needs { Renderer } fails { RenderError } {
     let sun = Renderer.create_shadow_map(SUN_SIDE, 4)?
     errdefer Renderer.destroy_shadow_map(move sun)
     let lamps = Renderer.create_shadow_map(LAMP_SIDE, Layers(engine_core.LAMP_MAPS))?
-    Shadows { sun, lamps, shader }
+    errdefer Renderer.destroy_shadow_map(move lamps)
+    let view = Renderer.create_shadow_map(VIEW_SIDE, 1)?
+    Shadows { sun, lamps, view, shader }
 }
 
 pub fn Shadows.destroy(move s: Shadows) needs { Renderer } {
-    let Shadows { sun, lamps, .. } = move s
+    let Shadows { sun, lamps, view, .. } = move s
     Renderer.destroy_shadow_map(move sun)
     Renderer.destroy_shadow_map(move lamps)
+    Renderer.destroy_shadow_map(move view)
 }
 
 /// Draws the shadows that the world's camera can see, for the passes after it. Call `scene.place`
@@ -30,8 +37,13 @@ pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engin
     if scene.view(w, aspect) is .Some(view) {
         if view.light.color != math.Vec3.ZERO { s.draw_sun(a, w, mut scene, view, mut params) }
         s.draw_lamps(a, w, mut scene, view, mut params)
+        params.occlusion = std.f32.max(view.occlusion, 0.0)
+        if params.occlusion > 0.0 {
+            Renderer.begin_shadow_pass(s.view, 0)
+            draw_depth(a, w, mut scene, view.view_proj, s.shader)
+        }
     }
-    Renderer.set_shadows(params, s.sun, s.lamps)
+    Renderer.set_shadows(params, s.sun, s.lamps, s.view)
 }
 
 priv fn Shadows.draw_sun(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view: engine_core.View, mut params: ShadowParams) needs { Renderer } {

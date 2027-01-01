@@ -141,3 +141,40 @@ test "a point lamp sees each thing around it in one of its six maps" {
         assert l.count == 2 && l.lamps[1].map == 1 && l.lamps[1].cone_scale == 0.0 && l.lamps[1].cone_offset == 1.0
     }
 }
+
+test "a camera that dims light from all around draws the depth of what it sees" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let mesh = a.add_mesh(box())?
+        let material = a.add_material(Material { shader: a.load_shader("/s.vert", "/s.frag")? })
+        let shadows = Shadows.new(a.load_shader("/s.vert", "/s.frag")?)?
+        defer Shadows.destroy(move shadows)
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 9.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        // One in view, one behind the camera.
+        for z in [0.0f32, 20.0f32] {
+            let e = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, z) })?
+            w.set_mesh(e, mesh, material)?
+        }
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        let .Some(off) = HeadlessStats.shadows() else { assert false; return }
+        assert off.occlusion == 0.0 && HeadlessStats.stats().shadow_passes == 0
+
+        w.set_camera(camera, engine_ecs.Camera { occlusion: engine_ecs.Reach(0.5) })?
+        shadows.draw(a, w, mut scene, 1.0)
+        let .Some(on) = HeadlessStats.shadows() else { assert false; return }
+        assert on.occlusion == 0.5 && HeadlessStats.stats().shadow_passes == 1
+        // The sun's map is 6, the lamps' 7 and the camera's 8.
+        let drawn = HeadlessStats.drawn()
+        assert drawn.len() == 1 && drawn[0].shadow == .Some((8u32, 0u32)) && drawn[0].shader == 5
+        // Shaders look things up in it with the matrix they draw with.
+        let .Some(depth) = HeadlessStats.frame() else { assert false; return }
+        let .Some(view) = scene.view(w, 1.0) else { assert false; return }
+        assert depth.view_proj == view.view_proj
+    }
+}
