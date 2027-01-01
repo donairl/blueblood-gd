@@ -1,0 +1,75 @@
+namespace engine_render
+
+/// The engine's own shaders, by their paths from the workspace root.
+pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
+pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
+priv const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
+priv const DEPTH_FRAG: str = "engine_render/shaders/depth.frag"
+priv const SKY_VERT: str = "engine_render/shaders/sky.vert"
+priv const SKY_FRAG: str = "engine_render/shaders/sky.frag"
+priv const PARTICLE_VERT: str = "engine_render/shaders/particle.vert"
+priv const PARTICLE_FRAG: str = "engine_render/shaders/particle.frag"
+priv const SHRINK_FRAG: str = "engine_render/shaders/shrink.frag"
+priv const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
+
+/// All of them, for tests that run without files.
+pub const SHADER_FILES: [str; 10] = [SURFACE_VERT, PBR_FRAG, FULLSCREEN_VERT, DEPTH_FRAG, SKY_VERT, SKY_FRAG, PARTICLE_VERT, PARTICLE_FRAG, SHRINK_FRAG, TONEMAP_FRAG]
+
+/// Draws a world with everything the engine has: shadows, a sky, particles, bloom and tone mapping. A
+/// game with a look of its own can put the same parts together differently. Linear, so it must end in
+/// `Stage.destroy`.
+pub linear struct Stage {
+    pub assets: Assets
+    priv shadows: Shadows
+    priv around: Environment
+    priv target: Target
+    priv specks: ShaderHandle
+    priv smaller: ShaderHandle
+    priv show: ShaderHandle
+    priv scene: engine_core.Scene
+}
+
+pub fn Stage.new(sky: Sky) -> Stage needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
+    let assets = Assets.new()?
+    errdefer Assets.destroy(move assets)
+    let specks = assets.load_shader(PARTICLE_VERT, PARTICLE_FRAG)?
+    let smaller = assets.load_shader(FULLSCREEN_VERT, SHRINK_FRAG)?
+    let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
+    let shadows = Shadows.new(assets.load_shader(SURFACE_VERT, DEPTH_FRAG)?)?
+    errdefer Shadows.destroy(move shadows)
+    let around = Environment.new(sky, assets.load_shader(SKY_VERT, SKY_FRAG)?)?
+    errdefer Environment.destroy(move around)
+    let target = Renderer.create_target(Renderer.window_size())?
+    Stage { assets, shadows, around, target, specks, smaller, show, scene: engine_core.Scene.new() }
+}
+
+pub fn Stage.destroy(move s: Stage) needs { Renderer } {
+    let Stage { assets, shadows, around, target, .. } = move s
+    Renderer.destroy_target(move target)
+    Environment.destroy(move around)
+    Shadows.destroy(move shadows)
+    Assets.destroy(move assets)
+}
+
+/// Draws the shadows, then the world in linear HDR, then shows that in the window, as big as that is
+/// now. `now_ns` is for the particles: see `Assets.draw_particles`. Returns how many meshes were in view.
+/// Call `Renderer.present` after it.
+pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) -> u64 needs { Renderer } fails { RenderError } {
+    let size = Renderer.window_size()
+    if size != s.target.raw.size {
+        // The new one first: if it fails, the old one is still there to be freed.
+        let fresh = Renderer.create_target(size)?
+        Renderer.destroy_target(std.mem.replace(mut s.target, move fresh))
+    }
+    let aspect = size.aspect()
+    s.scene.place(w, alpha)
+    s.shadows.draw(s.assets, w, mut s.scene, aspect)
+    Renderer.begin_pass(s.target, math.Vec3.ZERO)
+    let drawn = s.assets.draw(w, mut s.scene, aspect)
+    s.around.draw(s.assets)
+    s.assets.draw_particles(w, s.scene, s.specks, size, now_ns)
+    s.assets.shrink(s.smaller, s.target)
+    Renderer.begin_frame(math.Vec3.ZERO)
+    s.assets.draw_fullscreen(s.show, s.target)
+    drawn
+}

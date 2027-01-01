@@ -6,6 +6,8 @@ and opens its window with SDL3.
 
 ![The gallery demo: a crate and six balls on a tiled floor, under a glowing lamp with sparks](docs/gallery.png)
 
+![The marbles demo: hundreds of glass marbles bouncing down a staircase into a tray](docs/marbles.png)
+
 > This is a prototype for learning and experiments. Its API changes without notice, and so does Blood,
 > which is pre-alpha.
 
@@ -24,7 +26,7 @@ and opens its window with SDL3.
   not depend on the frame rate.
 - **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
   bounce. Fast things do not pass through thin walls. There are ray casts, overlap queries, collision
-  layers, triggers, and events for when things begin and stop touching. No demo uses it yet.
+  layers, triggers, and events for when things begin and stop touching.
 
 ## Requirements
 
@@ -38,9 +40,10 @@ and opens its window with SDL3.
 Run these from the project folder, because the demos load their shaders and textures from there:
 
 ```sh
-blood run gallery.main             # the scene in the picture
+blood run gallery.main             # the first picture: materials, lights, shadows, fog
+blood run marbles.main             # the second: up to 800 marbles falling down stairs
 blood run cube.main                # a spinning cube with one simple shader
-blood run --release gallery.main   # the same, optimised
+blood run --release marbles.main   # any of them, optimised
 ```
 
 Press Esc or close the window to quit.
@@ -50,6 +53,8 @@ To save one frame as a PNG instead of opening a window:
 ```sh
 SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
+
+`marbles.main` takes `--shot` too.
 
 ## Packages
 

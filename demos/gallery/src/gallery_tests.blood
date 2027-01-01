@@ -11,7 +11,7 @@ priv const IN_VIEW: u64 = 9
 
 priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     for dir in ["engine_render/shaders", "demos/gallery/textures"] { std.sys.Fs.make_dir_all(dir)? }
-    for path in [SURFACE_VERT, FULLSCREEN_VERT, PBR_FRAG, DEPTH_FRAG, SKY_VERT, SKY_FRAG, PARTICLE_VERT, PARTICLE_FRAG, SHRINK_FRAG, TONEMAP_FRAG] { std.sys.Fs.write(path, b"glsl")? }
+    for path in engine_render.SHADER_FILES { std.sys.Fs.write(path, b"glsl")? }
     let pixel = image.png_encode(image.Image { w: 1, h: 1, pixels: [9u8, 9u8, 9u8, 255u8] })?
     for path in [TILES, TILES_NORMAL, TILES_METAL_ROUGH, CRATE, CRATE_NORMAL] { std.sys.Fs.write(path, pixel)? }
 }

@@ -1,0 +1,89 @@
+namespace marbles
+
+priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
+
+priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("engine_render/shaders")?
+    for path in engine_render.SHADER_FILES { std.sys.Fs.write(path, b"glsl")? }
+}
+
+test "marbles come down the stairs, stay out of the stone, and are gone once in the water" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let assets = engine_render.Assets.new()?
+        defer engine_render.Assets.destroy(move assets)
+        let m = Marbles.new(mut assets)?
+        for _ in 0..900 {
+            m.step(16_666_667)?
+            for e in m.marbles {
+                let p = m.world.transform(e)?.translation
+                // Not through the steps, nor through the curbs, nor deep in the water.
+                if p.x.abs() < HALF_WIDE && p.z < TRAY_DEEP && p.z > -(STEPS - 1).to_f32() * RUN - TOP_DEEP { assert p.y > height_at(p.z) }
+                assert p.y > WATER - 0.9
+                let .Some(speed) = m.physics.speed(e) else { assert false; return }
+                assert speed.velocity.length() < 15.0
+            }
+        }
+        let (on_tray, lost) = (0u64, 450 - m.marbles.len())
+        for e in m.marbles { if m.world.transform(e)?.translation.z > 0.0 { on_tray += 1 } }
+        assert on_tray > 100 && lost < 90
+        // Whatever goes into the water is taken out of the world.
+        let e = m.marbles[0]
+        m.world.set_transform(e, engine_ecs.Transform { translation: math.Vec3.new(30.0, WATER, 0.0) })?
+        m.physics.set_speed(e, engine_physics.Speed {})?
+        for _ in 0..60 { m.step(16_666_667)? }
+        assert !m.marbles.contains(e) && (try { let _ = m.world.transform(e)?; false } catch { engine_ecs.EcsError.Stale => true, _ => ? })
+    }
+}
+
+test "marbles land in the same places however fast the pictures come" {
+    let places: Vec<Vec<math.Vec3>> = []
+    for frame_ns in [33_333_333u64, 6_944_444u64] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(std.u64.MAX), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+            write_files()?
+            let assets = engine_render.Assets.new()?
+            defer engine_render.Assets.destroy(move assets)
+            let m = Marbles.new(mut assets)?
+            let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+            while m.ticks < 240 {
+                std.sys.Clock.Test.advance(std.time.nanos(frame_ns))
+                let .Some(frame) = game.next() else { break }
+                for _ in 0..frame.steps { if m.ticks < 240 { m.step(game.step_ns())? } }
+            }
+            let at: Vec<math.Vec3> = []
+            for e in m.marbles { at.push(m.world.transform(e)?.translation) }
+            places.push(move at)
+        }
+    }
+    assert places[0].len() > 100 && places[0] == places[1]
+}
+
+test "the oldest marble makes room for a new one" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let assets = engine_render.Assets.new()?
+        defer engine_render.Assets.destroy(move assets)
+        let m = Marbles.new(mut assets)?
+        for n in 0..MANY { drop_marble(mut m, n)? }
+        let (first, second) = (m.marbles[0], m.marbles[1])
+        drop_marble(mut m, MANY)?
+        assert m.marbles.len() == MANY && m.marbles[0] == second && !m.marbles.contains(first)
+    }
+}
+
+/// Three meshes, six shaders, two plain textures and six marbles', the sun's, the lamps' and the
+/// camera's depth maps, the sky's reflections and table, and the target.
+priv const RESOURCES: u64 = 23
+
+test "frames draw everything and free it, whatever fails to load" {
+    for fail_at in 0..=RESOURCES {
+        provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(2), engine_render.Renderer.Headless(SMALL, fail_at) } {
+            write_files()?
+            std.sys.Clock.Test.set_step(std.time.millis(16))
+            let failed = try { run(.None)?; false } catch { engine_render.RenderError.OutOfMemory => true, _ => ? }
+            let s = engine_render.HeadlessStats.stats()
+            assert failed == (fail_at < RESOURCES) && s.created == fail_at && s.live == 0
+            if !failed { assert s.presents == 2 && s.draws > 50 }
+        }
+    }
+}

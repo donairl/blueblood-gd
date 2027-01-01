@@ -1,15 +1,5 @@
 namespace gallery
 
-pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
-pub const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
-pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
-pub const DEPTH_FRAG: str = "engine_render/shaders/depth.frag"
-pub const SKY_VERT: str = "engine_render/shaders/sky.vert"
-pub const SKY_FRAG: str = "engine_render/shaders/sky.frag"
-pub const PARTICLE_VERT: str = "engine_render/shaders/particle.vert"
-pub const PARTICLE_FRAG: str = "engine_render/shaders/particle.frag"
-pub const SHRINK_FRAG: str = "engine_render/shaders/shrink.frag"
-pub const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
 pub const TILES: str = "demos/gallery/textures/tiles.png"
 pub const TILES_NORMAL: str = "demos/gallery/textures/tiles_normal.png"
 pub const TILES_METAL_ROUGH: str = "demos/gallery/textures/tiles_metal_rough.png"
@@ -46,7 +36,7 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     let white = math.Vec3.splat(1.0)
     let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
     let ball = assets.add_mesh(engine_render.sphere(24))?
-    let shader = assets.load_shader(SURFACE_VERT, PBR_FRAG)?
+    let shader = assets.load_shader(engine_render.SURFACE_VERT, engine_render.PBR_FRAG)?
     let tiles = assets.load_texture(TILES, .Color)?
     let tiles_normal = assets.load_texture(TILES_NORMAL, .Data)?
     let tiles_metal_rough = assets.load_texture(TILES_METAL_ROUGH, .Data)?
@@ -124,57 +114,25 @@ pub fn Gallery.step(mut g: Gallery, step_ns: u64) fails { engine_ecs.EcsError } 
     }
 }
 
-/// Draws the shadows, then the scene into `target` in linear HDR, then shows that in the window. Returns how many
-/// meshes were in view.
-priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, shadows: engine_render.Shadows, around: engine_render.Environment, specks: engine_render.ShaderHandle, smaller: engine_render.ShaderHandle, show: engine_render.ShaderHandle, target: engine_render.Target, now_ns: u64, alpha: f32) -> u64 needs { engine_render.Renderer } {
-    let aspect = target.raw.size.aspect()
-    scene.place(g.world, alpha)
-    shadows.draw(assets, g.world, mut scene, aspect)
-    engine_render.Renderer.begin_pass(target, math.Vec3.ZERO)
-    let drawn = assets.draw(g.world, mut scene, aspect)
-    around.draw(assets)
-    assets.draw_particles(g.world, scene, specks, target.raw.size, now_ns)
-    assets.shrink(smaller, target)
-    engine_render.Renderer.begin_frame(math.Vec3.ZERO)
-    assets.draw_fullscreen(show, target)
-    drawn
-}
-
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a second to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
-    let assets = engine_render.Assets.new()?
-    defer engine_render.Assets.destroy(move assets)
-    let g = Gallery.new(mut assets)?
-    let specks = assets.load_shader(PARTICLE_VERT, PARTICLE_FRAG)?
-    let smaller = assets.load_shader(FULLSCREEN_VERT, SHRINK_FRAG)?
-    let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
-    let shadows = engine_render.Shadows.new(assets.load_shader(SURFACE_VERT, DEPTH_FRAG)?)?
-    defer engine_render.Shadows.destroy(move shadows)
-    let around = engine_render.Environment.new(DUSK, assets.load_shader(SKY_VERT, SKY_FRAG)?)?
-    defer engine_render.Environment.destroy(move around)
-    let target = engine_render.Renderer.create_target(engine_render.Renderer.window_size())?
-    defer engine_render.Renderer.destroy_target(move target)
-    let scene = engine_core.Scene.new()
+    let stage = engine_render.Stage.new(DUSK)?
+    defer engine_render.Stage.destroy(move stage)
+    let g = Gallery.new(mut stage.assets)?
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
 
     if shot is .Some(path) {
         for _ in 0..STEPS_PER_SECOND { g.step(game.step_ns())? }
-        let _ = g.draw(mut scene, assets, shadows, around, specks, smaller, show, target, g.ticks * game.step_ns(), 1.0)
+        let _ = stage.draw(g.world, g.ticks * game.step_ns(), 1.0)?
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }
     while game.next() is .Some(frame) {
         for _ in 0..frame.steps { g.step(game.step_ns())? }
-        let size = engine_render.Renderer.window_size()
-        if size != target.raw.size {
-            // The new one first: if it fails, `target` is still there for its `defer` to free.
-            let fresh = engine_render.Renderer.create_target(size)?
-            engine_render.Renderer.destroy_target(std.mem.replace(mut target, move fresh))
-        }
         // Smooth between steps, like everything else that moves.
         let now_ns = g.ticks * game.step_ns() + (frame.alpha * game.step_ns().to_f32()).to_u64()
-        let _ = g.draw(mut scene, assets, shadows, around, specks, smaller, show, target, now_ns, frame.alpha)
+        let _ = stage.draw(g.world, now_ns, frame.alpha)?
         engine_render.Renderer.present()
     }
 }
