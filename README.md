@@ -24,6 +24,8 @@ and opens its window with SDL3.
   array.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
   not depend on the frame rate.
+- **Input**: keyboard and mouse, through named actions whose buttons can be changed. Every press counts
+  exactly once at any frame rate, and the mouse can be locked to turn a camera.
 - **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
   bounce. Fast things do not pass through thin walls. There are ray casts, overlap queries, collision
   layers, triggers, and events for when things begin and stop touching.
@@ -43,11 +45,21 @@ Run these from the project folder, because the demos load their shaders and text
 blood run gallery.main             # the first picture: materials, lights, shadows, fog
 blood run marbles.main             # the second: up to 800 marbles falling down stairs
 blood run cube.main                # a spinning cube with one simple shader
-blood run starter.main             # a ball on a floor: the least a game needs
+blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run --release marbles.main   # any of them, optimised
 ```
 
 Press Esc or close the window to quit.
+
+In the marbles demo you can take the camera and throw marbles yourself:
+
+| Do this | With |
+|---|---|
+| Take the mouse, then throw a marble | Left click (F throws too) |
+| Look around | Mouse, once it is taken |
+| Move | W A S D or the arrow keys, faster with Shift |
+| Go up, down | E or Space, Q or Ctrl |
+| Give the mouse back, then quit | Esc, Esc again |
 
 To save one frame as a PNG instead of opening a window:
 

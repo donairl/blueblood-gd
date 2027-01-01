@@ -98,6 +98,14 @@ pub struct Controls {
     priv released: Vec<Button> = []
 }
 
+/// What a step sees when `events` have just happened, or nothing with `[]`. For tests of a game's rules.
+pub fn Controls.after(events: [InputEvent]) -> Controls {
+    let c = Controls {}
+    let _ = take_events(mut c, events)
+    c.begin_step()
+    c
+}
+
 /// Takes in one frame's events. Returns false if the player wants to leave.
 priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
     c.moved = math.Vec2 {}

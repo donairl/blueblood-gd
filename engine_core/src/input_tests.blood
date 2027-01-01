@@ -59,6 +59,7 @@ test "a key that repeats is one press, and losing the window lets go" {
 }
 
 test "the mouse's way is for the frame and the wheel for the step" {
+    assert Controls.after([InputEvent.Scrolled { by: 2.0 }, InputEvent.Moved { by: math.Vec2.new(1.0, 0.0) }]).moved.x == 1.0
     let c = Controls {}
     let _ = take_events(mut c, [InputEvent.Moved { by: math.Vec2.new(3.0, -1.0) }, InputEvent.Scrolled { by: 1.0 }, InputEvent.Moved { by: math.Vec2.new(2.0, 5.0) }])
     assert c.moved == math.Vec2.new(5.0, 4.0) && c.scrolled == 0.0

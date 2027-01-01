@@ -13,7 +13,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
 ## Work in this order
 
 1. Read the nearest example: `demos/starter` (the least a game needs), `demos/gallery` (textures, lamps, fog,
-   particles), `demos/marbles` (meshes, triggers, own shader). To start a game, follow `docs/new-project.md`.
+   particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies). To start a game, follow `docs/new-project.md`.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -104,6 +104,40 @@ pub fn step(mut w: engine_ecs.World, mut p: engine_physics.Physics, door: engine
   enough, and the physics forgets the body in the next step.
 - Game rules go in the fixed step. Using the frame's own time makes the game depend on the frame rate.
 
+Keys and mouse buttons. A game names its own actions and never asks for a key in its rules:
+
+```blood
+@derive(Copy, Eq)
+pub enum Action { Left, Right, Jump }
+
+pub fn default_keys() -> engine_core.Bindings<Action> {
+    engine_core.Bindings { all: [
+        engine_core.Binding { action: Action.Left, button: engine_core.Button.A }
+        engine_core.Binding { action: Action.Right, button: engine_core.Button.D }
+        engine_core.Binding { action: Action.Jump, button: engine_core.Button.SPACE }
+        engine_core.Binding { action: Action.Jump, button: engine_core.Button.MOUSE_RIGHT }
+    ].to_vec() }
+}
+
+pub fn steer(mut p: engine_physics.Physics, hero: engine_ecs.Entity, keys: engine_core.Bindings<Action>, input: engine_core.Controls) fails { engine_physics.PhysicsError } {
+    let .Some(speed) = p.speed(hero) else { return }
+    speed.velocity.x = 4.0 * keys.axis(input, .Left, .Right)
+    if keys.pressed(input, .Jump) { speed.velocity.y = 5.0 }
+    p.set_speed(hero, speed)?
+}
+```
+
+- The loop is `for _ in 0..frame.steps { game.input.begin_step(); ..step(game.input, ..) }`. Without `begin_step`
+  no button is ever seen.
+- `pressed` and `released` are true in one step, `held` for as long as the button is down.
+- Mouse motion, `game.input.moved`, is per frame: read it once, before the steps, and turn the camera with
+  `World.face`, which does not wait for the next step. `Input.lock_mouse(true)` hides the cursor. See `look` in
+  `demos/marbles/src/player.blood`.
+- Escape quits by itself. Set `game.input.escape_quits = false` while it has to do something else.
+- `keys.rebind(action, button)` changes a button and refuses one that is taken.
+- In tests, `engine_core.Controls.after([..events..])` is a step in which these just happened, and the layer
+  `engine_core.Input.Script(frames)` plays events to a whole loop.
+
 Aim a light or a camera. Both look along their own -Z:
 
 ```blood
@@ -193,7 +227,7 @@ includes `surface.glsl` for the lights and shadows. `demos/marbles/shaders/glass
 
 ## What is missing
 
-There is no keyboard, mouse or gamepad input (`InputState` only has `quit`), no sound, text, model files, skeletal
-animation or joints, and resting bodies never sleep. Say so, rather than calling something that is not there.
+There is no gamepad input, cursor position, sound, text, model files, skeletal animation or joints, and resting
+bodies never sleep. Say so, rather than calling something that is not there.
 
 Reflections show only what is on the screen. Transparent surfaces are not sorted or blended.

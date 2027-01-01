@@ -1,7 +1,7 @@
 # Start a game of your own
 
 [`demos/starter`](../demos/starter/src/starter.blood) is the smallest program that uses the whole engine:
-a window, a camera, the sun, and a ball that falls on a floor. Copy it and change it.
+a window, a camera, the sun, and a ball on a floor that jumps when you press Space. Copy it and change it.
 
 You need what the [readme](../README.md#requirements) lists. Check that `blood run starter.main` opens a
 window before you go on.
@@ -78,6 +78,8 @@ Other agents can be told to read that file.
 | To do this | Look at |
 |---|---|
 | Put something in the world | `Game.new`: `world.spawn`, then `set_mesh`, `set_lamp`, `set_particles` and so on |
+| Read a key or a mouse button | An `Action` of your own, its button in `Game.new`, and `g.keys.pressed(input, ..)` or `held` in `Game.step` |
+| Turn a camera with the mouse | `input.moved`, once per frame, and `Input.lock_mouse(true)`, as `demos/marbles/src/player.blood` does |
 | Move something or add a rule | `Game.step`, between `world.begin_step()` and `physics.step(..)` |
 | Make something fall and collide | `physics.set_body` with a `mass`; without one it stays where you put it |
 | Know what touched what | `physics.events()`, after `physics.step(..)` |
@@ -88,15 +90,16 @@ Other agents can be told to read that file.
 | Give a surface a shader of its own | `stage.assets.load_shader(..)`, as `demos/marbles` does for glass |
 
 [`demos/gallery`](../demos/gallery/src/scene.blood) shows textures, lamps, fog and particles, and
-[`demos/marbles`](../demos/marbles/src/scene.blood) shows triangle meshes, triggers, taking things away and a shader of its own.
+[`demos/marbles`](../demos/marbles/src/scene.blood) shows triangle meshes, triggers, taking things away, a shader of its own and
+a camera the player flies.
 
 Change things in `Game.step`, not in the drawing loop. It always runs 60 times per second of game time, so
 the game plays the same on slow and fast computers, and the engine smooths the motion between steps.
 
 ## What is missing
 
-The engine only tells a game when to quit. There is no keyboard, mouse or gamepad input yet, and no sound,
-text or model files.
+There is no gamepad input yet, and no sound, text or model files. The engine does not save changed buttons to
+a file: `bindings.all` has what to write there.
 
 ## If it does not start
 
