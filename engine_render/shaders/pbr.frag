@@ -1,6 +1,7 @@
 #version 450 core
 
-// Metallic-roughness surfaces under one directional light, with glTF's texture conventions.
+// Metallic-roughness surfaces lit by a sun and lamps, with glTF's texture conventions and
+// lamp falloff.
 
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_color;
@@ -12,6 +13,7 @@ layout(binding = 1) uniform sampler2D u_normal;      // tangent space, +Y toward
 layout(binding = 2) uniform sampler2D u_metal_rough; // G: roughness, B: metallic
 
 layout(binding = 3) uniform sampler2DArrayShadow u_sun_shadow;
+layout(binding = 4) uniform sampler2DArrayShadow u_lamp_shadows;
 
 layout(std140, binding = 0) uniform Frame {
     mat4 view_proj;
@@ -34,7 +36,24 @@ layout(std140, binding = 2) uniform Shadows {
     mat4 sun[4];     // world space to each map, nearest first
     vec4 sun_texels; // the size of a texel of each in the world
     int cascades;    // how many of them to use
+    int lamp_maps;   // how many of these are drawn
+    mat4 lamps[16];  // world space to each lamp map
 } shadows;
+
+struct Lamp {
+    vec3 position;
+    float range;
+    vec3 color; // what a white surface facing it from a distance of 1 reflects
+    float cone_scale;
+    vec3 direction; // unit, along the beam
+    float cone_offset;
+    int map; // -1 for none
+};
+
+layout(std140, binding = 3) uniform Lamps {
+    Lamp lamps[16];
+    int lamp_count;
+};
 
 layout(location = 0) out vec4 out_color; // linear HDR
 
@@ -59,22 +78,26 @@ vec3 mapped_normal() {
 }
 
 // The lit share of the 3 x 3 texels around `at`, which spans -1 to 1 in the map.
-float lit_share(int layer, vec3 at) {
+float lit_share(sampler2DArrayShadow maps, int layer, vec3 at) {
     vec3 p = at * 0.5 + 0.5;
-    float texel = 1.0 / float(textureSize(u_sun_shadow, 0).x);
+    float texel = 1.0 / float(textureSize(maps, 0).x);
     float lit = 0.0;
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)
-            lit += texture(u_sun_shadow, vec4(p.xy + vec2(x, y) * texel, layer, p.z));
+            lit += texture(maps, vec4(p.xy + vec2(x, y) * texel, layer, p.z));
     return lit / 9.0;
 }
 
-// Where the point `v_world` is in map `layer`, moved off the surface just far enough that the filter
-// does not find the surface itself: further the more the light grazes it.
+// The point to look up for `v_world`, in a map that looks along `axis` with texels this big here. It is
+// off the surface just far enough that the filter does not find the surface itself: further the more
+// edge-on the map sees it.
+vec3 off_surface(vec3 n, vec3 axis, float texel) {
+    float facing = dot(n, axis);
+    return v_world + n * texel * (0.3 + 2.8 * sqrt(max(1.0 - facing * facing, 0.0)));
+}
+
 vec3 in_sun_map(int layer, vec3 n) {
-    float facing = dot(n, frame.to_light);
-    float away = (0.3 + 2.8 * sqrt(max(1.0 - facing * facing, 0.0))) * shadows.sun_texels[layer];
-    return (shadows.sun[layer] * vec4(v_world + n * away, 1.0)).xyz;
+    return (shadows.sun[layer] * vec4(off_surface(n, frame.to_light, shadows.sun_texels[layer]), 1.0)).xyz;
 }
 
 // How much of the sun reaches this point of a surface facing `n`.
@@ -87,10 +110,47 @@ float sunlight(vec3 n) {
         // Blend into the next map, or out of the last one, so there is no seam.
         float fade = smoothstep(0.9 * limit, limit, edge);
         float beyond = 1.0;
-        if (fade > 0.0 && i + 1 < shadows.cascades) beyond = lit_share(i + 1, in_sun_map(i + 1, n));
-        return mix(lit_share(i, at), beyond, fade);
+        if (fade > 0.0 && i + 1 < shadows.cascades) beyond = lit_share(u_sun_shadow, i + 1, in_sun_map(i + 1, n));
+        return mix(lit_share(u_sun_shadow, i, at), beyond, fade);
     }
     return 1.0;
+}
+
+// How much of a lamp reaches this point past the things in its map.
+float lamplight(int map, vec3 n) {
+    if (map < 0 || map >= shadows.lamp_maps) return 1.0;
+    mat4 m = shadows.lamps[map];
+    vec3 axis = vec3(m[0][3], m[1][3], m[2][3]); // the way the map looks
+    float spread = 1.0 / length(vec3(m[0][0], m[1][0], m[2][0])); // its half-width at a depth of 1
+    float depth = (m * vec4(v_world, 1.0)).w;
+    float texel = 2.0 * depth * spread / float(textureSize(u_lamp_shadows, 0).x);
+    vec4 at = m * vec4(off_surface(n, axis, texel), 1.0);
+    return lit_share(u_lamp_shadows, map, at.xyz / at.w);
+}
+
+struct Surface {
+    vec3 normal;
+    vec3 to_eye;
+    vec3 diffuse;
+    vec3 f0;
+    float a2; // roughness to the fourth power
+};
+
+// What the surface reflects of white light from `l`, as strong as `Light` and `Lamp` colours mean it:
+// those already have pi in them, so diffuse is not divided by it and the highlight gains it.
+vec3 reflected(Surface s, vec3 l) {
+    vec3 h = normalize(l + s.to_eye);
+    float n_l = max(dot(s.normal, l), 0.0);
+    float n_v = max(dot(s.normal, s.to_eye), 1e-4);
+    float n_h = max(dot(s.normal, h), 0.0);
+    float v_h = max(dot(s.to_eye, h), 0.0);
+
+    // Cook-Torrance: GGX facets, height-correlated Smith masking and Schlick's Fresnel.
+    float spread = n_h * n_h * (s.a2 - 1.0) + 1.0;
+    float facets = s.a2 / (PI * spread * spread);
+    float masking = 0.5 / (n_l * sqrt(n_v * n_v * (1.0 - s.a2) + s.a2) + n_v * sqrt(n_l * n_l * (1.0 - s.a2) + s.a2));
+    vec3 fresnel = s.f0 + (1.0 - s.f0) * pow(1.0 - v_h, 5.0);
+    return (s.diffuse * (1.0 - fresnel) + PI * facets * masking * fresnel) * n_l;
 }
 
 void main() {
@@ -100,28 +160,27 @@ void main() {
     // Below this, highlights are too small for the screen and for 32-bit floats.
     float roughness = max(metal_rough.g * object.roughness, 0.045);
 
-    vec3 n = mapped_normal();
-    vec3 v = normalize(frame.eye - v_world);
-    vec3 l = frame.to_light;
-    vec3 h = normalize(l + v);
-    float n_l = max(dot(n, l), 0.0);
-    float n_v = max(dot(n, v), 1e-4);
-    float n_h = max(dot(n, h), 0.0);
-    float v_h = max(dot(v, h), 0.0);
+    Surface s;
+    s.normal = mapped_normal();
+    s.to_eye = normalize(frame.eye - v_world);
+    s.diffuse = albedo * (1.0 - metallic);
+    s.f0 = mix(vec3(0.04), albedo, metallic);
+    s.a2 = roughness * roughness * roughness * roughness;
+    vec3 flat_normal = normalize(v_normal);
 
-    vec3 diffuse = albedo * (1.0 - metallic);
-    vec3 f0 = mix(vec3(0.04), albedo, metallic);
-
-    // Cook-Torrance: GGX facets, height-correlated Smith masking and Schlick's Fresnel.
-    float a2 = roughness * roughness * roughness * roughness;
-    float spread = n_h * n_h * (a2 - 1.0) + 1.0;
-    float facets = a2 / (PI * spread * spread);
-    float masking = 0.5 / (n_l * sqrt(n_v * n_v * (1.0 - a2) + a2) + n_v * sqrt(n_l * n_l * (1.0 - a2) + a2));
-    vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - v_h, 5.0);
-
-    // `light_color` already has pi in it, so diffuse is not divided by it and the highlight gains it.
-    vec3 direct = (diffuse * (1.0 - fresnel) + PI * facets * masking * fresnel) * frame.light_color * n_l * sunlight(normalize(v_normal));
     // ponytail: the same light from everywhere; image-based lighting replaces it.
-    vec3 ambient = (diffuse + f0) * frame.light_color * frame.ambient;
-    out_color = vec4(direct + ambient + object.emissive, 1.0);
+    vec3 color = object.emissive + (s.diffuse + s.f0) * frame.light_color * frame.ambient;
+    color += reflected(s, frame.to_light) * frame.light_color * sunlight(flat_normal);
+
+    for (int i = 0; i < lamp_count; i++) {
+        vec3 to_lamp = lamps[i].position - v_world;
+        float d2 = max(dot(to_lamp, to_lamp), 1e-4);
+        vec3 l = to_lamp / sqrt(d2);
+        float reach = d2 / (lamps[i].range * lamps[i].range);
+        float cone = clamp(dot(-l, lamps[i].direction) * lamps[i].cone_scale + lamps[i].cone_offset, 0.0, 1.0);
+        float strength = max(1.0 - reach * reach, 0.0) / d2 * cone * cone;
+        if (strength == 0.0 || dot(s.normal, l) <= 0.0) continue;
+        color += reflected(s, l) * lamps[i].color * strength * lamplight(lamps[i].map, flat_normal);
+    }
+    out_color = vec4(color, 1.0);
 }

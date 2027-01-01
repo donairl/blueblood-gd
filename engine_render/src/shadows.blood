@@ -3,35 +3,58 @@ namespace engine_render
 /// Texels along each side of each of the sun's maps.
 priv const SUN_SIDE: Extent = 2048
 
+/// And along each side of each lamp's.
+priv const LAMP_SIDE: Extent = 1024
+
 /// The shadows of a scene's lights. Linear, so it must end in `Shadows.destroy`.
-pub linear struct Shadows { priv sun: ShadowMap, priv shader: ShaderHandle }
+pub linear struct Shadows { priv sun: ShadowMap, priv lamps: ShadowMap, priv shader: ShaderHandle }
 
 /// `shader` draws the casters: `surface.vert` with `depth.frag`.
 pub fn Shadows.new(shader: ShaderHandle) -> Shadows needs { Renderer } fails { RenderError } {
-    Shadows { sun: Renderer.create_shadow_map(SUN_SIDE, 4)?, shader }
+    let sun = Renderer.create_shadow_map(SUN_SIDE, 4)?
+    errdefer Renderer.destroy_shadow_map(move sun)
+    let lamps = Renderer.create_shadow_map(LAMP_SIDE, Layers(engine_core.LAMP_MAPS))?
+    Shadows { sun, lamps, shader }
 }
 
 pub fn Shadows.destroy(move s: Shadows) needs { Renderer } {
-    let Shadows { sun, .. } = move s
+    let Shadows { sun, lamps, .. } = move s
     Renderer.destroy_shadow_map(move sun)
+    Renderer.destroy_shadow_map(move lamps)
 }
 
 /// Draws the shadows that the world's camera can see, for the passes after it. Call `scene.place`
 /// first, and `begin_frame` or `begin_pass` before drawing anything else.
 pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) needs { Renderer } {
     let params = ShadowParams {}
-    if scene.view(w, aspect) is .Some(view) && view.light.color != math.Vec3.ZERO {
-        let lens = engine_math.Lens { far: std.f32.min(view.lens.far, view.light.shadow_distance), ..view.lens }
-        for i in 0..engine_math.CASCADES {
-            let c = lens.cascade(engine_math.CascadeIndex(i), view.to_light, SUN_SIDE)
-            params.sun[i] = c.view_proj
-            params.sun_texels[i] = c.texel
-            Renderer.begin_shadow_pass(s.sun, i.to_u32())
-            draw_depth(a, w, mut scene, c.view_proj, s.shader)
-        }
-        params.cascades = engine_math.CASCADES.to_i32()
+    if scene.view(w, aspect) is .Some(view) {
+        if view.light.color != math.Vec3.ZERO { s.draw_sun(a, w, mut scene, view, mut params) }
+        s.draw_lamps(a, w, mut scene, view, mut params)
     }
-    Renderer.set_shadows(params, s.sun)
+    Renderer.set_shadows(params, s.sun, s.lamps)
+}
+
+priv fn Shadows.draw_sun(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view: engine_core.View, mut params: ShadowParams) needs { Renderer } {
+    let lens = engine_math.Lens { far: std.f32.min(view.lens.far, view.light.shadow_distance), ..view.lens }
+    for i in 0..engine_math.CASCADES {
+        let c = lens.cascade(engine_math.CascadeIndex(i), view.to_light, SUN_SIDE)
+        params.sun[i] = c.view_proj
+        params.sun_texels[i] = c.texel
+        Renderer.begin_shadow_pass(s.sun, i.to_u32())
+        draw_depth(a, w, mut scene, c.view_proj, s.shader)
+    }
+    params.cascades = engine_math.CASCADES.to_i32()
+}
+
+priv fn Shadows.draw_lamps(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view: engine_core.View, mut params: ShadowParams) needs { Renderer } {
+    let maps: Vec<math.Mat4> = []
+    for l in scene.find_lamps(w, view) { if l.map is .Some(_) { maps.push(l.view_proj(LAMP_SIDE)) } }
+    for i in 0..maps.len() {
+        params.lamps[i] = maps[i]
+        Renderer.begin_shadow_pass(s.lamps, i.to_u32())
+        draw_depth(a, w, mut scene, maps[i], s.shader)
+    }
+    params.lamp_maps = maps.len().to_i32()
 }
 
 /// Draws everything that can cast a shadow into the map `view_proj` leads to.

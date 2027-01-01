@@ -31,7 +31,9 @@ test "things out of view still cast shadows, and without a sun there are none" {
         for d in HeadlessStats.drawn() {
             // `WHITE` and `FLAT` are 1 and 2, the mesh 3 and its own shader 4.
             assert d.mesh == 3 && d.shader == 5
-            if d.shadow is .Some(layer) { layers.push(layer) }
+            let .Some((map, layer)) = d.shadow else { assert false; return }
+            assert map == 6
+            layers.push(layer)
         }
         assert layers == [1u32, 1u32, 2u32, 2u32, 3u32, 3u32].to_vec()
         let .Some(p) = HeadlessStats.shadows() else { assert false; return }
@@ -51,5 +53,49 @@ test "things out of view still cast shadows, and without a sun there are none" {
         shadows.draw(a, w, mut scene, 1.0)
         let .Some(none) = HeadlessStats.shadows() else { assert false; return }
         assert none.cascades == 0 && HeadlessStats.stats().shadow_passes == 4
+    }
+}
+
+test "a lamp's map shows what its beam covers, and its light reaches the shaders" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let mesh = a.add_mesh(box())?
+        let material = a.add_material(Material { shader: a.load_shader("/s.vert", "/s.frag")? })
+        let shadows = Shadows.new(a.load_shader("/s.vert", "/s.frag")?)?
+        defer Shadows.destroy(move shadows)
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 9.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        for x in [0.0f32, 3.0f32] {
+            let e = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(x, 0.0, 0.0) })?
+            w.set_mesh(e, mesh, material)?
+        }
+        let place = math.Vec3.new(0.0, 0.0, 4.0)
+        let lamp = w.spawn(engine_ecs.Transform { translation: place })?
+        let beam = engine_ecs.Beam.Spot { inner: engine_ecs.ConeAngle(0.2), outer: engine_ecs.ConeAngle(0.3) }
+        w.set_lamp(lamp, engine_ecs.Lamp { color: RED, beam })?
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        let s = HeadlessStats.stats()
+        // No sun, so only the lamp's map is drawn, and only the box in its beam.
+        assert s.shadow_passes == 1 && s.shadow_draws == 1
+        // The sun's map is 6 and the lamps' 7.
+        assert HeadlessStats.drawn()[0].shadow == .Some((7u32, 0u32))
+        let .Some(p) = HeadlessStats.shadows() else { assert false; return }
+        assert p.cascades == 0 && p.lamp_maps == 1
+        let middle = p.lamps[0].mul_vec4(math.Vec4.new(0.0, 0.0, 0.0, 1.0))
+        assert middle.x == 0.0 && middle.y == 0.0 && (middle.w - 4.0).abs() < 0.0001
+
+        Renderer.begin_frame(math.Vec3.ZERO)
+        assert a.draw(w, mut scene, 1.0) == 2
+        let .Some(l) = HeadlessStats.lamps() else { assert false; return }
+        let first = l.lamps[0]
+        assert l.count == 1 && first.map == 0 && first.position == place && first.color == RED && first.range == 10.0
+        // Full at the inner angle, nothing at the outer one.
+        assert (std.f32.cos(0.2) * first.cone_scale + first.cone_offset - 1.0).abs() < 0.001
+        assert (std.f32.cos(0.3) * first.cone_scale + first.cone_offset).abs() < 0.001
     }
 }

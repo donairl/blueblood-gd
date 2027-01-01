@@ -19,6 +19,7 @@ pub extern service Gl {
     fn buffer_write_frame(buffer: u32, offset: i64, size: i64, data: engine_render.FrameParams) = "glNamedBufferSubData"
     fn buffer_write_object(buffer: u32, offset: i64, size: i64, data: engine_render.ObjectParams) = "glNamedBufferSubData"
     fn buffer_write_shadows(buffer: u32, offset: i64, size: i64, data: engine_render.ShadowParams) = "glNamedBufferSubData"
+    fn buffer_write_lamps(buffer: u32, offset: i64, size: i64, data: engine_render.LampList) = "glNamedBufferSubData"
     fn bind_buffer_base(target: u32, index: u32, buffer: u32) = "glBindBufferBase"
 
     fn create_vertex_arrays(n: i32, mut id: u32) = "glCreateVertexArrays"
@@ -118,7 +119,8 @@ priv const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
 priv const TARGET_SAMPLES: i32 = 4
 priv const FRAME_BYTES: i64 = 112
 priv const OBJECT_BYTES: i64 = 96
-priv const SHADOW_BYTES: i64 = 288
+priv const SHADOW_BYTES: i64 = 1312
+priv const LAMP_BYTES: i64 = 1040
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
@@ -130,28 +132,32 @@ priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
 /// Objects every draw uses: the uniform blocks, and the empty vertex array that core GL wants
 /// bound for draws without vertex data.
 @derive(Copy)
-priv struct Common { frame: u32, object: u32, shadows: u32, no_vertices: u32 }
+priv struct Common { frame: u32, object: u32, shadows: u32, lamps: u32, no_vertices: u32 }
 
 priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError } {
-    let c = Common { frame: 0, object: 0, shadows: 0, no_vertices: 0 }
+    let c = Common { frame: 0, object: 0, shadows: 0, lamps: 0, no_vertices: 0 }
     Gl.create_buffers(1, mut c.frame)
     Gl.create_buffers(1, mut c.object)
     Gl.create_buffers(1, mut c.shadows)
+    Gl.create_buffers(1, mut c.lamps)
     Gl.create_vertex_arrays(1, mut c.no_vertices)
     errdefer destroy_common(c)
     Gl.buffer_storage(c.frame, FRAME_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_storage(c.object, OBJECT_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_storage(c.shadows, SHADOW_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_write_shadows(c.shadows, 0, SHADOW_BYTES, engine_render.ShadowParams {})
+    Gl.buffer_storage(c.lamps, LAMP_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.buffer_write_lamps(c.lamps, 0, LAMP_BYTES, engine_render.LampList {})
     Gl.bind_buffer_base(UNIFORM_BUFFER, 0, c.frame)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 1, c.object)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 2, c.shadows)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 3, c.lamps)
     check_gl("uniform buffers")?
     c
 }
 
 priv fn destroy_common(c: Common) needs { Gl } {
-    Gl.delete_buffers(3, [c.frame, c.object, c.shadows])
+    Gl.delete_buffers(4, [c.frame, c.object, c.shadows, c.lamps])
     Gl.delete_vertex_arrays(1, [c.no_vertices])
 }
 

@@ -77,7 +77,7 @@ priv fn assert_agrees(w: World, model: [Expected], dead: [Entity]) {
         assert i is .Some(_)
         if i is .Some(k) { assert w.motions()[k].current.translation.x == m.x }
         if m.lit { lights += 1 }
-        assert w.lights().index_of(m.entity).is_some() == m.lit
+        assert w.lights().index_of(m.entity).is_some() == m.lit && w.lamps().index_of(m.entity).is_some() == m.lit
         let found = w.meshes().index_of(m.entity)
         assert found.is_some() == m.mesh.is_some()
         if found is .Some(k) {
@@ -88,8 +88,8 @@ priv fn assert_agrees(w: World, model: [Expected], dead: [Entity]) {
             assert m.mesh == .Some(w.materials().items()[k].index)
         }
     }
-    assert w.meshes().len() == meshes && w.materials().len() == meshes && w.lights().len() == lights
-    for e in dead { assert !w.contains(e) && w.meshes().index_of(e) is .None && w.lights().index_of(e) is .None }
+    assert w.meshes().len() == meshes && w.materials().len() == meshes && w.lights().len() == lights && w.lamps().len() == lights
+    for e in dead { assert !w.contains(e) && w.meshes().index_of(e) is .None && w.lights().index_of(e) is .None && w.lamps().index_of(e) is .None }
 }
 
 test "any run of edits matches a plain list" (seed: u64, mut t: std.Tape) {
@@ -117,6 +117,7 @@ test "any run of edits matches a plain list" (seed: u64, mut t: std.Tape) {
                 model[k].mesh = .Some(step)
             } else {
                 w.set_light(e, Light {})?
+                w.set_lamp(e, Lamp { color: math.Vec3.ZERO, beam: Beam.Spot { inner: ConeAngle(0.1), outer: ConeAngle(0.2) } })?
                 model[k].lit = true
             }
         }

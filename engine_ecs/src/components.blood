@@ -33,6 +33,26 @@ pub struct Light {
     pub shadow_distance: Distance = 50.0
 }
 
+/// Radians from the middle of a cone to its edge.
+pub type ConeAngle = f32 where self > 0.0 && self < 1.5
+
+/// Where a lamp shines.
+@derive(Copy, Eq)
+pub enum Beam {
+    /// In a cone along its entity's -Z axis: fully within `inner` radians of it, fading out by `outer`.
+    Spot { inner: ConeAngle, outer: ConeAngle }
+}
+
+/// Light from its entity's place, dimming with the square of the distance and gone at `range`.
+@derive(Copy, Eq)
+pub struct Lamp {
+    /// What a white surface facing it from a distance of 1 reflects.
+    pub color: math.Vec3
+    pub beam: Beam
+    pub range: Distance = 10.0
+    pub shadows: bool = true
+}
+
 /// Vertical field of view in radians.
 pub type FovY = f32 where self > 0.0 && self < 3.1
 

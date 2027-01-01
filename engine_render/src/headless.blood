@@ -16,8 +16,8 @@ pub struct Stats {
 /// One `Renderer.draw`. Resources are named by the order they were created in, from 1.
 @derive(Copy, Eq)
 pub struct DrawCall {
-    /// The layer of a shadow map it went into, if any.
-    pub shadow: Option<u32>
+    /// The shadow map and its layer that it went into, if any.
+    pub shadow: Option<(u32, u32)>
     pub mesh: u32
     pub shader: u32
     pub albedo: u32
@@ -38,14 +38,16 @@ pub service HeadlessStats {
     fn frame() -> Option<FrameParams>;
     /// What `set_shadows` was last given.
     fn shadows() -> Option<ShadowParams>;
+    /// What `set_lamps` was last given.
+    fn lamps() -> Option<LampList>;
     /// Changes what `window_size` reports, as if the user had resized the window.
     fn resize(size: Size);
 }
 
-priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, shadow: Option<u32> }
+priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, lamps: Option<LampList>, shadow: Option<(u32, u32)> }
 
 priv fn new_headless(size: Size, fail_at: u64) -> std.sync.Shared<std.sync.Mutex<Headless>> {
-    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, shadow: .None })
+    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, lamps: .None, shadow: .None })
 }
 
 /// Counts one more resource and names it, or fails if it is the unlucky one.
@@ -113,11 +115,12 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn begin_shadow_pass(map: ShadowMap, layer: u32) {
         st.with_mutex { mut h =>
             h.stats.shadow_passes += 1
-            h.shadow = .Some(layer)
+            h.shadow = .Some((map.raw.texture, layer))
         }
     }
     fn set_frame(params: FrameParams) { st.with_mutex { mut h => h.frame = .Some(params.clone()) } }
-    fn set_shadows(params: ShadowParams, sun: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
+    fn set_lamps(params: LampList) { st.with_mutex { mut h => h.lamps = .Some(params.clone()) } }
+    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams) {
         st.with_mutex { mut h =>
             if h.shadow is .Some(_) { h.stats.shadow_draws += 1 } else { h.stats.draws += 1 }
@@ -154,5 +157,6 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn drawn() -> Vec<DrawCall> { st.with_mutex { mut h => h.calls.clone() } }
     fn frame() -> Option<FrameParams> { st.with_mutex { mut h => h.frame.clone() } }
     fn shadows() -> Option<ShadowParams> { st.with_mutex { mut h => h.shadows.clone() } }
+    fn lamps() -> Option<LampList> { st.with_mutex { mut h => h.lamps.clone() } }
     fn resize(size: Size) { st.with_mutex { mut h => h.size = size } }
 }

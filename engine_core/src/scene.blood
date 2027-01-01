@@ -14,6 +14,30 @@ pub struct View {
     pub light: engine_ecs.Light
 }
 
+/// Most lamps that can light one view.
+pub const MAX_LAMPS: u64 = 16
+
+/// How many shadow maps they share.
+pub const LAMP_MAPS: u32 = 16
+
+/// A lamp whose light may reach something in view.
+@derive(Copy)
+pub struct PlacedLamp {
+    pub position: math.Vec3
+    /// Unit vector along the beam.
+    pub direction: math.Vec3
+    pub lamp: engine_ecs.Lamp
+    /// Its shadow map, unless it casts none or they ran out.
+    pub map: Option<u32>
+}
+
+/// World space to the lamp's shadow map of `side` texels.
+pub fn PlacedLamp.view_proj(l: PlacedLamp, side: u32) -> math.Mat4 {
+    match l.lamp.beam {
+        .Spot { outer, .. } => engine_math.lamp_view(l.position, l.direction, outer, l.lamp.range, side)
+    }
+}
+
 /// Turns a `World` into a list of things to draw. It keeps its buffers, so reuse one `Scene` for
 /// every frame.
 pub struct Scene {
@@ -24,10 +48,11 @@ pub struct Scene {
     priv spheres: engine_math.Spheres
     priv visible: Vec<u32>
     priv draws: Vec<DrawItem>
+    priv lamps: Vec<PlacedLamp>
 }
 
 pub fn Scene.new() -> Scene {
-    Scene { worlds: [], placed: [], path: [], spheres: engine_math.Spheres.new(), visible: [], draws: [] }
+    Scene { worlds: [], placed: [], path: [], spheres: engine_math.Spheres.new(), visible: [], draws: [], lamps: [] }
 }
 
 /// Works out every entity's world transform, `alpha` of the way through the current step.
@@ -106,4 +131,31 @@ pub fn Scene.cull(mut s: Scene, w: engine_ecs.World, frustum: engine_math.Frustu
         s.draws.push(DrawItem { mesh: meshes[i], material: w.materials().items()[i], entity: owners[i] })
     }
     s.draws
+}
+
+/// Lists the lamps that matter to `view`, nearest the camera first: at most `MAX_LAMPS`, and the
+/// first of them get the shadow maps. Uses the world transforms of the last `place`.
+// ponytail: past the limits, lamps and shadows pop as the camera moves; fade them by rank if it shows.
+pub fn Scene.find_lamps(mut s: Scene, w: engine_ecs.World, view: View) -> [PlacedLamp] from { s } {
+    let all = w.lamps().items()
+    let owners = w.lamps().owners()
+    let eye = view.lens.eye.translation
+    let frustum = engine_math.Frustum.from_view_proj_no(view.view_proj)
+    s.lamps.clear()
+    for i in 0..all.len() {
+        let at = s.world_of(w, owners[i]) ?? math.Transform.IDENTITY
+        if !frustum.intersects_sphere(at.translation, all[i].range) { continue }
+        s.lamps.push(PlacedLamp { position: at.translation, direction: at.z_axis.neg().normalize_or_zero(), lamp: all[i], map: .None })
+    }
+    // The bits of a float that is not negative sort like the float.
+    s.lamps.sort_unstable_by { a, b => a.position.distance(eye).to_bits().cmp(b.position.distance(eye).to_bits()) }
+    s.lamps.truncate(MAX_LAMPS)
+    let next: u32 = 0
+    for l in mut s.lamps {
+        if l.lamp.shadows && next < LAMP_MAPS {
+            l.map = .Some(next)
+            next += 1
+        }
+    }
+    s.lamps
 }

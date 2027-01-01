@@ -146,8 +146,33 @@ pub struct ShadowParams {
     pub sun_texels: [f32; 4] = [0.0; 4]
     /// How many of them to use: 0 means the sun casts no shadows.
     pub cascades: i32 = 0
+    /// How many lamp maps are drawn.
+    pub lamp_maps: i32 = 0
+    pub pad: [i32; 2] = [0; 2]
+    /// World space to each of the lamps' maps.
+    pub lamps: [math.Mat4; 16] = [math.Mat4.IDENTITY; 16]
+}
+
+/// One lamp, as shaders see it.
+@repr(C)
+@derive(Copy)
+pub struct LampParams {
+    pub position: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub range: f32 = 1.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The beam's strength is the cosine of the angle from its middle, times this, plus
+    /// `cone_offset`, kept between 0 and 1 and squared.
+    pub cone_scale: f32 = 0.0
+    pub direction: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub cone_offset: f32 = 1.0
+    /// Its shadow map, or -1.
+    pub map: i32 = -1
     pub pad: [i32; 3] = [0; 3]
 }
+
+/// The lamps lighting a pass. The layout is the `Lamps` uniform block's (std140).
+@repr(C)
+pub struct LampList { pub lamps: [LampParams; 16] = [LampParams {}; 16], pub count: i32 = 0, pub pad: [i32; 3] = [0; 3] }
 
 /// Every op after `begin_frame`, `begin_pass` or `begin_shadow_pass` applies to that pass, until the next one begins.
 pub service Renderer {
@@ -174,9 +199,10 @@ pub service Renderer {
     /// reaches still cast shadows.
     fn begin_shadow_pass(map: ShadowMap, layer: u32);
     fn set_frame(params: FrameParams);
-    /// Gives shaders `sun` as texture unit 3, until the next call. Before the first, `ShadowParams {}`
-    /// holds.
-    fn set_shadows(params: ShadowParams, sun: ShadowMap);
+    fn set_lamps(params: LampList);
+    /// Gives shaders `sun` and `lamps` as texture units 3 and 4, until the next call. Before the
+    /// first, `ShadowParams {}` holds.
+    fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap);
     /// The textures are units 0, 1 and 2, in order.
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams);
     /// Runs `shader` once for every pixel of the pass, with `source`'s picture as texture unit 0. The

@@ -23,6 +23,11 @@ pub struct Cascade {
     pub texel: f32
 }
 
+/// A direction that is never nearly parallel to `dir`.
+priv fn not_along(dir: math.Vec3) -> math.Vec3 {
+    if dir.y.abs() > 0.99 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+}
+
 /// How far along the view cascade `i` reaches.
 pub fn Lens.reach(l: Lens, i: CascadeIndex) -> f32 {
     if i + 1 == CASCADES { return l.far }
@@ -49,8 +54,7 @@ pub fn Lens.cascade(l: Lens, i: CascadeIndex, to_light: math.Vec3, side: u32) ->
     let texel = 2.0 * radius / side.to_f32()
     let center = l.eye.translation.sub(l.eye.z_axis.normalize_or_zero().scale(depth))
 
-    let hint = if to_light.y.abs() > 0.99 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
-    let right = hint.cross(to_light).normalize_or_zero()
+    let right = not_along(to_light).cross(to_light).normalize_or_zero()
     let up = to_light.cross(right)
     let x = std.f32.floor(center.dot(right) / texel) * texel
     let y = std.f32.floor(center.dot(up) / texel) * texel
@@ -65,4 +69,12 @@ pub fn Lens.cascade(l: Lens, i: CascadeIndex, to_light: math.Vec3, side: u32) ->
         )
         texel
     }
+}
+
+/// World space to a square map of `side` texels showing what a lamp at `eye` lights within `half`
+/// radians of `dir`, a unit vector, out to `range`. The map's border is beyond that.
+pub fn lamp_view(eye: math.Vec3, dir: math.Vec3, half: f32, range: f32, side: u32) -> math.Mat4 {
+    let spread = std.f32.tan(half) * side.to_f32() / (side.to_f32() - 2.0 * BORDER)
+    math.Mat4.perspective_rh_no(2.0 * std.f32.atan(spread), 1.0, range * 0.002, range)
+        .mul(math.Mat4.look_to_rh(eye, dir, not_along(dir)))
 }

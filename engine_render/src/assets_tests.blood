@@ -20,7 +20,8 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
 test "uniform blocks have the layout the shaders declare" {
     assert std.mem.size_of<FrameParams>() == 112
     assert std.mem.size_of<ObjectParams>() == 96
-    assert std.mem.size_of<ShadowParams>() == 288
+    assert std.mem.size_of<ShadowParams>() == 1312
+    assert std.mem.size_of<LampList>() == 1040
 }
 
 test "each entity is drawn with its own mesh, shader, texture and tint" {

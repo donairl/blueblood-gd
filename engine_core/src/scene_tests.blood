@@ -138,3 +138,40 @@ test "a warm scene draws without allocating" {
     if s.view(w, 1.5) is .Some(v) { let _ = s.cull(w, engine_math.Frustum.from_view_proj_no(v.view_proj), bounds) }
     assert one_frame(mut s, w, bounds) == 100
 }
+
+priv fn spot(range: f32, shadows: bool) -> engine_ecs.Lamp {
+    engine_ecs.Lamp {
+        color: math.Vec3.splat(1.0)
+        beam: engine_ecs.Beam.Spot { inner: engine_ecs.ConeAngle(0.2), outer: engine_ecs.ConeAngle(0.4) }
+        range: engine_ecs.Distance(range)
+        shadows
+    }
+}
+
+test "the nearest lamps that reach into view light it, and the first of them get maps" {
+    let w = engine_ecs.World.new(64)
+    let camera = w.spawn(at(0.0, 0.0, 10.0))?
+    w.set_camera(camera, engine_ecs.Camera {})?
+    let s = Scene.new()
+    // Spawned far to near, so their order has to come from the distance.
+    for i in 0..20u32 {
+        let e = w.spawn(at(0.0, 0.0, i.to_f32() - 30.0))?
+        w.set_lamp(e, spot(2.0, i != 19))?
+    }
+    let behind = w.spawn(at(0.0, 0.0, 13.0))?
+    w.set_lamp(behind, spot(2.0, true))?
+    s.place(w, 1.0)
+    let .Some(v) = s.view(w, 1.0) else { assert false; return }
+    let found = s.find_lamps(w, v)
+    assert found.len() == MAX_LAMPS
+    for i in 0..found.len() {
+        assert found[i].position == math.Vec3.new(0.0, 0.0, -11.0 - i.to_f32())
+        assert found[i].direction == math.Vec3.new(0.0, 0.0, -1.0)
+        // The nearest casts no shadows, so the maps start with the one after it.
+        assert found[i].map == (if i == 0 { .None } else { .Some((i - 1).to_u32()) })
+    }
+    // A lamp behind the camera still counts once its light reaches the view.
+    w.set_lamp(behind, spot(8.0, true))?
+    let again = s.find_lamps(w, v)
+    assert again[0].position.z == 13.0 && again[0].map == .Some(0u32)
+}

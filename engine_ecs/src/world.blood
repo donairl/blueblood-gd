@@ -43,6 +43,7 @@ pub struct World {
     priv meshes: Column<MeshHandle>
     priv materials: Column<MaterialHandle>
     priv lights: Column<Light>
+    priv lamps: Column<Lamp>
     priv cameras: Column<Camera>
 }
 
@@ -54,6 +55,7 @@ pub fn World.new(capacity: Capacity) -> World {
         meshes: Column.new()
         materials: Column.new()
         lights: Column.new()
+        lamps: Column.new()
         cameras: Column.new()
     }
 }
@@ -86,6 +88,7 @@ pub fn World.despawn(mut w: World, e: Entity) fails { EcsError } {
         w.meshes.remove(gone)
         w.materials.remove(gone)
         w.lights.remove(gone)
+        w.lamps.remove(gone)
         w.cameras.remove(gone)
     }
 }
@@ -142,6 +145,11 @@ pub fn World.set_light(mut w: World, e: Entity, light: Light) fails { EcsError }
     w.lights.set(e, light)
 }
 
+pub fn World.set_lamp(mut w: World, e: Entity, lamp: Lamp) fails { EcsError } {
+    w.require(e)?
+    w.lamps.set(e, lamp)
+}
+
 pub fn World.set_camera(mut w: World, e: Entity, camera: Camera) fails { EcsError } {
     w.require(e)?
     w.cameras.set(e, camera)
@@ -164,5 +172,7 @@ pub fn World.meshes(w: World) -> view Column<MeshHandle> { w.meshes }
 pub fn World.materials(w: World) -> view Column<MaterialHandle> { w.materials }
 
 pub fn World.lights(w: World) -> view Column<Light> { w.lights }
+
+pub fn World.lamps(w: World) -> view Column<Lamp> { w.lamps }
 
 pub fn World.cameras(w: World) -> view Column<Camera> { w.cameras }

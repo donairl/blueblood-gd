@@ -52,9 +52,11 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         start_pass(target.raw.draw_buffer, target.raw.size, clear)
     }
     fn begin_shadow_pass(map: engine_render.ShadowMap, layer: u32) { start_shadow_pass(map.raw, layer) }
-    fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap) {
+    fn set_lamps(params: engine_render.LampList) { Gl.buffer_write_lamps(common.lamps, 0, LAMP_BYTES, params) }
+    fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap, lamps: engine_render.ShadowMap) {
         Gl.buffer_write_shadows(common.shadows, 0, SHADOW_BYTES, params)
         Gl.bind_texture_unit(3, sun.raw.texture)
+        Gl.bind_texture_unit(4, lamps.raw.texture)
     }
     fn set_frame(params: engine_render.FrameParams) { Gl.buffer_write_frame(common.frame, 0, FRAME_BYTES, params) }
     fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams) {
