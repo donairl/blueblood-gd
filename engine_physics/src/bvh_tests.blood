@@ -33,7 +33,10 @@ test "the tree finds everything near a box and along a ray, also after things mo
             }
             for box in draw_boxes(mut t, 6) { assert_near(tree, boxes, box) }
             for _ in 0..8 {
-                let ray = math.Ray.new(draw_vec3(mut t, 20.0), draw_vec3(mut t, 1.0).try_normalize() ?? math.Vec3.new(1.0, 0.0, 0.0))
+                let from = draw_vec3(mut t, 20.0)
+                    // Towards a box, or most rays would meet nothing.
+                    let goal = if n > 0 { boxes[t.pick(n)].center() } else { math.Vec3.ZERO }
+                    let ray = math.Ray.new(from, goal.sub(from).try_normalize() ?? math.Vec3.new(1.0, 0.0, 0.0))
                 let nearest: f32 = 80.0
                 for b in boxes { nearest = std.f32.min(nearest, ray.intersect_aabb(b) ?? std.f32.INFINITY) }
                 let got = tree.cast(ray, 80.0, { i, far => std.f32.min(far, ray.intersect_aabb(boxes[i.to_u64()]) ?? std.f32.INFINITY) })
