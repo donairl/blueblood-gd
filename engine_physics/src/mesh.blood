@@ -1,0 +1,95 @@
+namespace engine_physics
+
+@derive(Eq, Show)
+pub enum PhysicsError {
+    BadMesh { what: str }
+    /// A plane or mesh cannot have mass.
+    Massless
+}
+
+/// `flat` has a bit for each edge that the surface just goes on over: see `meets_flat_edge`.
+@derive(Copy)
+priv struct Facet { a: math.Vec3, b: math.Vec3, c: math.Vec3, front: math.Vec3, flat: u32 }
+
+/// Triangles that never change, in the space of the body they belong to.
+priv struct Solid { facets: Vec<Facet>, tree: Bvh }
+
+/// An exact place, to find corners that are the same even if they are listed twice.
+@derive(Copy, Eq, Hash)
+priv struct Spot { x: u32, y: u32, z: u32 }
+
+/// An edge that bends away by less than this (the sine of 5 degrees) is as good as flat.
+priv const BEND: f32 = 0.087
+
+priv fn build_solid(points: [math.Vec3], indices: [u32]) -> Solid fails { PhysicsError } {
+    if indices.len() == 0 || indices.len() % 3 != 0 { fail PhysicsError.BadMesh { what: "incomplete triangles" } }
+    for p in points { if !p.is_finite() { fail PhysicsError.BadMesh { what: "a corner is not a number" } } }
+    for i in indices { if i.to_u64() >= points.len() { fail PhysicsError.BadMesh { what: "corner $i, but only ${points.len()} of them" } } }
+    let facets: Vec<Facet> = []
+    let boxes: Vec<math.Aabb> = []
+    let spots: std.Map<Spot, u32> = std.Map.new()
+    // By edge: a facet it belongs to, times 4, plus which of its edges it is.
+    let edges: std.Map<u64, u64> = std.Map.new()
+    for t in 0..indices.len() / 3 {
+        let (a, b, c) = (points[indices[t * 3].to_u64()], points[indices[t * 3 + 1].to_u64()], points[indices[t * 3 + 2].to_u64()])
+        // One with no area has no front, and nothing can hit it.
+        let front = b.sub(a).cross(c.sub(a)).try_normalize() ?? continue
+        let at = facets.len()
+        facets.push(Facet { a, b, c, front, flat: 0 })
+        boxes.push(math.Aabb.EMPTY.expand(a).expand(b).expand(c))
+        let (i, j) = (spot_of(mut spots, a), spot_of(mut spots, b))
+        let k = spot_of(mut spots, c)
+        for (from, to, side) in [(i, j, 0u64), (j, k, 1u64), (k, i, 2u64)] {
+            let key = std.num.min(from, to).to_u64() << 32 | std.num.max(from, to).to_u64()
+            let known = edges.index_of_opt(key)
+            if known is .Some(n) { join(mut facets, edges.values_view()[n], at * 4 + side) } else { let _ = edges.ensure(key, at * 4 + side) }
+        }
+    }
+    if facets.len() == 0 { fail PhysicsError.BadMesh { what: "no triangle has an area" } }
+    let tree = Bvh.new()
+    tree.build(boxes)
+    Solid { facets, tree }
+}
+
+priv fn spot_of(mut spots: std.Map<Spot, u32>, p: math.Vec3) -> u32 {
+    // Adding 0 makes one of the two zeros that floats have.
+    let q = p.add(math.Vec3.ZERO)
+    let n = spots.len().to_u32()
+    let at = spots.ensure(Spot { x: q.x.to_bits(), y: q.y.to_bits(), z: q.z.to_bits() }, n)
+    spots.values_view()[at]
+}
+
+/// Marks the edge that two facets share as flat in both, unless it sticks out.
+priv fn join(mut facets: Vec<Facet>, one: u64, two: u64) {
+    let (f, g) = (facets[one / 4], facets[two / 4])
+    let across = match two % 4 {
+        0 => g.c
+        1 => g.a
+        _ => g.b
+    }
+    let way = across.sub(match one % 4 {
+        0 => f.a
+        1 => f.b
+        _ => f.c
+    })
+    if way.dot(f.front) < -BEND * way.length() { return }
+    facets[one / 4].flat |= 1u32 << (one % 4).to_u32()
+    facets[two / 4].flat |= 1u32 << (two % 4).to_u32()
+}
+
+/// Calls `found` with each triangle of a solid that a body touches, and where. Triangles only stop
+/// what comes from their front.
+priv fn collide_solid(a: Rounded, pa: Pose, s: Solid, ps: Pose, room: f32, mut near: Vec<u32>, mut out: Vec<(u32, Manifold)>) {
+    let at = ps.inward(pa.place)
+    let box = a.bounds(Pose { place: at, turn: ps.turn.conjugate().mul(pa.turn) })
+    let more = math.Vec3.splat(room)
+    near.clear()
+    s.tree.near(math.Aabb.new(box.min.sub(more), box.max.add(more)), mut near)
+    let core = a.core(math.Vec3.ZERO, pa.turn)
+    for i in near {
+        let f = s.facets[i.to_u64()]
+        if at.sub(f.a).dot(f.front) < 0.0 { continue }
+        let turned = Core.Triangle { a: ps.turn.mul_vec3(f.a.sub(at)), b: ps.turn.mul_vec3(f.b.sub(at)), c: ps.turn.mul_vec3(f.c.sub(at)), front: ps.turn.mul_vec3(f.front) }
+        if convex(core, a.radius, turned, 0.0, f.flat, room) is .Some(m) { out.push((i, m)) }
+    }
+}

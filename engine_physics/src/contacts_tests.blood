@@ -1,0 +1,140 @@
+namespace engine_physics
+
+/// How far a point is outside a body, and negative inside, straight from what the shape means.
+priv fn surface(r: Rounded, pose: Pose, p: math.Vec3) -> f32 {
+    let q = pose.inward(p).abs().sub(r.half)
+    q.max(math.Vec3.ZERO).length() + std.f32.min(std.f32.max(q.x, std.f32.max(q.y, q.z)), 0.0) - r.radius
+}
+
+/// How far apart two bodies are along `d`.
+priv fn gap_along(a: [math.Vec3], ra: f32, b: [math.Vec3], rb: f32, d: math.Vec3) -> f32 {
+    let (high, low) = (-std.f32.INFINITY, std.f32.INFINITY)
+    for p in a { high = std.f32.max(high, p.dot(d)) }
+    for p in b { low = std.f32.min(low, p.dot(d)) }
+    low - high - ra - rb
+}
+
+priv const ROOM: f32 = 0.05
+
+/// What the largest of these shapes moves by, turned by the angle that counts as facing a side.
+priv const TILT: f32 = 0.006
+
+test "touches lie between the two surfaces, and out is the shortest way" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let .Some(a) = draw_shape(mut t).rounded() else { assert false; return }
+        let .Some(b) = draw_shape(mut t).rounded() else { assert false; return }
+        let (pa, pb) = (draw_pose(mut t, 30.0), draw_pose(mut t, 1.8))
+        pb.place = pb.place.add(pa.place)
+        let (core_a, core_b) = (a.core(math.Vec3.ZERO, pa.turn), b.core(pb.place.sub(pa.place), pb.turn))
+        let .Some(m) = collide(a, pa, b, pb, ROOM) else {
+            let gap = nearest(core_a, core_b)
+            assert gap is .Some(_)
+            if gap is .Some(g) { assert g.apart - a.radius - b.radius > ROOM - 1.0e-3 }
+            continue
+        }
+        assert (m.normal.length() - 1.0).abs() < 1.0e-4 && m.count >= 1 && m.count <= 4
+        // Where the side of a box ends under a leaning capsule, the touch is a little inside that.
+        let on_side = side_along(core_a, m.normal) is .Some(_) || side_along(core_b, m.normal.neg()) is .Some(_)
+        let exact = !(on_side && (is_line(a) && a.half.y > 0.0 || is_line(b) && b.half.y > 0.0))
+        for i in 0..m.count {
+            let touch = m.touches[i]
+            let (at, off) = (pa.place.add(touch.at), m.normal.scale(touch.apart * 0.5))
+            assert touch.apart <= ROOM
+            let (on_a, on_b) = (surface(a, pa, at.sub(off)), surface(b, pb, at.add(off)))
+            assert on_a < 3.0e-3 && on_b < 3.0e-3
+            if exact && (m.count == 1 || a.radius + b.radius == 0.0) { assert on_a > -3.0e-3 && on_b > -3.0e-3 }
+        }
+        let (at_a, at_b, deep) = (corners(core_a), corners(core_b), deepest(m))
+        // Moved that far, they are clear of each other. A capsule whose middle line is in a box may take
+        // a few steps to get out.
+        let buried = a.radius + b.radius > 0.0 && nearest(core_a, core_b) is .None
+        assert buried || gap_along(at_a, a.radius, at_b, b.radius, m.normal) > deep - 3.0e-3 - TILT
+        // And no other way out is shorter.
+        for d in directions(mut t, at_a, at_b) {
+            assert gap_along(at_a, a.radius, at_b, b.radius, d) < deep + PREFER_FACES + 1.0e-3
+            assert gap_along(at_a, a.radius, at_b, b.radius, d.neg()) < deep + PREFER_FACES + 1.0e-3
+        }
+        let back = collide(b, pb, a, pa, ROOM)
+        assert back is .Some(_)
+        if back is .Some(other) { assert (deepest(other) - deep).abs() < 2.0 * PREFER_FACES }
+    }
+}
+
+priv fn still(x: f32, y: f32, z: f32) -> Pose { Pose { place: math.Vec3.new(x, y, z), turn: math.Quat.IDENTITY } }
+
+/// Touches between a body at `pose` and the top of a wide slab whose surface is at a height of 0.
+priv fn on_slab(s: Shape, pose: Pose) -> Option<Manifold> {
+    let (.Some(r), .Some(slab)) = (s.rounded(), block(5.0, 0.5, 5.0).rounded()) else { return .None }
+    collide(r, pose, slab, still(0.0, -0.5, 0.0), 0.01)
+}
+
+test "things at rest touch the ground where they should" {
+    let down = math.Vec3.new(0.0, -1.0, 0.0)
+    let quarter = math.Quat.from_rotation_z(std.f32.HALF_PI)
+    let turned = math.Quat.from_rotation_y(0.7)
+    for (s, pose, count, spread) in [
+        (ball(0.5), still(1.0, 0.499, 2.0), 1u64, 0.0f32)
+        (block(0.5, 0.4, 0.3), still(1.0, 0.399, 2.0), 4u64, 0.5831f32)
+        (block(0.5, 0.4, 0.3), Pose { place: math.Vec3.new(1.0, 0.399, 2.0), turn: turned }, 4u64, 0.5831f32)
+        (pill(0.6, 0.2), still(0.0, 0.799, 0.0), 1u64, 0.0f32)
+        (pill(0.6, 0.2), Pose { place: math.Vec3.new(0.0, 0.199, 0.0), turn: quarter }, 2u64, 0.6f32)
+    ] {
+        let .Some(r) = s.rounded() else { assert false; return }
+        for m in [on_slab(s, pose), collide_plane(r, pose.turn, pose.place.neg(), down.neg(), 0.01)] {
+            let .Some(found) = m else { assert false; return }
+            assert found.normal.distance(down) < 1.0e-4 && found.count == count
+            for i in 0..count {
+                let at = found.touches[i].at.add(pose.place)
+                assert (found.touches[i].apart + 0.001).abs() < 1.0e-4 && at.y.abs() < 1.0e-3
+                assert (math.Vec3.new(at.x - pose.place.x, 0.0, at.z - pose.place.z).length() - spread).abs() < 2.0e-3
+            }
+        }
+        let up = Pose { place: pose.place.add(math.Vec3.new(0.0, 0.02, 0.0)), turn: pose.turn }
+        assert on_slab(s, up) is .None && collide_plane(r, up.turn, up.place.neg(), down.neg(), 0.01) is .None
+    }
+    // Eight touches make an octagon, and the four kept span most of it.
+    let (.Some(crate)) = (block(0.5, 0.5, 0.5).rounded()) else { assert false; return }
+    let top = Pose { place: math.Vec3.new(0.0, 0.999, 0.0), turn: math.Quat.from_rotation_y(std.f32.PI / 4.0) }
+    let .Some(m) = collide(crate, top, crate, still(0.0, 0.0, 0.0), 0.01) else { assert false; return }
+    assert m.count == 4
+    let area: f32 = 0.0
+    for i in 1..3u64 { area += m.touches[i].at.sub(m.touches[0].at).cross(m.touches[i + 1].at.sub(m.touches[0].at)).length() }
+    assert area > 0.5
+}
+
+test "capsules side by side touch along what they share, and not where they part" {
+    let .Some(r) = pill(1.5, 0.05).rounded() else { assert false; return }
+    let lying = math.Quat.from_rotation_z(std.f32.HALF_PI)
+    let low = Pose { place: math.Vec3.ZERO, turn: lying }
+    let .Some(m) = collide(r, low, r, Pose { place: math.Vec3.new(1.0, 0.099, 0.0), turn: lying }, 0.01) else { assert false; return }
+    // From -0.5 to 1.5 along X.
+    assert m.count == 2 && m.normal.distance(math.Vec3.new(0.0, 1.0, 0.0)) < 1.0e-4
+    assert (m.touches[0].at.distance(m.touches[1].at) - 2.0).abs() < 1.0e-3
+    for i in 0..2u64 { assert (m.touches[i].apart + 0.001).abs() < 1.0e-4 && (m.touches[i].at.y - 0.0495).abs() < 1.0e-3 }
+    // Turned by a degree and a half, their ends are 4 cm off to the side.
+    let across = Pose { place: math.Vec3.new(0.0, 0.099, 0.0), turn: math.Quat.from_rotation_y(0.026).mul(lying) }
+    let .Some(one) = collide(r, low, r, across, 0.01) else { assert false; return }
+    assert one.count == 1 && one.touches[0].at.length() < 0.06
+}
+
+test "of many touches, the deepest and the widest are kept" {
+    for first in 0..8u64 {
+        let found: [Touch; 8] = [NO_TOUCH; 8]
+        for i in 0..8u64 {
+            let (sin, cos) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 4.0)
+            found[i] = Touch { at: math.Vec3.new(cos, 0.0, sin), apart: if i == first { -0.002 } else { -0.001 } }
+        }
+        let m = widest_four(found, 8, math.Vec3.new(0.0, 1.0, 0.0))
+        assert m.count == 4 && deepest(m) == -0.002
+        // A square in a circle has sides of the root of 2. No two of the four may be nearer.
+        for i in 0..4u64 { for k in 0..i { assert m.touches[i].at.distance(m.touches[k].at) > 1.4 } }
+    }
+}
+
+test "a capsule's end just past the edge of a box is not overlooked" {
+    let (.Some(box), .Some(leaning)) = (block(1.1757762, 0.5461504, 0.9852157).rounded(), pill(0.51791827, 1.0839264).rounded()) else { assert false; return }
+    let along = math.Vec3.new(0.013864109, 0.21665268, -0.47022203).normalize_or_zero()
+    let pose = Pose { place: math.Vec3.new(1.1638813, -1.817875, -0.25905657), turn: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 1.0, 0.0), along) }
+    let .Some(m) = collide(box, still(0.0, 0.0, 0.0), leaning, pose, 0.05) else { assert false; return }
+    assert (deepest(m) + 0.02885).abs() < 1.0e-3
+}

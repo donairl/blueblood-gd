@@ -1,0 +1,106 @@
+namespace engine_physics
+
+/// A box as twelve triangles, each with corners of its own.
+priv fn boxed(half: math.Vec3) -> Solid fails { PhysicsError } {
+    let points: Vec<math.Vec3> = []
+    let indices: Vec<u32> = []
+    for (n, u) in [(math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0)), (math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(0.0, 0.0, 1.0)), (math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(1.0, 0.0, 0.0))] {
+        for side in [1.0f32, -1.0f32] {
+            let (out, v) = (n.scale(side), n.scale(side).cross(u))
+            let first = points.len().to_u32()
+            for (i, j) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { points.push(out.add(u.scale(i)).add(v.scale(j)).mul(half)) }
+            for k in [0u32, 1u32, 2u32, 0u32, 2u32, 3u32] { indices.push(first + k) }
+        }
+    }
+    build_solid(points, indices)?
+}
+
+test "a box made of triangles is touched like a real one" (seed: u64, mut t: std.Tape) {
+    let (near, out): (Vec<u32>, Vec<(u32, Manifold)>) = ([], [])
+    for _ in 0..60 {
+        let .Some(a) = draw_shape(mut t).rounded() else { assert false; return }
+        let (pa, pb, size) = (draw_pose(mut t, 3.0), draw_pose(mut t, 0.5), draw_vec3(mut t, 1.5).abs().add(math.Vec3.splat(0.2)))
+        out.clear()
+        collide_solid(a, pa, boxed(size)?, pb, ROOM, mut near, mut out)
+        let .Some(real) = collide(a, pa, Rounded { half: size, radius: 0.0 }, pb, ROOM) else {
+            // A triangle's own plane may be a little nearer than the box.
+            for (_, m) in out { assert deepest(m) > ROOM - PREFER_FACES }
+            continue
+        }
+        let low = std.f32.INFINITY
+        for (_, m) in out { low = std.f32.min(low, deepest(m)) }
+        // Deep inside, a triangle does not know the way out of the box.
+        if deepest(real) < -0.05 { continue }
+        // Each triangle is thinner than the box, so the way out of it may be shorter, but never longer.
+        let (deep, near_enough) = (deepest(real), 2.0 * PREFER_FACES + 1.0e-3)
+        assert low > deep - near_enough && low < std.f32.max(deep, 0.5 * deep) + near_enough
+    }
+}
+
+test "nothing catches on the seams of a flat floor, and things do fall off its edge" {
+    // Four squares in a row along X, each two triangles.
+    let (points, indices): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    for i in 0u32..5u32 {
+        points.push(math.Vec3.new(i.to_f32(), 0.0, 1.0))
+        points.push(math.Vec3.new(i.to_f32(), 0.0, -1.0))
+    }
+    for i in 0u32..4u32 { for k in [0u32, 2u32, 1u32, 2u32, 3u32, 1u32] { indices.push(i * 2 + k) } }
+    let floor = build_solid(points, indices)?
+    let (near, out): (Vec<u32>, Vec<(u32, Manifold)>) = ([], [])
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    for (s, high) in [(ball(0.3), 0.3f32), (block(0.3, 0.3, 0.3), 0.3f32), (pill(0.3, 0.2), 0.5f32)] {
+        let .Some(r) = s.rounded() else { assert false; return }
+        // Sunk in a little, as things at rest may be.
+        for step in 0..=300 {
+            let pose = still(0.5 + step.to_f32() * 0.01, high - 0.004, 0.13)
+            out.clear()
+            collide_solid(r, pose, floor, still(0.0, 0.0, 0.0), 0.01, mut near, mut out)
+            assert out.len() > 0
+            let low = 0.0f32
+            for (_, m) in out {
+                assert m.normal.distance(up.neg()) < 1.0e-3
+                low = std.f32.min(low, deepest(m))
+            }
+            assert (low + 0.004).abs() < 1.0e-3
+        }
+    }
+    let .Some(r) = ball(0.3).rounded() else { assert false; return }
+    out.clear()
+    collide_solid(r, still(4.1, 0.27, 0.0), floor, still(0.0, 0.0, 0.0), 0.02, mut near, mut out)
+    assert out.len() >= 1
+    for (_, m) in out { assert m.normal.x < -0.2 }
+    // With its middle right on the floor, out is still up.
+    out.clear()
+    collide_solid(r, still(2.3, 0.0, 0.2), floor, still(0.0, 0.0, 0.0), 0.02, mut near, mut out)
+    assert out.len() >= 1
+    for (_, m) in out { assert m.normal.distance(up.neg()) < 1.0e-3 && (deepest(m) + 0.3).abs() < 1.0e-3 }
+    // And from below they pass.
+    out.clear()
+    collide_solid(r, still(2.0, -0.1, 0.0), floor, still(0.0, 0.0, 0.0), 0.02, mut near, mut out)
+    assert out.len() == 0
+}
+
+test "across a seam, a triangle does not claim more depth than it has" {
+    let points = [math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(0.0, 0.0, -1.0), math.Vec3.new(1.0, 0.0, 1.0), math.Vec3.new(1.0, 0.0, -1.0)]
+    let floor = build_solid(points, [0u32, 2u32, 1u32, 2u32, 3u32, 1u32])?
+    let .Some(post) = block(0.1, 0.5, 0.1).rounded() else { assert false; return }
+    // Ten centimetres deep in the second triangle, but only one across the seam and into the first.
+    let across = math.Vec3.new(2.0, 0.0, -1.0).normalize_or_zero()
+    let pose = Pose { place: math.Vec3.new(0.5, 0.4, 0.0).add(across.scale(0.09)), turn: math.Quat.from_rotation_arc(math.Vec3.new(1.0, 0.0, 0.0), across) }
+    let (near, out): (Vec<u32>, Vec<(u32, Manifold)>) = ([], [])
+    collide_solid(post, pose, floor, still(0.0, 0.0, 0.0), 0.02, mut near, mut out)
+    assert out.len() == 2
+    for (i, m) in out {
+        assert m.normal.distance(math.Vec3.new(0.0, -1.0, 0.0)) < 1.0e-3
+        assert (deepest(m) + if i == 0 { 0.01 } else { 0.1 }).abs() < 1.0e-3
+    }
+}
+
+test "a mesh that makes no sense is refused" {
+    let p = [math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(std.f32.NAN, 0.0, 0.0)]
+    let none: Vec<u32> = []
+    for bad in [none, [0u32, 1u32].to_vec(), [0u32, 1u32, 2u32, 0u32].to_vec(), [0u32, 1u32, 7u32].to_vec(), [0u32, 1u32, 1u32].to_vec()] {
+        assert (try build_solid(p[0..3], bad)) is .Err(.BadMesh { .. })
+    }
+    assert (try build_solid(p, [0u32, 1u32, 2u32])) is .Err(.BadMesh { .. })
+}

@@ -1,0 +1,158 @@
+namespace engine_physics
+
+/// A convex form before it is grown by its radius. A box may have no size along some of its axes, which
+/// makes it a flat piece, a line or a point.
+@derive(Copy)
+priv enum Core {
+    Box { middle: math.Vec3, axes: math.Mat3, half: math.Vec3 }
+    /// Solid behind `front`, which is a unit vector.
+    Triangle { a: math.Vec3, b: math.Vec3, c: math.Vec3, front: math.Vec3 }
+}
+
+@inline
+priv fn towards(size: f32, along: f32) -> f32 { if along < 0.0 { -size } else { size } }
+
+/// Its furthest point along `dir`.
+pub fn Core.far(core: Core, dir: math.Vec3) -> math.Vec3 {
+    match core {
+        .Box { middle, axes, half } => middle
+            .add(axes.x_axis.scale(towards(half.x, axes.x_axis.dot(dir))))
+            .add(axes.y_axis.scale(towards(half.y, axes.y_axis.dot(dir))))
+            .add(axes.z_axis.scale(towards(half.z, axes.z_axis.dot(dir))))
+        .Triangle { a, b, c, .. } => {
+            let (x, y, z) = (a.dot(dir), b.dot(dir), c.dot(dir))
+            if x >= y && x >= z { a } else if y >= z { b } else { c }
+        }
+    }
+}
+
+/// The nearest points of two things, and how far apart those are.
+@derive(Copy)
+priv struct Gap { on_a: math.Vec3, on_b: math.Vec3, apart: f32 }
+
+/// A corner of everything that `a` minus `b` can be, and the points that make it.
+@derive(Copy)
+priv struct Corner { on_a: math.Vec3, on_b: math.Vec3, w: math.Vec3 }
+
+priv const NO_CORNER: Corner = Corner { on_a: math.Vec3.ZERO, on_b: math.Vec3.ZERO, w: math.Vec3.ZERO }
+
+priv fn corner(a: Core, b: Core, dir: math.Vec3) -> Corner {
+    let (on_a, on_b) = (a.far(dir), b.far(dir.neg()))
+    Corner { on_a, on_b, w: on_a.sub(on_b) }
+}
+
+/// In 64 bits, because the weights come from differences between large products.
+@inline
+priv fn dot64(a: math.Vec3, b: math.Vec3) -> f64 { a.x.to_f64() * b.x.to_f64() + a.y.to_f64() * b.y.to_f64() + a.z.to_f64() * b.z.to_f64() }
+
+/// The weights of a line's ends that give its nearest point to the origin.
+priv fn weigh_line(a: math.Vec3, b: math.Vec3) -> (f32, f32) {
+    let along = b.sub(a)
+    let (to, all) = (-dot64(a, along), dot64(along, along))
+    if to <= 0.0 || all == 0.0 { return (1.0, 0.0) }
+    if to >= all { return (0.0, 1.0) }
+    ((1.0 - to / all).to_f32(), (to / all).to_f32())
+}
+
+/// The same for a triangle (Ericson 2005).
+priv fn weigh_triangle(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> (f32, f32, f32) {
+    let (ab, ac) = (b.sub(a), c.sub(a))
+    let (d1, d2) = (-dot64(ab, a), -dot64(ac, a))
+    if d1 <= 0.0 && d2 <= 0.0 { return (1.0, 0.0, 0.0) }
+    let (d3, d4) = (-dot64(ab, b), -dot64(ac, b))
+    if d3 >= 0.0 && d4 <= d3 { return (0.0, 1.0, 0.0) }
+    let (d5, d6) = (-dot64(ab, c), -dot64(ac, c))
+    if d6 >= 0.0 && d5 <= d6 { return (0.0, 0.0, 1.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let (u, v) = weigh_line(a, b)
+        return (u, v, 0.0)
+    }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let (u, w) = weigh_line(a, c)
+        return (u, 0.0, w)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 >= d3 && d5 >= d6 {
+        let (v, w) = weigh_line(b, c)
+        return (0.0, v, w)
+    }
+    let all = va + vb + vc
+    ((va / all).to_f32(), (vb / all).to_f32(), (vc / all).to_f32())
+}
+
+/// The same for four corners, or `.None` with the origin inside them.
+priv fn weigh_four(p: [math.Vec3; 4]) -> Option<[f32; 4]> {
+    let best = std.f32.INFINITY
+    let weights: [f32; 4] = [0.0; 4]
+    for (i, j, k, rest) in [(0u64, 1u64, 2u64, 3u64), (0u64, 3u64, 1u64, 2u64), (0u64, 2u64, 3u64, 1u64), (1u64, 3u64, 2u64, 0u64)] {
+        let out = p[j].sub(p[i]).cross(p[k].sub(p[i]))
+        // Inside is where the fourth corner is, unless the four are so flat that rounding decides.
+        let height = out.dot(p[rest].sub(p[i]))
+        if out.dot(p[i]) * height < 0.0 && height.abs() > TOUCHING * out.length() { continue }
+        let (u, v, w) = weigh_triangle(p[i], p[j], p[k])
+        let d = p[i].scale(u).add(p[j].scale(v)).add(p[k].scale(w)).length_sq()
+        if d < best {
+            best = d
+            weights = [0.0; 4]
+            weights[i] = u
+            weights[j] = v
+            weights[k] = w
+        }
+    }
+    if best == std.f32.INFINITY { .None } else { .Some(weights) }
+}
+
+/// Nearer than this, two forms count as overlapping.
+priv const TOUCHING: f32 = 1.0e-4
+
+/// The nearest points of two convex forms (GJK, Gilbert, Johnson and Keerthi 1988), or `.None` if they
+/// touch or overlap. It walks over the corners of everything that `a` minus `b` can be, towards the
+/// origin. Keep both near the origin, or 32-bit floats lose the small differences.
+priv fn nearest(a: Core, b: Core) -> Option<Gap> {
+    let s: [Corner; 4] = [NO_CORNER; 4]
+    s[0] = corner(a, b, math.Vec3.new(1.0, 0.0, 0.0))
+    let count = 1u64
+    let gap = Gap { on_a: s[0].on_a, on_b: s[0].on_b, apart: s[0].w.length() }
+    for _ in 0..32 {
+        let weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+        match count {
+            1 => {}
+            2 => {
+                let (u, v) = weigh_line(s[0].w, s[1].w)
+                weights = [u, v, 0.0, 0.0]
+            }
+            3 => {
+                let (u, v, w) = weigh_triangle(s[0].w, s[1].w, s[2].w)
+                weights = [u, v, w, 0.0]
+            }
+            _ => {
+                let .Some(found) = weigh_four([s[0].w, s[1].w, s[2].w, s[3].w]) else { return .None }
+                weights = found
+            }
+        }
+        // Keep only the corners that matter.
+        let (kept, on_a, on_b) = (0u64, math.Vec3.ZERO, math.Vec3.ZERO)
+        for i in 0..count {
+            if weights[i] <= 0.0 { continue }
+            on_a = on_a.add(s[i].on_a.scale(weights[i]))
+            on_b = on_b.add(s[i].on_b.scale(weights[i]))
+            s[kept] = s[i]
+            kept += 1
+        }
+        count = kept
+        let v = on_a.sub(on_b)
+        let apart = v.length()
+        if apart < TOUCHING { return .None }
+        // It only ever gets nearer, but for rounding, which at the end could send it in circles.
+        if apart > gap.apart * 1.00001 { break }
+        gap = Gap { on_a, on_b, apart }
+        let next = corner(a, b, v.neg())
+        // Nothing is nearer than the plane through `next`.
+        if apart * apart - v.dot(next.w) <= 1.0e-5 * apart * apart { break }
+        s[count] = next
+        count += 1
+    }
+    .Some(gap)
+}

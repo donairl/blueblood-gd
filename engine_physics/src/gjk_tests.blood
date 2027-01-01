@@ -1,0 +1,84 @@
+namespace engine_physics
+
+priv fn draw_core(mut t: std.Tape, reach: f32) -> Core {
+    if t.pick(3) == 0 {
+        let (a, b, c) = (draw_vec3(mut t, reach), draw_vec3(mut t, reach), draw_vec3(mut t, reach))
+        return Core.Triangle { a, b, c, front: b.sub(a).cross(c.sub(a)).normalize_or_zero() }
+    }
+    let pose = draw_pose(mut t, reach)
+    // Flat pieces, lines and points too.
+    let half = draw_vec3(mut t, 1.5).abs()
+    let flat = math.Vec3.new(if t.pick(3) == 0 { 0.0 } else { 1.0 }, if t.pick(3) == 0 { 0.0 } else { 1.0 }, if t.pick(3) == 0 { 0.0 } else { 1.0 })
+    Core.Box { middle: pose.place, axes: pose.turn.to_mat3(), half: half.mul(flat) }
+}
+
+priv fn corners(core: Core) -> Vec<math.Vec3> {
+    match core {
+        .Triangle { a, b, c, .. } => [a, b, c].to_vec()
+        .Box { middle, axes, half } => {
+            let out: Vec<math.Vec3> = []
+            for i in 0u32..8u32 {
+                let p = half.mul(math.Vec3.new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 }))
+                out.push(middle.add(axes.mul_vec3(p)))
+            }
+            out
+        }
+    }
+}
+
+/// How far outside a form a point is, by the form's own planes: never more than it really is.
+priv fn outside(core: Core, p: math.Vec3) -> f32 {
+    match core {
+        .Box { middle, axes, half } => {
+            let q = axes.transpose().mul_vec3(p.sub(middle)).abs().sub(half)
+            std.f32.max(q.x, std.f32.max(q.y, q.z))
+        }
+        .Triangle { a, b, c, front } => {
+            let most = p.sub(a).dot(front).abs()
+            for (from, to) in [(a, b), (b, c), (c, a)] { most = std.f32.max(most, p.sub(from).dot(to.sub(from).cross(front).normalize_or_zero())) }
+            most
+        }
+    }
+}
+
+/// Random directions, and those square to an edge of each, where the shallowest overlap always is.
+priv fn directions(mut t: std.Tape, a: [math.Vec3], b: [math.Vec3]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for _ in 0..100 { out.push(draw_vec3(mut t, 1.0).try_normalize() ?? math.Vec3.new(1.0, 0.0, 0.0)) }
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            let d = a[i].sub(a[0]).cross(b[j].sub(b[0])).try_normalize() ?? continue
+            out.push(d)
+        }
+    }
+    out
+}
+
+test "the nearest points are in both forms, and nothing is nearer" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let (a, b) = (draw_core(mut t, 2.5), draw_core(mut t, 2.5))
+        let (at_a, at_b) = (corners(a), corners(b))
+        match nearest(a, b) {
+            .Some(gap) => {
+                assert outside(a, gap.on_a) < 1.0e-3 && outside(b, gap.on_b) < 1.0e-3
+                let way = gap.on_b.sub(gap.on_a)
+                assert (way.length() - gap.apart).abs() < 1.0e-4
+                // All of `a` is behind one plane and all of `b` beyond another, this far apart.
+                let n = way.scale(1.0 / gap.apart)
+                // Rounding tilts a very short `way`.
+                let most = 5.0e-4 + 3.0e-6 / gap.apart
+                for p in at_a { assert p.sub(gap.on_a).dot(n) < most }
+                for p in at_b { assert p.sub(gap.on_b).dot(n) > -most }
+            }
+            .None => {
+                // No direction separates them.
+                for d in directions(mut t, at_a, at_b) {
+                    let (high, low) = (-std.f32.INFINITY, std.f32.INFINITY)
+                    for p in at_a { high = std.f32.max(high, p.dot(d)) }
+                    for p in at_b { low = std.f32.min(low, p.dot(d)) }
+                    assert low - high < 2.0 * TOUCHING
+                }
+            }
+        }
+    }
+}
