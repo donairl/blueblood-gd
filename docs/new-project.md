@@ -64,11 +64,11 @@ changes, so expect to adjust your code.
 
 ## With an AI agent
 
-[`.claude/skills/blueblood/SKILL.md`](../.claude/skills/blueblood/SKILL.md) teaches an agent the engine, with
+[`skills/blueblood/SKILL.md`](../skills/blueblood/SKILL.md) teaches an agent the engine, with
 examples that compile. Claude Code finds it by itself in this repository. In a repository of your own, copy it:
 
 ```sh
-mkdir -p .claude/skills && cp -r blueblood/.claude/skills/blueblood .claude/skills/
+mkdir -p .claude/skills && cp -r blueblood/skills/blueblood .claude/skills/
 ```
 
 Other agents can be told to read that file.

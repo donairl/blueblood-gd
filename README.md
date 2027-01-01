@@ -90,7 +90,7 @@ its views on foot (0 to 6), or the gliding camera after that many seconds.
 ## Use it in a project of your own
 
 [docs/new-project.md](docs/new-project.md) shows how to start a game from `demos/starter`, either in this
-repository or in one of its own. There is also a [skill for AI agents](.claude/skills/blueblood/SKILL.md).
+repository or in one of its own. There is also a [skill for AI agents](skills/blueblood/SKILL.md).
 
 ## Packages
 
