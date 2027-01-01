@@ -68,10 +68,10 @@ changes, so expect to adjust your code.
 examples that compile. Claude Code finds it by itself in this repository. In a repository of your own, copy it:
 
 ```sh
-mkdir -p .claude/skills && cp -r blueblood/skills/blueblood .claude/skills/
+mkdir -p .claude/skills && cp -r blueblood/skills/* .claude/skills/
 ```
 
-Other agents can be told to read that file.
+Other agents can be told to read that file. The one beside it, `skills/bloodshot`, is about making 3D models.
 
 ## Where things go
 
@@ -85,6 +85,7 @@ Other agents can be told to read that file.
 | Know what touched what | `physics.events()`, after `physics.step(..)` |
 | Find what is in front of something | `physics.raycast(..)` and `physics.overlap(..)` |
 | Use pictures on a surface | `stage.assets.load_texture(..)`, then `albedo`, `normal` and `metal_rough` in a `Material` |
+| Show a model from a `.glb` file | `stage.assets.load_model(..)`, then `model.spawn(..)`, as `demos/viewer` does |
 | Change the sky, fog or bloom | The `Sky` given to `Stage.new`, `world.set_fog`, and `bloom` in `Camera` |
 | Make smooth things reflect each other | `mirror` in `Camera`: how many metres away they look |
 | Give a surface a shader of its own | `stage.assets.load_shader(..)`, as `demos/marbles` does for glass |
@@ -99,8 +100,8 @@ the game plays the same on slow and fast computers, and the engine smooths the m
 
 ## What is missing
 
-There is no gamepad input yet, and no sound, text or model files. The engine does not save changed buttons to
-a file: `bindings.all` has what to write there.
+There is no gamepad input yet, and no sound or text. Models from files do not move by themselves. The engine
+does not save changed buttons to a file: `bindings.all` has what to write there.
 
 ## If it does not start
 

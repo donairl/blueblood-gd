@@ -1,0 +1,113 @@
+/// Barrel. An oak barrel with iron hoops, 90 cm tall, made to be exported for a game.
+/// Units are metres, +Y is up, and the middle of the bottom is at the origin.
+namespace bloodshot.barrel
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+priv const HEIGHT: f32 = 0.9
+priv const STAVES: u32 = 18
+priv const WIDE: u32 = 1024
+priv const TALL: u32 = 512
+
+/// How far the outside is from the middle at height `y`.
+priv fn bulge(y: f32) -> f32 {
+    let t = 2.0 * y / HEIGHT - 1.0
+    0.35 - 0.065 * t * t
+}
+
+/// The staves and both sunken lids, from the bottom's middle to the top's.
+priv fn body() -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, 0.03), bloodshot.profile3d(bulge(0.0) - 0.025, 0.03), bloodshot.profile3d(bulge(0.0) - 0.02, 0.0)]
+    for i in 0..=12u32 {
+        let y = HEIGHT * i.to_f32() / 12.0
+        path.push(bloodshot.profile3d(bulge(y), y))
+    }
+    path.push(bloodshot.profile3d(bulge(HEIGHT) - 0.02, HEIGHT))
+    path.push(bloodshot.profile3d(bulge(HEIGHT) - 0.025, HEIGHT - 0.03))
+    path.push(bloodshot.profile3d(0.0, HEIGHT - 0.03))
+    bloodshot.Mesh3D.lathe_profile(path.view_of(), bloodshot.LatheOptions { segments: 36u32 })
+}
+
+/// An iron band that lies on the staves from `low` to `high`.
+priv fn hoop(low: f32, high: f32) -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe_profile([
+        bloodshot.profile3d(bulge(low) - 0.004, low), bloodshot.profile3d(bulge(low) + 0.005, low)
+        bloodshot.profile3d(bulge(high) + 0.005, high), bloodshot.profile3d(bulge(high) - 0.004, high)
+    ], bloodshot.LatheOptions { segments: 36u32 })
+}
+
+/// Oak that goes once around the barrel: a groove between the staves, and grain along them.
+priv fn oak(mut g: bloodshot.Geometry3D) -> bloodshot.Swatch3D fails { bloodshot.Error } {
+    let noise = bloodshot.Noise { seed: 11u32 }
+    let tile = Vec.with_capacity<bloodshot.Finish3D>((WIDE * TALL).to_u64())
+    for y in 0..TALL {
+        for x in 0..WIDE {
+            let along = x.to_f32() / WIDE.to_f32() * STAVES.to_f32()
+            let stave = std.f32.floor(along)
+            let side = along - stave
+            let gap = 1.0 - ui.clamp01(std.f32.min(side, 1.0 - side) / 0.045)
+            let grain = 0.5 + 0.5 * noise.fbm3(along * 9.0, y.to_f32() * 0.012, stave * 7.3, 4u32)
+            let tone = 0.75 + 0.5 * noise.hash1(stave.to_u32())
+            let light = v(0.36, 0.20, 0.09).mul(tone)
+            let wood = bloodshot.Finish3D { color: light.mul(0.55 + 0.6 * grain), height: 0.0012 * grain, roughness: 0.55 + 0.3 * (1.0 - grain) }
+            let dark = bloodshot.Finish3D { color: v(0.035, 0.02, 0.01), height: -0.005, roughness: 0.95 }
+            tile.push(wood.blend(dark, gap * gap))
+        }
+    }
+    g.bake_swatch16(tile.view_of(), WIDE, TALL, 2.1, HEIGHT)?
+}
+
+pub struct Barrel {
+    priv floor_shown: bool
+    priv body: bloodshot.MeshId
+    priv hoops: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+    priv wood: bloodshot.Material3D
+}
+
+impl bloodshot.Painter for Barrel {
+    fn draw(r: Barrel, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let _ = sample
+        v.stack("barrel", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let camera = bloodshot.Camera3D.photograph(bloodshot.v3(1.3, 1.25, 2.1), bloodshot.v3(0.0, 0.43, 0.0), 2.5, 0.024, 0.05, 11.0)
+            stage.scene3d.begin_shutter(camera, camera, bloodshot.Trace3D { spp: 48u32, bounces: 4u32, sample_key: .Some(7u64), environment: bloodshot.v3(0.25, 0.28, 0.32), exposure: 1.0 })
+            stage.scene3d.instance(r.body, bloodshot.Transform3D {}, r.wood)
+            stage.scene3d.instance(r.hoops, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.v3(0.16, 0.15, 0.14), metallic: 1.0, roughness: 0.5 })
+            // For the picture only: a game has a floor of its own.
+            if r.floor_shown { stage.scene3d.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.v3(0.3, 0.3, 0.3), roughness: 0.8 }) }
+            stage.scene3d.area_light(r.card, bloodshot.v3(-1.6, 2.4, 1.6), bloodshot.v3(0.0, 0.4, 0.0), bloodshot.v3(0.0, 1.0, 0.0), 1.2, 1.2, bloodshot.v3(22.0, 20.0, 17.0))
+        }
+    }
+}
+
+priv fn film(floor_shown: bool) -> bloodshot.Scene<Barrel> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let hoops = hoop(0.035, 0.085)
+    for (low, high) in [(0.24f32, 0.28f32), (0.62f32, 0.66f32), (0.815f32, 0.865f32)] { hoops.push_mesh(hoop(low, high), bloodshot.Transform3D {}) }
+    let wood = oak(mut g)?.apply(bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0 })
+    let rig = Barrel {
+        floor_shown, wood
+        body: g.add(body()), hoops: g.add(move hoops)
+        floor: g.add(bloodshot.Mesh3D.cyclorama(12.0, 6.0, -4.0, 1.5, 5.0)), card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Barrel")
+    seq.seek(bloodshot.ms(500))
+    bloodshot.Scene<Barrel> {
+        title: "Barrel", duration_ns: bloodshot.ms(500), rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+priv fn bind_controls(mut p: bloodshot.FilmParams) -> Result<bool, bloodshot.Error> {
+    try { .Ok(p.boolean(bloodshot.BoolParam { name: "floor", initial: true, help: "Show the floor; turn it off for an export" })?) } catch { e => .Err(e) }
+}
+
+priv fn build_film(floor: bool) -> Result<bloodshot.Scene<Barrel>, bloodshot.Error> {
+    try { .Ok(film(floor)?) } catch { e => .Err(e) }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } { bloodshot.run_parametric_cli(std.os.args(), bind_controls, build_film) }
+}

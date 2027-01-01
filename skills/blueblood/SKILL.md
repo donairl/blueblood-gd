@@ -33,7 +33,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
    SDL_VIDEODRIVER=offscreen blood run marbles.main -- --shot /tmp/shot.png
    ```
 
-   `cube`, `gallery`, `marbles` and `temple` take `--shot`. `starter` does not.
+   `cube`, `gallery`, `marbles`, `temple` and `viewer` take `--shot`. `starter` does not.
 
 Run programs from the folder with `workspace.blood`: shaders and textures are found from there. Run
 `blood check` alone after an edit, before starting several `blood` commands at once. `blood test 'marbles.*'`
@@ -236,13 +236,16 @@ may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact sha
 
 ## Detailed models
 
-- Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making detailed 3D models from code.
+- `stage.assets.load_model("x.glb", stage.surface)` loads a binary glTF file, and `model.spawn(mut w, place)` puts it
+  into the world. `blood run viewer.main -- x.glb --shot /tmp/x.png` shows how the engine draws it.
+- Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making such models from code.
+  Read `skills/bloodshot/SKILL.md` before you make one: it has the whole way from there into a game, with an example.
 - Without another tool, `carve` in `demos/temple/src/carving.blood` makes a mesh from a function that says how far a
   point is from the surface. `statues.blood` beside it has figures made that way. Carving one takes up to a second.
 
 ## What is missing
 
-There is no gamepad input, sound, text, model files, skeletal animation or joints, and resting
-bodies never sleep. Say so, rather than calling something that is not there.
+There is no gamepad input, sound, text, skeletal animation or joints, models do not move by themselves, and
+resting bodies never sleep. Say so, rather than calling something that is not there.
 
 Reflections show only what is on the screen. Transparent surfaces are not sorted or blended.

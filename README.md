@@ -22,6 +22,7 @@ and opens its window with SDL3.
   - Ambient occlusion, bloom, fog with light beams, and particles that stream or burst, glowing or see-through
   - Shaders of your own, which can use the engine's lights and shadows and a clock, for wind and water
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
+  - Models from binary glTF files (`.glb`), with their materials and textures, without movement
   - Frustum culling
 - **Scene**: an entity-component world with parents and children. Each component type is packed in one
   array.
@@ -51,6 +52,7 @@ blood run gallery.main             # the second: materials, lights, shadows, fog
 blood run marbles.main             # the third: up to 800 marbles falling down stairs
 blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
+blood run viewer.main              # a barrel from a model file; give it a .glb file to see another
 blood run --release marbles.main   # any of them, optimised
 ```
 
@@ -94,13 +96,23 @@ To save one frame as a PNG instead of opening a window:
 SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
 
-`marbles.main` and `temple.main` take `--shot` too. With a number after the file, `temple.main` shows one of
+`marbles.main` and `temple.main` take `--shot` too, and `viewer.main` after the name of a model file. With a number after the file, `temple.main` shows one of
 its views on foot (0 to 8), or the gliding camera after that many seconds.
 
 ## Use it in a project of your own
 
 [docs/new-project.md](docs/new-project.md) shows how to start a game from `demos/starter`, either in this
 repository or in one of its own. There is also a [skill for AI agents](skills/blueblood/SKILL.md).
+
+## Models
+
+`demos/viewer` shows a `.glb` file as the engine draws it. This barrel was written in code with
+[Bloodshot](https://github.com/anomalyco/bloodshot), a separate tool in Blood, and has 2,088 triangles:
+
+![The viewer demo: an oak barrel with four iron hoops on a grey floor](docs/barrel.png)
+
+[skills/bloodshot](skills/bloodshot/SKILL.md) is a guide, also for AI agents, to making such a model and putting it
+into a game.
 
 ## Packages
 
