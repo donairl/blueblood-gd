@@ -90,6 +90,14 @@ pub fn Assets.add_mesh(mut a: Assets, data: MeshData) -> engine_ecs.MeshHandle n
     engine_ecs.MeshHandle { index: (a.bounds.len() - 1).to_u32() }
 }
 
+/// Gives a mesh new vertices, as many as it was made with, for things that change their form such as
+/// cloth. Everything that uses the mesh changes with it.
+pub fn Assets.update_mesh(mut a: Assets, mesh: engine_ecs.MeshHandle, vertices: [f32]) needs { Renderer } fails { RenderError } {
+    let at = mesh.index.to_u64()
+    Renderer.update_mesh(a.meshes.view_linear()[at], vertices)?
+    a.bounds[at] = bounds_of(vertices)
+}
+
 /// Compiles the GLSL files at `vert` and `frag`. A line `#include "path"` stands for the file at
 /// that path from its own folder, the first time it is asked for.
 pub fn Assets.load_shader(mut a: Assets, vert: str, frag: str) -> ShaderHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {

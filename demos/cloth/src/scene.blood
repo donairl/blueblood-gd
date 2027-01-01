@@ -1,0 +1,154 @@
+namespace cloth
+
+priv const STEPS_PER_SECOND: engine_core.Hz = 60
+
+priv const SKY: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.10, y: 0.24, z: 0.55 }
+    horizon: math.Vec3 { x: 0.62, y: 0.70, z: 0.78 }
+    ground: math.Vec3 { x: 0.16, y: 0.17, z: 0.17 }
+}
+
+/// How many steps before the picture that `--shot` takes: time for the blanket to come to rest.
+priv const SHOT_STEPS: u32 = 240
+
+/// Where the top of the flag is fastened.
+priv const MAST: math.Vec3 = math.Vec3 { x: -2.6, y: 3.3, z: 0.0 }
+
+priv const BALL: math.Vec3 = math.Vec3 { x: 1.1, y: 1.1, z: 0.0 }
+
+/// What the player can do.
+@derive(Copy, Eq)
+priv enum Action { Drop }
+
+/// A cloth, and the mesh that shows it.
+priv struct Draped { cloth: engine_physics.Cloth, mesh: engine_ecs.MeshHandle, data: engine_render.MeshData, points: Vec<math.Vec3> }
+
+pub struct Game {
+    priv world: engine_ecs.World
+    priv physics: engine_physics.Physics
+    priv keys: engine_core.Bindings<Action>
+    priv flag: Draped
+    priv blanket: Draped
+    priv ticks: u64
+}
+
+priv fn new_flag() -> engine_physics.Cloth {
+    let (columns, rows) = (engine_physics.Strands(37), engine_physics.Strands(25))
+    let weave = engine_physics.Weave { columns, rows, width: engine_physics.Length(1.8), height: engine_physics.Length(1.2), heft: engine_physics.Heft(0.15) }
+    let c = engine_physics.Cloth.new(weave, MAST.add(math.Vec3.new(0.94, -0.6, 0.0)), math.Quat.IDENTITY)
+    for r in 0..rows.to_u64() { let _ = c.pin_here(0, r) }
+    c
+}
+
+/// Lies in the air over the ball, a little askew.
+priv fn new_blanket() -> engine_physics.Cloth {
+    let side = engine_physics.Length(2.4)
+    let weave = engine_physics.Weave { columns: engine_physics.Strands(49), rows: engine_physics.Strands(49), width: side, height: side, heft: engine_physics.Heft(0.3) }
+    engine_physics.Cloth.new(weave, BALL.add(math.Vec3.new(0.1, 1.3, 0.05)), math.Quat.from_rotation_y(0.3).mul(math.Quat.from_rotation_x(-0.5 * std.f32.PI)))
+}
+
+priv fn add_draped(mut w: engine_ecs.World, mut assets: engine_render.Assets, move cloth: engine_physics.Cloth, look: engine_ecs.MaterialHandle) -> Draped needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError } {
+    let data = engine_render.sheet(cloth.points(), cloth.columns())
+    let mesh = assets.add_mesh(data)?
+    // The points are places in the world already.
+    let e = w.spawn(engine_ecs.Transform {})?
+    w.set_mesh(e, mesh, look)?
+    Draped { cloth: move cloth, mesh, data: move data, points: [] }
+}
+
+priv fn show(mut d: Draped, mut assets: engine_render.Assets, alpha: f32) needs { engine_render.Renderer } fails { engine_render.RenderError } {
+    d.cloth.between(alpha, mut d.points)
+    d.data.bend_sheet(d.points, d.cloth.columns())
+    assets.update_mesh(d.mesh, d.data.vertices)?
+}
+
+/// Red above white, in sRGB.
+priv fn flag_picture() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for row in 0..64 {
+        let color = if row < 32 { [206u8, 17u8, 38u8, 255u8] } else { [245u8, 245u8, 245u8, 255u8] }
+        for part in color { out.push(part) }
+    }
+    out
+}
+
+pub fn Game.new(mut stage: engine_render.Stage) -> Game needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let (shader, white) = (stage.surface, math.Vec3.splat(1.0))
+    let box = stage.assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
+    let sphere = stage.assets.add_mesh(engine_render.sphere(32))?
+    let stripes = stage.assets.add_texture(engine_render.Size { width: 1, height: 64 }, flag_picture(), .Color)?
+    let grey = stage.assets.add_material(engine_render.Material { shader, tint: math.Vec3.splat(0.35), roughness: engine_render.Unit(0.8) })
+    let steel = stage.assets.add_material(engine_render.Material { shader, tint: math.Vec3.splat(0.6), roughness: engine_render.Unit(0.3), metallic: engine_render.Unit(1.0) })
+    let gold = stage.assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(1.0, 0.71, 0.29), roughness: engine_render.Unit(0.25), metallic: engine_render.Unit(1.0) })
+    let striped = stage.assets.add_material(engine_render.Material { shader, albedo: stripes, roughness: engine_render.Unit(0.8) })
+    let blue = stage.assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.05, 0.16, 0.42), roughness: engine_render.Unit(0.75) })
+
+    let (world, physics) = (engine_ecs.World.new(64), engine_physics.Physics.new())
+    let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 2.9, 6.8), rotation: math.Quat.from_rotation_x(-0.2) })?
+    world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(0.6), occlusion: engine_ecs.Reach(0.4), bloom: engine_ecs.Share(0.03) })?
+    let to_light = math.Vec3.new(0.6, 1.0, 0.7).normalize_or_zero()
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(2.6, 2.4, 2.0), shadow_distance: engine_ecs.Distance(25.0) })?
+
+    let floor = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, -0.5, 0.0), scale: math.Vec3.new(30.0, 1.0, 30.0) })?
+    world.set_mesh(floor, box, grey)?
+    physics.set_body(world, floor, engine_physics.Body { shape: engine_physics.Shape.Box { x: engine_physics.Length(15.0), y: engine_physics.Length(0.5), z: engine_physics.Length(15.0) } })?
+    let stand = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(BALL.x, 0.25, BALL.z), scale: math.Vec3.new(0.9, 0.5, 0.9) })?
+    world.set_mesh(stand, box, grey)?
+    physics.set_body(world, stand, engine_physics.Body { shape: engine_physics.Shape.Box { x: engine_physics.Length(0.45), y: engine_physics.Length(0.25), z: engine_physics.Length(0.45) } })?
+    let ball = world.spawn(engine_ecs.Transform { translation: BALL, scale: math.Vec3.splat(1.2) })?
+    world.set_mesh(ball, sphere, gold)?
+    physics.set_body(world, ball, engine_physics.Body { shape: engine_physics.Shape.Sphere { radius: engine_physics.Length(0.6) } })?
+    let mast = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(MAST.x, 1.75, 0.0), scale: math.Vec3.new(0.07, 3.5, 0.07) })?
+    world.set_mesh(mast, box, steel)?
+
+    let flag = add_draped(mut world, mut stage.assets, new_flag(), striped)?
+    let blanket = add_draped(mut world, mut stage.assets, new_blanket(), blue)?
+    let keys = engine_core.Bindings { all: [engine_core.Binding { action: Action.Drop, button: engine_core.Button.SPACE }].to_vec() }
+    Game { world, physics, keys, flag, blanket, ticks: 0 }
+}
+
+/// Gusts that swing about the way the flag flies.
+priv fn wind_at(seconds: f32) -> math.Vec3 {
+    let gust = 6.0 + 2.0 * std.f32.sin(0.7 * seconds) + 1.2 * std.f32.sin(2.3 * seconds)
+    math.Vec3.new(gust, 0.4 * std.f32.sin(1.9 * seconds), 2.2 * std.f32.sin(4.1 * seconds) + 1.3 * std.f32.sin(6.7 * seconds))
+}
+
+pub fn Game.step(mut g: Game, input: engine_core.Controls, seconds: f32) fails { engine_ecs.EcsError } {
+    g.ticks += 1
+    g.world.begin_step()
+    if g.keys.pressed(input, .Drop) { g.blanket.cloth = new_blanket() }
+    g.physics.step(mut g.world, seconds)?
+    g.flag.cloth.step(g.physics, wind_at(g.ticks.to_f32() * seconds), seconds)
+    // Out of the wind, near the ground.
+    g.blanket.cloth.step(g.physics, math.Vec3.ZERO, seconds)
+}
+
+pub fn Game.draw(mut g: Game, mut stage: engine_render.Stage, now_ns: u64, alpha: f32) -> u64 needs { engine_render.Renderer } fails { engine_render.RenderError } {
+    show(mut g.flag, mut stage.assets, alpha)?
+    show(mut g.blanket, mut stage.assets, alpha)?
+    stage.draw(g.world, now_ns, alpha)?
+}
+
+/// Runs until the player quits, or with `shot`, writes one picture to that PNG file.
+pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(SKY, engine_render.SHADERS)?
+    defer engine_render.Stage.destroy(move stage)
+    let g = Game.new(mut stage)?
+    let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+    let seconds = game.step_ns().to_f32() * 1.0e-9
+    if shot is .Some(path) {
+        for _ in 0..SHOT_STEPS { g.step(engine_core.Controls.after([]), seconds)? }
+        let _ = g.draw(mut stage, 0, 1.0)?
+        std.sys.Fs.write(path, engine_render.capture_png()?)?
+        return
+    }
+    while game.next() is .Some(frame) {
+        for _ in 0..frame.steps {
+            game.input.begin_step()
+            g.step(game.input, seconds)?
+        }
+        let _ = g.draw(mut stage, g.ticks * game.step_ns(), frame.alpha)?
+        engine_render.Renderer.present()
+    }
+}

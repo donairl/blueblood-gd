@@ -67,3 +67,39 @@ pub fn sphere(rings: Rings) -> MeshData {
     }
     m
 }
+
+/// A sheet such as cloth through `points`, which lie in rows of `columns`: from left to right, and the
+/// rows from top to bottom. It has both sides, smooth and white, because the engine does not draw the
+/// back of a triangle.
+pub fn sheet(points: [math.Vec3], columns: u64) -> MeshData {
+    let m = MeshData { vertices: [], indices: [] }
+    m.bend_sheet(points, columns)
+    let (rows, count) = (points.len() / columns, points.len())
+    for r in 0..rows - 1 {
+        for c in 0..columns - 1 {
+            let (a, b) = (r * columns + c, (r + 1) * columns + c)
+            for i in [a, b, a + 1, a + 1, b, b + 1] { m.indices.push(i.to_u32()) }
+            for i in [a, a + 1, b, a + 1, b + 1, b] { m.indices.push((count + i).to_u32()) }
+        }
+    }
+    m
+}
+
+/// Moves the vertices of a `sheet` to new points, for `Assets.update_mesh`.
+pub fn MeshData.bend_sheet(mut m: MeshData, points: [math.Vec3], columns: u64) {
+    m.vertices.clear()
+    let rows = points.len() / columns
+    for side in [1.0f32, -1.0f32] {
+        for r in 0..rows {
+            for c in 0..columns {
+                let i = r * columns + c
+                let left = points[if c > 0 { i - 1 } else { i }]
+                let right = points[if c + 1 < columns { i + 1 } else { i }]
+                let above = points[if r > 0 { i - columns } else { i }]
+                let below = points[if r + 1 < rows { i + columns } else { i }]
+                let normal = below.sub(above).cross(right.sub(left)).normalize_or_zero().scale(side)
+                m.push_vertex(points[i], normal, math.Vec3.splat(1.0), c.to_f32() / (columns - 1).to_f32(), r.to_f32() / (rows - 1).to_f32())
+            }
+        }
+    }
+}

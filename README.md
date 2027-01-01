@@ -34,6 +34,10 @@ and opens its window with SDL3.
 - **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
   bounce. Fast things do not pass through thin walls. There are ray casts, overlap queries, collision
   layers, triggers, and events for when things begin and stop touching.
+- **Cloth**: flags, curtains and blankets that hang, fold, blow in the wind and lie on spheres, boxes,
+  capsules and planes. It does not push bodies, and folds pass through each other.
+
+![The cloth demo: a red and white flag on a mast, and a blue blanket over a golden ball](docs/cloth.png)
 
 ## Requirements
 
@@ -50,6 +54,7 @@ Run these from the project folder, because the demos load their shaders and text
 blood run --release temple.main    # the first picture: a temple in the rainforest, to look at or walk in
 blood run gallery.main             # the second: materials, lights, shadows, fog
 blood run marbles.main             # the third: up to 800 marbles falling down stairs
+blood run --release cloth.main     # a flag in the wind, and a blanket over a ball: Space drops it again
 blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run viewer.main              # a barrel from a model file; give it a .glb file to see another
@@ -121,7 +126,7 @@ into a game.
 | `engine_math` | Frustums, bounding spheres, shadow views and SIMD batch transforms, on top of Blood's `math` |
 | `engine_ecs` | Entities, components, parents and children |
 | `engine_core` | Fixed-step game loop, input, and gathering what a camera sees |
-| `engine_physics` | Rigid body physics: shapes, contacts, a solver, queries and events |
+| `engine_physics` | Rigid body physics: shapes, contacts, a solver, queries and events. Cloth |
 | `engine_render` | Meshes, materials, textures, shaders and the drawing passes, without any OpenGL calls |
 | `engine_platform` | The SDL3 window and the OpenGL 4.5 backend |
 | `demos/*` | Programs that use the engine |

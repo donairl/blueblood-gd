@@ -14,7 +14,8 @@ In a game that has the engine as a submodule, the paths below are inside that su
 
 1. Read the nearest example: `demos/starter` (the least a game needs), `demos/gallery` (textures, lamps, fog,
    particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies), `demos/temple` (walking with
-   collisions, a button on the screen, wind and water in shaders, many plants from a few meshes). To start a game, follow `docs/new-project.md`.
+   collisions, a button on the screen, wind and water in shaders, many plants from a few meshes), `demos/cloth` (a
+   flag and a blanket). To start a game, follow `docs/new-project.md`.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -33,7 +34,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
    SDL_VIDEODRIVER=offscreen blood run marbles.main -- --shot /tmp/shot.png
    ```
 
-   `cube`, `gallery`, `marbles`, `temple` and `viewer` take `--shot`. `starter` does not.
+   `cloth`, `cube`, `gallery`, `marbles`, `temple` and `viewer` take `--shot`. `starter` does not.
 
 Run programs from the folder with `workspace.blood`: shaders and textures are found from there. Run
 `blood check` alone after an edit, before starting several `blood` commands at once. `blood test 'marbles.*'`
@@ -46,7 +47,7 @@ runs one package's tests.
 | `engine_math` | Frustums, shadow views, batch transforms | `math` |
 | `engine_ecs` | `World`, `Entity`, `Transform` and the components | `math` |
 | `engine_core` | `GameLoop`, `Input`, `Scene` | the two above |
-| `engine_physics` | `Physics`, `Body`, `Shape`, events, ray casts | `engine_ecs` |
+| `engine_physics` | `Physics`, `Body`, `Shape`, events, ray casts, `Cloth` | `engine_ecs` |
 | `engine_render` | `Stage`, `Assets`, `Material`, meshes, GLSL in `shaders/` | no OpenGL calls |
 | `engine_platform` | SDL3 and OpenGL | the only package with `ffi` |
 
@@ -104,6 +105,27 @@ pub fn step(mut w: engine_ecs.World, mut p: engine_physics.Physics, door: engine
 - Collect first and despawn after, as above: `w` and `p` cannot change while you read from them. Despawning is
   enough, and the physics forgets the body in the next step.
 - Game rules go in the fixed step. Using the frame's own time makes the game depend on the frame rate.
+
+Cloth is a grid of points in the world's own space. The physics moves them, and a mesh shows them:
+
+```blood
+pub fn hang_curtain(mut w: engine_ecs.World, mut assets: engine_render.Assets, look: engine_ecs.MaterialHandle, place: math.Vec3) -> (engine_physics.Cloth, engine_ecs.MeshHandle) needs { engine_render.Renderer } fails { engine_ecs.EcsError, engine_render.RenderError } {
+    let weave = engine_physics.Weave { columns: engine_physics.Strands(25), rows: engine_physics.Strands(31), width: engine_physics.Length(1.6), height: engine_physics.Length(2.0) }
+    let c = engine_physics.Cloth.new(weave, place, math.Quat.IDENTITY)
+    for column in 0..c.columns() { let _ = c.pin_here(column, 0) }
+    let mesh = assets.add_mesh(engine_render.sheet(c.points(), c.columns()))?
+    w.set_mesh(w.spawn(engine_ecs.Transform {})?, mesh, look)?
+    (c, mesh)
+}
+```
+
+- Call `c.step(physics, wind, seconds)` after each `Physics.step`. In each frame `c.between(alpha, mut points)`,
+  `data.bend_sheet(points, c.columns())` and `assets.update_mesh(mesh, data.vertices)` show it: see `show` in
+  `demos/cloth/src/scene.blood`. Leave its entity's transform alone.
+- `c.pin(column, row, place)` holds and moves a point, `c.unpin` lets go.
+- Bodies push it, but it does not push them, and it passes through itself and through `Shape.Mesh`. Only its points
+  collide, so keep them closer together than the smallest body.
+- In a release build, a step takes about 1.6 ms for each 1000 points.
 
 Keys and mouse buttons. A game names its own actions and never asks for a key in its rules:
 

@@ -42,3 +42,20 @@ test "generated shapes are solid and face outwards" {
         assert ball.vertices[1] == 0.5 && ball.vertices[10] == 0.0
     }
 }
+
+test "a sheet has two sides that face away from each other" {
+    // Two columns, three rows, seen from +Z.
+    let points = [math.Vec3.new(0.0, 2.0, 0.0), math.Vec3.new(1.0, 2.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(1.0, 1.0, 0.0), math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0)]
+    let m = sheet(points, 2)
+    assert m.vertices.len() == 12 * VERTEX_FLOATS && m.indices.len() == 24
+    for t in 0..8u64 {
+        let corner: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+        for k in 0..3u64 {
+            let at = m.indices[t * 3 + k].to_u64() * VERTEX_FLOATS
+            corner[k] = math.Vec3.new(m.vertices[at], m.vertices[at + 1], m.vertices[at + 2])
+        }
+        let front = corner[1].sub(corner[0]).cross(corner[2].sub(corner[0])).z
+        // Each triangle winds the way its normals say.
+        assert front * m.vertices[m.indices[t * 3].to_u64() * VERTEX_FLOATS + 5] == 1.0
+    }
+}

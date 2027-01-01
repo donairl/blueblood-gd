@@ -16,6 +16,8 @@ pub struct Stats {
     pub shadow_passes: u64 = 0
     pub shadow_draws: u64 = 0
     pub presents: u64 = 0
+    /// How often a mesh was given new vertices.
+    pub updates: u64 = 0
 }
 
 /// One `Renderer.draw`. Resources are named by the order they were created in, from 1.
@@ -84,7 +86,11 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     let st: std.sync.Shared<std.sync.Mutex<Headless>> = new_headless(size, fail_at)
     fn create_mesh(vertices: [f32], indices: [u32]) -> Mesh fails { RenderError } {
         check_mesh(vertices, indices)?
-        Mesh.from_raw(RawMesh { object: claim(st)?, buffer: 0, index_count: indices.len().to_u32(), index_offset: 0 })
+        Mesh.from_raw(RawMesh { object: claim(st)?, buffer: 0, index_count: indices.len().to_u32(), index_offset: vertices.len() * 4 })
+    }
+    fn update_mesh(mesh: Mesh, vertices: [f32]) fails { RenderError } {
+        check_update(mesh, vertices)?
+        st.with_mutex { mut h => h.stats.updates += 1 }
     }
     fn destroy_mesh(move mesh: Mesh) {
         let _ = Mesh.into_raw(move mesh)

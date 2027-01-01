@@ -24,6 +24,10 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.delete_vertex_arrays(1, [raw.object])
         Gl.delete_buffers(1, [raw.buffer])
     }
+    fn update_mesh(mesh: engine_render.Mesh, vertices: [f32]) fails { engine_render.RenderError } {
+        engine_render.check_update(mesh, vertices)?
+        Gl.buffer_write_f32(mesh.raw.buffer, 0, mesh.raw.index_offset.to_i64(), vertices)
+    }
     fn create_shader(vert: str, frag: str) -> engine_render.Shader fails { engine_render.RenderError } {
         link(vert, frag)?
     }

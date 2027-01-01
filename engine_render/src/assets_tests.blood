@@ -267,3 +267,29 @@ test "a burst of particles leaves together, once" {
         assert generations[0] == generations[1] && generations[2] == generations[3] && generations[0] != generations[2]
     }
 }
+
+test "a mesh can change its form, and is then looked for where it is now" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let data = box()
+        let mesh = a.add_mesh(data)?
+        let shader = a.load_shader("/s.vert", "/s.frag")?
+        let look = a.add_material(Material { shader })
+        let w = engine_ecs.World.new(4)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 5.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        let e = w.spawn(engine_ecs.Transform {})?
+        w.set_mesh(e, mesh, look)?
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        assert a.draw(w, mut scene, 1.0) == 1
+        // Behind the camera.
+        for i in 0..data.vertices.len() / VERTEX_FLOATS { data.vertices[i * VERTEX_FLOATS + 2] += 20.0 }
+        a.update_mesh(mesh, data.vertices)?
+        assert a.draw(w, mut scene, 1.0) == 0
+        let refused = try { a.update_mesh(mesh, data.vertices[0..VERTEX_FLOATS])?; false } catch { RenderError.Invalid { .. } => true, _ => ? }
+        assert refused && HeadlessStats.stats().updates == 1
+    }
+}

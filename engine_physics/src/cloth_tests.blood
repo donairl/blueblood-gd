@@ -1,0 +1,179 @@
+namespace engine_physics
+
+priv const STILL_AIR: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+priv fn towel() -> Weave { Weave { columns: Strands(21), rows: Strands(21), width: Length(2.0), height: Length(2.0) } }
+
+/// Lying flat at `height`, face up.
+priv fn flat(weave: Weave, height: f32) -> Cloth {
+    Cloth.new(weave, math.Vec3.new(0.0, height, 0.0), math.Quat.from_rotation_x(-0.5 * std.f32.PI))
+}
+
+pub fn Yard.drape(mut y: Yard, mut c: Cloth, wind: math.Vec3, steps: u32) fails { engine_ecs.EcsError } {
+    for _ in 0..steps {
+        y.run(1)?
+        c.step(y.physics, wind, TICK)
+    }
+}
+
+/// The most any thread is longer than it was made, as a share.
+priv fn longest(c: Cloth) -> f32 {
+    let worst = 0.0f32
+    for t in c.ties {
+        if t.give == 0.0 { worst = std.f32.max(worst, c.places[t.a].distance(c.places[t.b]) / t.rest - 1.0) }
+    }
+    worst
+}
+
+test "a cloth on two pins hangs without stretching, and comes to rest" {
+    let y = yard()
+    let c = Cloth.new(towel(), math.Vec3.new(0.0, 3.0, 0.0), math.Quat.IDENTITY)
+    let corner = c.points()[0]
+    assert c.pin_here(0, 0) && c.pin_here(20, 0)
+    assert !c.pin_here(21, 0) && !c.unpin(0, 21)
+    y.drape(mut c, STILL_AIR, 900)?
+    assert c.points()[0] == corner
+    assert longest(c) < 0.03
+    assert fastest(c) < 0.05
+    // Without them it falls.
+    assert c.unpin(0, 0) && c.unpin(20, 0)
+    y.drape(mut c, STILL_AIR, 30)?
+    assert c.points()[0].y < corner.y - 0.5
+}
+
+test "a cloth lies over every shape and never gets into it" {
+    for shape in [ball(0.5), block(0.5, 0.4, 0.5), pill(0.3, 0.3)] {
+        let y = yard()
+        let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+        let pose = Pose { place: math.Vec3.new(0.0, 1.0, 0.0), turn: math.Quat.from_rotation_y(0.4) }
+        let _ = y.put(Body { shape }, pose)?
+        let c = flat(towel(), 2.2)
+        let .Some(round) = shape.rounded() else { assert false; return }
+        for _ in 0..240 {
+            y.drape(mut c, STILL_AIR, 1)?
+            for at in c.points() {
+                let (_, deep) = round.way_out(pose, at, 0.0)
+                assert deep < 0.001 && at.y > -0.001
+            }
+        }
+        let high = 0.0f32
+        for at in c.points() { high = std.f32.max(high, at.y) }
+        // It is still on top, not on the floor.
+        assert high > 1.35
+        assert longest(c) < 0.05
+    }
+}
+
+test "friction keeps a cloth on a slope, and without it the cloth slides off" {
+    for (friction, slides) in [(1.0f32, false), (0.0f32, true)] {
+        let y = yard()
+        let _ = y.put(FLOOR, tilted(0.3))?
+        let c = Cloth.new(Weave { friction: Friction(friction), ..towel() }, math.Vec3.new(0.0, 0.03, 0.0), math.Quat.from_rotation_z(0.3).mul(math.Quat.from_rotation_x(-0.5 * std.f32.PI)))
+        y.drape(mut c, STILL_AIR, 90)?
+        assert (c.points()[220].length() > 0.5) == slides
+    }
+}
+
+test "wind carries a cloth, but never faster than it blows" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let c = Cloth.new(Weave { heft: Heft(0.001), ..towel() }, math.Vec3.ZERO, math.Quat.IDENTITY)
+    for _ in 0..120 {
+        y.drape(mut c, math.Vec3.new(0.0, 0.0, 6.0), 1)?
+        let all = math.Vec3.ZERO
+        for s in c.speeds { all = all.add(s) }
+        assert all.length() / c.speeds.len().to_f32() < 6.01
+    }
+    assert c.points()[220].z > 4.0
+}
+
+test "a cloth and a body only meet if each minds the layer of the other" {
+    for (layer, mask, falls) in [(1u32, 1u32, false), (1u32, 2u32, true), (2u32, 1u32, true)] {
+        let y = yard()
+        let _ = y.put(Body { shape: Shape.Plane, layer: 1, mask: 1 }, still(0.0, 0.0, 0.0))?
+        let c = flat(Weave { layer, mask, ..towel() }, 0.5)
+        y.drape(mut c, STILL_AIR, 60)?
+        assert (c.points()[0].y < -0.1) == falls
+    }
+}
+
+test "pins move the cloth smoothly, and drawing falls between the steps" {
+    let y = yard()
+    let c = Cloth.new(towel(), math.Vec3.ZERO, math.Quat.IDENTITY)
+    let from = c.points()[0]
+    let to = from.add(math.Vec3.new(0.1, 0.0, 0.0))
+    assert c.pin(0, 0, to)
+    y.drape(mut c, STILL_AIR, 1)?
+    assert c.points()[0].distance(to) < 1.0e-6
+    let out: Vec<math.Vec3> = []
+    c.between(0.5, mut out)
+    assert out.len() == 441 && out[0].distance(from.lerp(to, 0.5)) < 1.0e-6
+}
+
+test "the same steps make the same cloth" {
+    let ends: Vec<Vec<math.Vec3>> = []
+    for _ in 0..2 {
+        let y = yard()
+        let _ = y.put(Body { shape: ball(0.5), mass: Mass(1.0) }, still(0.2, 0.0, 0.1))?
+        let c = flat(towel(), 0.8)
+        y.drape(mut c, math.Vec3.new(1.0, 0.0, 2.0), 60)?
+        ends.push(c.points().to_vec())
+    }
+    assert ends[0] == ends[1]
+}
+
+priv fn fastest(c: Cloth) -> f32 {
+    let most = 0.0f32
+    for s in c.speeds { most = std.f32.max(most, s.length()) }
+    most
+}
+
+priv const STIFF: Give = Give(0.0)
+
+test "no cloth shakes itself apart, whatever it is made of" {
+    let weaves = [
+        towel()
+        Weave { shear: STIFF, bend: STIFF, ..towel() }
+        Weave { columns: Strands(40), rows: Strands(6), ..towel() }
+        Weave { heft: Heft(0.01), damping: Damping(0.0), ..towel() }
+        Weave { heft: Heft(5.0), ..towel() }
+    ]
+    for weave in weaves {
+        let y = yard()
+        // It falls as fast as the air lets it: where its drag carries its weight.
+        let falling = flat(weave, 0.0)
+        y.drape(mut falling, STILL_AIR, 400)?
+        assert fastest(falling) < 1.02 * std.f32.sqrt(9.81 * weave.heft / (0.5 * AIR))
+        assert longest(falling) < 0.01
+        let blown = Cloth.new(weave, math.Vec3.ZERO, math.Quat.IDENTITY)
+        assert blown.pin_here(0, 0) && blown.pin_here(blown.columns() - 1, 0)
+        y.drape(mut blown, math.Vec3.new(3.0, 0.0, 12.0), 400)?
+        // Its free corners may crack like a whip.
+        assert fastest(blown) < 60.0 && longest(blown) < 0.25
+        for at in blown.points() { assert at.length() < 4.0 }
+    }
+}
+
+test "a fine cloth holds together as well" {
+    let y = yard()
+    let c = Cloth.new(Weave { columns: Strands(49), rows: Strands(49), ..towel() }, math.Vec3.ZERO, math.Quat.IDENTITY)
+    assert c.pin_here(0, 0) && c.pin_here(48, 0)
+    y.drape(mut c, STILL_AIR, 300)?
+    assert fastest(c) < 0.5 && longest(c) < 0.05
+}
+
+test "a body that moves takes the cloth along, and does not pass through it" {
+    let y = yard()
+    let crate = y.put(Body { shape: block(1.5, 0.1, 1.5), static_friction: Friction(1.0), dynamic_friction: Friction(1.0) }, still(0.0, 0.0, 0.0))?
+    let c = flat(Weave { friction: Friction(1.0), ..towel() }, 0.13)
+    for n in 0u32..120u32 {
+        y.world.begin_step()
+        // Up and aside at a metre per second.
+        let far = (n + 1).to_f32() * TICK
+        y.world.set_transform(crate, engine_ecs.Transform { translation: math.Vec3.new(far, far, 0.0) })?
+        y.physics.step(mut y.world, TICK)?
+        c.step(y.physics, STILL_AIR, TICK)
+        for at in c.points() { assert at.y > far + 0.099 }
+    }
+    assert (c.points()[220].x - 2.0).abs() < 0.2
+}

@@ -43,7 +43,7 @@ pub fn RenderError.message(e: RenderError) -> str {
     }
 }
 
-/// The backend's names for a mesh's GPU objects.
+/// The backend's names for a mesh's GPU objects. Its vertices take the `index_offset` bytes before its indices.
 @derive(Copy)
 pub struct RawMesh { pub object: u32, pub buffer: u32, pub index_count: u32, pub index_offset: u64 }
 
@@ -256,6 +256,9 @@ pub service Renderer {
     /// Fails `Invalid` unless `check_mesh` accepts the data.
     fn create_mesh(vertices: [f32], indices: [u32]) -> Mesh fails { RenderError };
     fn destroy_mesh(move mesh: Mesh);
+    /// Replaces every vertex of `mesh`. Its triangles stay. Fails `Invalid` unless `check_update` accepts
+    /// the data.
+    fn update_mesh(mesh: Mesh, vertices: [f32]) fails { RenderError };
     fn create_shader(vert: str, frag: str) -> Shader fails { RenderError };
     fn destroy_shader(move shader: Shader);
     /// `rgba` is 4 bytes per pixel, top row first. Fails `Invalid` unless `check_texture` accepts it.
@@ -320,6 +323,12 @@ pub fn check_mesh(vertices: [f32], indices: [u32]) fails { RenderError } {
     for i in indices {
         if i.to_u64() >= count { fail RenderError.Invalid { what: "mesh: index $i, but only $count vertices" } }
     }
+}
+
+/// Refuses new vertices for a mesh that had another number of them.
+pub fn check_update(mesh: Mesh, vertices: [f32]) fails { RenderError } {
+    let (have, need) = (vertices.len(), mesh.raw.index_offset / 4)
+    if have != need { fail RenderError.Invalid { what: "mesh: $have numbers, but it was made with $need" } }
 }
 
 pub fn check_cube_map(side: Extent, levels: u32, texels: [f32]) fails { RenderError } {
