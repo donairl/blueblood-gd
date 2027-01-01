@@ -42,8 +42,8 @@ test "each cascade holds the view up to its reach, clear of the border, and the 
             for u in [-1.0f32, 0.3f32, 1.0f32] {
                 for v in [-1.0f32, 0.3f32, 1.0f32] {
                     for depth in [l.near, reach * 0.5, reach] {
-                        // Snapping uses at most one of the border's four texels, each 2 / SIDE wide.
-                        assert farthest(c.view_proj.transform_point3(l.point(u, v, depth))) < 1.0 - 2.9 * 2.0 / SIDE.to_f32()
+                        // Snapping uses at most one of the border's texels, each 2 / SIDE wide.
+                        assert farthest(c.view_proj.transform_point3(l.point(u, v, depth))) < 1.0 - (BORDER - 1.1) * 2.0 / SIDE.to_f32()
                     }
                 }
             }
@@ -105,7 +105,7 @@ test "a lamp's map holds its cone, clear of the border, with depth running away 
             let q = eye.add(ray.scale(range * share))
             let p = m.mul_vec4(math.Vec4.new(q.x, q.y, q.z, 1.0))
             assert p.w > 0.0
-            assert std.f32.max(p.x.abs(), p.y.abs()) / p.w < 1.0 - 3.9 * 2.0 / SIDE.to_f32()
+            assert std.f32.max(p.x.abs(), p.y.abs()) / p.w < 1.0 - (BORDER - 0.1) * 2.0 / SIDE.to_f32()
             assert p.z / p.w > last
             last = p.z / p.w
         }

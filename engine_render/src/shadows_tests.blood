@@ -99,3 +99,45 @@ test "a lamp's map shows what its beam covers, and its light reaches the shaders
         assert (std.f32.cos(0.3) * first.cone_scale + first.cone_offset).abs() < 0.001
     }
 }
+
+test "a point lamp sees each thing around it in one of its six maps" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let mesh = a.add_mesh(box())?
+        let material = a.add_material(Material { shader: a.load_shader("/s.vert", "/s.frag")? })
+        let shadows = Shadows.new(a.load_shader("/s.vert", "/s.frag")?)?
+        defer Shadows.destroy(move shadows)
+        let w = engine_ecs.World.new(16)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 9.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        // Before it in the list, so the point lamp's maps do not start at 0.
+        let spot = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 8.0), rotation: math.Quat.from_rotation_y(std.f32.PI) })?
+        w.set_lamp(spot, engine_ecs.Lamp { color: BLUE, beam: engine_ecs.Beam.Spot { inner: engine_ecs.ConeAngle(0.2), outer: engine_ecs.ConeAngle(0.3) } })?
+        let lamp = w.spawn(engine_ecs.Transform {})?
+        w.set_lamp(lamp, engine_ecs.Lamp { color: RED, beam: engine_ecs.Beam.Point })?
+        let around = [math.Vec3.new(5.0, 0.0, 0.0), math.Vec3.new(-5.0, 0.0, 0.0), math.Vec3.new(0.0, 5.0, 0.0), math.Vec3.new(0.0, -5.0, 0.0), math.Vec3.new(0.0, 0.0, 5.0), math.Vec3.new(0.0, 0.0, -5.0)]
+        for p in around {
+            let e = w.spawn(engine_ecs.Transform { translation: p })?
+            w.set_mesh(e, mesh, material)?
+        }
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        let layers: Vec<u32> = []
+        for d in HeadlessStats.drawn() { if d.shadow is .Some((_, layer)) { layers.push(layer) } }
+        assert layers == [1u32, 2u32, 3u32, 4u32, 5u32, 6u32].to_vec()
+        let .Some(p) = HeadlessStats.shadows() else { assert false; return }
+        assert p.lamp_maps == 7 && HeadlessStats.stats().shadow_passes == 7
+        for i in 0..6u64 {
+            // Map 1 + i looks straight at the i-th box.
+            let c = p.lamps[i + 1].mul_vec4(math.Vec4.new(around[i].x, around[i].y, around[i].z, 1.0))
+            assert c.x.abs() < 0.0001 && c.y.abs() < 0.0001 && (c.w - 5.0).abs() < 0.0001
+        }
+        Renderer.begin_frame(math.Vec3.ZERO)
+        let _ = a.draw(w, mut scene, 1.0)
+        let .Some(l) = HeadlessStats.lamps() else { assert false; return }
+        assert l.count == 2 && l.lamps[1].map == 1 && l.lamps[1].cone_scale == 0.0 && l.lamps[1].cone_offset == 1.0
+    }
+}

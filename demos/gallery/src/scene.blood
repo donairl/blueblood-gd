@@ -51,6 +51,7 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     world.set_mesh(crate, box, wood)?
     let light = world.spawn(scaled(at(0.0, 2.4, 0.0), 0.35, 0.35, 0.35))?
     world.set_mesh(light, ball, lamp)?
+    world.set_lamp(light, engine_ecs.Lamp { color: math.Vec3.new(5.0, 3.25, 1.25), beam: engine_ecs.Beam.Point, range: engine_ecs.Distance(9.0) })?
     let unseen = world.spawn(at(0.0, 1.0, 20.0))?
     world.set_mesh(unseen, box, wood)?
 

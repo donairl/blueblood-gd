@@ -39,6 +39,8 @@ pub type ConeAngle = f32 where self > 0.0 && self < 1.5
 /// Where a lamp shines.
 @derive(Copy, Eq)
 pub enum Beam {
+    /// All round.
+    Point
     /// In a cone along its entity's -Z axis: fully within `inner` radians of it, fading out by `outer`.
     Spot { inner: ConeAngle, outer: ConeAngle }
 }

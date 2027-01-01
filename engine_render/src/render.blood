@@ -165,7 +165,7 @@ pub struct LampParams {
     pub cone_scale: f32 = 0.0
     pub direction: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     pub cone_offset: f32 = 1.0
-    /// Its shadow map, or -1.
+    /// Its first shadow map, or -1. A lamp with no cone, whose `cone_scale` is 0, has six.
     pub map: i32 = -1
     pub pad: [i32; 3] = [0; 3]
 }

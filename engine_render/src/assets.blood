@@ -154,6 +154,8 @@ priv fn view_lamp(l: engine_core.PlacedLamp) -> LampParams {
         map: if l.map is .Some(at) { at.to_i32() } else { -1 }
     }
     match l.lamp.beam {
+        // The defaults are full strength all round.
+        .Point => {}
         .Spot { inner, outer } => {
             // Equal angles make a hard edge, not a division by zero.
             p.cone_scale = 1.0 / std.f32.max(std.f32.cos(inner) - std.f32.cos(outer), 0.0001)

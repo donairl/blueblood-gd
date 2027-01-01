@@ -5,8 +5,9 @@ pub const CASCADES: u64 = 4
 
 pub type CascadeIndex = u64 where self < 4
 
-/// Texels around each map's edge that the area it is for never reaches: room to snap and filter.
-priv const BORDER: f32 = 4.0
+/// Texels around each map's edge that the area it is for never reaches: room to snap, to look up
+/// points a little off a surface, and to filter.
+priv const BORDER: f32 = 6.0
 
 /// How far the splits lean from even spacing (0) towards even sharpness on screen (1).
 priv const SHARPNESS: f32 = 0.75

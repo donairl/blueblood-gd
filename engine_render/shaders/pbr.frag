@@ -44,10 +44,10 @@ struct Lamp {
     vec3 position;
     float range;
     vec3 color; // what a white surface facing it from a distance of 1 reflects
-    float cone_scale;
+    float cone_scale; // 0 for a point lamp
     vec3 direction; // unit, along the beam
     float cone_offset;
-    int map; // -1 for none
+    int map; // the first of its maps, or -1: a point lamp has six
 };
 
 layout(std140, binding = 3) uniform Lamps {
@@ -116,9 +116,18 @@ float sunlight(vec3 n) {
     return 1.0;
 }
 
-// How much of a lamp reaches this point past the things in its map.
-float lamplight(int map, vec3 n) {
-    if (map < 0 || map >= shadows.lamp_maps) return 1.0;
+// Which of a point lamp's maps shows what is `away` from it: +X, -X, +Y, -Y, +Z or -Z.
+int facing_map(vec3 away) {
+    vec3 a = abs(away);
+    if (a.x >= a.y && a.x >= a.z) return away.x > 0.0 ? 0 : 1;
+    if (a.y >= a.z) return away.y > 0.0 ? 2 : 3;
+    return away.z > 0.0 ? 4 : 5;
+}
+
+// How much of a lamp reaches this point past the things in its maps.
+float lamplight(Lamp lamp, vec3 n) {
+    if (lamp.map < 0 || lamp.map >= shadows.lamp_maps) return 1.0;
+    int map = lamp.map + (lamp.cone_scale == 0.0 ? facing_map(v_world - lamp.position) : 0);
     mat4 m = shadows.lamps[map];
     vec3 axis = vec3(m[0][3], m[1][3], m[2][3]); // the way the map looks
     float spread = 1.0 / length(vec3(m[0][0], m[1][0], m[2][0])); // its half-width at a depth of 1
@@ -180,7 +189,7 @@ void main() {
         float cone = clamp(dot(-l, lamps[i].direction) * lamps[i].cone_scale + lamps[i].cone_offset, 0.0, 1.0);
         float strength = max(1.0 - reach * reach, 0.0) / d2 * cone * cone;
         if (strength == 0.0 || dot(s.normal, l) <= 0.0) continue;
-        color += reflected(s, l) * lamps[i].color * strength * lamplight(lamps[i].map, flat_normal);
+        color += reflected(s, l) * lamps[i].color * strength * lamplight(lamps[i], flat_normal);
     }
     out_color = vec4(color, 1.0);
 }

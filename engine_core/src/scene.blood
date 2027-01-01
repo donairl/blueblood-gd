@@ -27,13 +27,31 @@ pub struct PlacedLamp {
     /// Unit vector along the beam.
     pub direction: math.Vec3
     pub lamp: engine_ecs.Lamp
-    /// Its shadow map, unless it casts none or they ran out.
+    /// The first of its `maps()` shadow maps, unless it casts none or they ran out.
     pub map: Option<u32>
 }
 
-/// World space to the lamp's shadow map of `side` texels.
-pub fn PlacedLamp.view_proj(l: PlacedLamp, side: u32) -> math.Mat4 {
+/// How many shadow maps it takes to see everything the lamp lights.
+pub fn PlacedLamp.maps(l: PlacedLamp) -> u32 {
     match l.lamp.beam {
+        .Point => 6
+        .Spot { .. } => 1
+    }
+}
+
+/// World space to shadow map `i` of the lamp, of `side` texels. A point lamp's look along +X, -X, +Y,
+/// -Y, +Z and -Z, and each shows what is mostly in that direction.
+pub fn PlacedLamp.view_proj(l: PlacedLamp, i: u32, side: u32) -> math.Mat4 {
+    match l.lamp.beam {
+        .Point => {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 }
+            let dir = match i / 2 {
+                0 => math.Vec3.new(sign, 0.0, 0.0)
+                1 => math.Vec3.new(0.0, sign, 0.0)
+                _ => math.Vec3.new(0.0, 0.0, sign)
+            }
+            engine_math.lamp_view(l.position, dir, std.f32.HALF_PI * 0.5, l.lamp.range, side)
+        }
         .Spot { outer, .. } => engine_math.lamp_view(l.position, l.direction, outer, l.lamp.range, side)
     }
 }
@@ -152,9 +170,9 @@ pub fn Scene.find_lamps(mut s: Scene, w: engine_ecs.World, view: View) -> [Place
     s.lamps.truncate(MAX_LAMPS)
     let next: u32 = 0
     for l in mut s.lamps {
-        if l.lamp.shadows && next < LAMP_MAPS {
+        if l.lamp.shadows && next + l.maps() <= LAMP_MAPS {
             l.map = .Some(next)
-            next += 1
+            next += l.maps()
         }
     }
     s.lamps

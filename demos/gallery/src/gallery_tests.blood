@@ -15,13 +15,13 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
     for path in [TILES, TILES_NORMAL, TILES_METAL_ROUGH, CRATE, CRATE_NORMAL] { std.sys.Fs.write(path, pixel)? }
 }
 
-test "each frame is five shadow passes, one offscreen pass and one to the window" {
+test "each frame is eleven shadow passes, one offscreen pass and one to the window" {
     provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
         write_files()?
         std.sys.Clock.Test.set_step(std.time.millis(16))
         run(.None)?
         let s = engine_render.HeadlessStats.stats()
-        assert s.shadow_passes == 15 && s.passes == 6 && s.fullscreen == 3 && s.presents == 3
+        assert s.shadow_passes == 33 && s.passes == 6 && s.fullscreen == 3 && s.presents == 3
         assert s.draws == 3 * IN_VIEW
         assert s.created == RESOURCES && s.live == 0
     }
