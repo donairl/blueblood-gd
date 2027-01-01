@@ -17,7 +17,7 @@ and opens its window with SDL3.
   - PBR materials (glTF's metallic-roughness model) with normal maps
   - Sun shadows in four cascades, plus spot and point lights with shadows
   - Image-based lighting from a sky, and reflections of whatever else is in view
-  - Ambient occlusion, bloom, fog with light beams, and particles
+  - Ambient occlusion, bloom, fog with light beams, and particles that stream or burst
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
   - Frustum culling
 - **Scene**: an entity-component world with parents and children. Each component type is packed in one

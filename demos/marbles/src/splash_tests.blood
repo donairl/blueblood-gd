@@ -1,0 +1,71 @@
+namespace marbles
+
+priv const STEP_NS: u64 = 16_666_667
+
+test "a marble splashes where it meets the water, and the water is calm again after that" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        m.step(STEP_NS)?
+        let e = m.marbles[0]
+        m.world.set_transform(e, engine_ecs.Transform { translation: math.Vec3.new(30.0, WATER + 1.0, 4.0), scale: math.Vec3.splat(0.2) })?
+        m.physics.set_speed(e, engine_physics.Speed { velocity: math.Vec3.new(0.0, -3.0, 0.0) })?
+        while m.splashes.all.len() == 0 && m.ticks < 60 {
+            assert m.world.transform(e)?.translation.y > WATER + 0.05
+            m.step(STEP_NS)?
+        }
+        assert m.splashes.all.len() == 1 && m.world.contains(e)
+        let one = m.splashes.all[0]
+        assert one.place.sub(math.Vec3.new(30.0, WATER, 4.0)).length() < 0.01
+        let .Some(drops) = m.world.particles().get_view(one.drops) else { assert false; return }
+        assert drops.burst == .Some(m.ticks * STEP_NS)
+        // One splash only, though it sinks on through the water and is taken away.
+        let (wide, until) = (m.world.transform(one.ripples)?.scale.x, m.ticks + 80)
+        while m.ticks < until { m.step(STEP_NS)?; assert m.splashes.all.len() == 1 }
+        assert !m.world.contains(e) && m.world.transform(one.ripples)?.scale.x > wide * 3.0
+        for _ in 0..12 { m.step(STEP_NS)? }
+        assert m.splashes.all.len() == 0 && !m.world.contains(one.drops) && !m.world.contains(one.ripples)
+    }
+}
+
+test "a harder fall makes a bigger splash" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        for speed in [3.0f32, 9.0f32] { add_splash(mut m.splashes, mut m.world, math.Vec3.ZERO, 0.1, speed, 0)? }
+        move_splashes(mut m.splashes, mut m.world, 500_000_000)?
+        let all = m.world.particles().items()
+        assert all[1].count > all[0].count && all[1].velocity.y > all[0].velocity.y && all[1].life > all[0].life
+        let (small, big) = (m.world.transform(m.splashes.all[0].ripples)?.scale, m.world.transform(m.splashes.all[1].ripples)?.scale)
+        assert big.x > small.x && big.y > small.y
+    }
+}
+
+test "however many marbles fall in at once, there is room in the world" {
+    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        write_files()?
+        let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = Marbles.new(mut stage.assets, stage.surface)?
+        for n in 0..MANY { drop_marble(mut m, n)? }
+        for n in 0..MANY_SPLASHES * 3 { add_splash(mut m.splashes, mut m.world, math.Vec3.ZERO, 0.1, 5.0, n)? }
+        assert m.splashes.all.len() == MANY_SPLASHES && m.splashes.all[0].from_ns == MANY_SPLASHES * 2
+    }
+}
+
+test "the ripples are seen from above, and their normals fit their slopes" {
+    let m = ripple_rings()
+    // As flat as they are drawn, which turns normals the other way.
+    let flat = math.Vec3.new(1.0, 0.1, 1.0)
+    let steep = math.Vec3.new(0.1, 1.0, 0.1)
+    for i in 0..m.indices.len() / 3 {
+        let (a, b, c) = (vec3_at(m, m.indices[i * 3], 0), vec3_at(m, m.indices[i * 3 + 1], 0), vec3_at(m, m.indices[i * 3 + 2], 0))
+        assert a.y >= 0.0 && a.y <= 1.0 && math.Vec3.new(a.x, 0.0, a.z).length() < 1.0001
+        let facing = b.sub(a).mul(flat).cross(c.sub(a).mul(flat)).normalize_or_zero()
+        for k in 0..3 { assert facing.dot(vec3_at(m, m.indices[i * 3 + k], 3).mul(steep).normalize_or_zero()) > 0.95 }
+    }
+}

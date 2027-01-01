@@ -176,6 +176,11 @@ pub fn ground_below(p: engine_physics.Physics, place: math.Vec3, mask: u32) -> O
 
 Ray casts and overlaps see things where the last `step` left them, so they find nothing before the first one.
 
+Particles come from an entity with `w.set_particles(e, engine_ecs.Particles { .. })`. They stream, or all leave
+once with `burst: .Some(now_ns)`, as the splashes in `demos/marbles/src/splash.blood` do. They only move if
+`stage.draw` gets a clock that runs: `steps * step_ns`, plus `alpha` of a step. The `0` in `demos/starter` stands
+still.
+
 A shader of your own: `stage.assets.load_shader(vert, frag)`, with `surface.vert` and a fragment shader that
 includes `surface.glsl` for the lights and shadows. `demos/marbles/shaders/glass.frag` is an example.
 

@@ -219,6 +219,10 @@ pub struct ParticleParams {
     pub count: i32
     /// 1 if they do, or 0.
     pub glows: i32
+    /// The share of a life between the first and the last to leave: 1 if they keep coming, or 0 for a
+    /// burst.
+    pub apart: f32
+    pub pad: [i32; 3] = [0; 3]
 }
 
 /// One lamp, as shaders see it.

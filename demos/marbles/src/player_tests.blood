@@ -1,6 +1,5 @@
 namespace marbles
 
-priv const STEP_NS: u64 = 16_666_667
 priv const CLICK: engine_core.InputEvent = .Down { button: engine_core.Button.MOUSE_LEFT }
 priv const UNCLICK: engine_core.InputEvent = .Up { button: engine_core.Button.MOUSE_LEFT }
 priv const ESCAPE: engine_core.InputEvent = .Down { button: engine_core.Button.ESCAPE }
@@ -38,6 +37,7 @@ priv struct Played {
     steps: u64
     frames: u64
     locks: Vec<bool>
+    splashes: u64
     /// The speed of the newest marble, and where it is.
     last: (math.Vec3, math.Vec3)
 }
@@ -59,7 +59,7 @@ priv fn play(script: Vec<Vec<engine_core.InputEvent>>, steps: u64, frame_ns: u64
         }
         let newest = m.marbles[m.marbles.len() - 1]
         let speed = m.physics.speed(newest) ?? engine_physics.Speed {}
-        Played { eye: m.world.transform(m.camera)?, thrown: m.player.thrown, steps: m.ticks, frames, locks: Locks.seen(), last: (speed.velocity, m.world.transform(newest)?.translation) }
+        Played { eye: m.world.transform(m.camera)?, thrown: m.player.thrown, steps: m.ticks, frames, locks: Locks.seen(), splashes: m.splashes.all.len(), last: (speed.velocity, m.world.transform(newest)?.translation) }
     }
 }
 
@@ -143,6 +143,14 @@ test "a marble leaves the way the camera looks" {
     assert p.thrown == 1 && ahead.y > 0.1 && ahead.z > 0.5
     assert p.last.0.normalize_or_zero().dot(ahead) > 0.999 && (p.last.0.length() - THROW).abs() < 0.3
     assert p.last.1.sub(p.eye.translation).normalize_or_zero().dot(ahead) > 0.999
+}
+
+test "a marble thrown into the sea splashes" {
+    for throws in [false, true] {
+        let click = if throws { [CLICK].to_vec() } else { [] }
+        let p = play([[CLICK, UNCLICK].to_vec(), [mouse(std.f32.PI / TURN, 150.0)].to_vec(), move click].to_vec(), 60, STEP_NS)?
+        assert p.thrown == (if throws { 1 } else { 0 }) && p.splashes == p.thrown
+    }
 }
 
 test "thrown marbles do not go through the stairs" {

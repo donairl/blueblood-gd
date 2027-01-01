@@ -23,7 +23,7 @@ test "uniform blocks have the layout the shaders declare" {
     assert std.mem.size_of<ShadowParams>() == 1312
     assert std.mem.size_of<LampList>() == 1040
     assert std.mem.size_of<EnvironmentParams>() == 160
-    assert std.mem.size_of<ParticleParams>() == 144
+    assert std.mem.size_of<ParticleParams>() == 160
 }
 
 test "each entity is drawn with its own mesh, shader, texture and tint" {
@@ -225,7 +225,7 @@ test "each cloud of particles is drawn where its entity is, as old as the clock 
             assert clouds[0].glows == 1 && clouds[1].glows == 0
             assert clouds[0].model == math.Mat4.from_translation(math.Vec3.new(1.0, 2.5, 3.0))
             for c in clouds {
-                assert c.generation == generation && c.phase == 0.25 && c.pixel == 2.0 / WINDOW.height.to_f32()
+                assert c.generation == generation && c.phase == 0.25 && c.apart == 1.0 && c.pixel == 2.0 / WINDOW.height.to_f32()
                 assert c.count == 7 && c.life == 2.0 && c.spread == RED && c.velocity == BLUE && c.scatter == 0.5
                 assert c.rise == -9.5 && c.drag == 0.25 && c.size == 0.125 && c.color == math.Vec3.splat(3.0)
             }
@@ -234,5 +234,35 @@ test "each cloud of particles is drawn where its entity is, as old as the clock 
         scene.place(w, 1.0)
         a.draw_particles(w, scene, shader, WINDOW, 0)
         assert HeadlessStats.clouds().len() == 1
+    }
+}
+
+test "a burst of particles leaves together, once" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let shader = a.load_shader("/s.vert", "/s.frag")?
+        let w = engine_ecs.World.new(1)
+        let e = w.spawn(engine_ecs.Transform {})?
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        let p = engine_ecs.Particles { count: engine_ecs.ParticleCount(7), life: engine_ecs.Seconds(2.0), size: engine_ecs.Distance(0.125), color: RED }
+        let generations: Vec<u32> = []
+        for from in [3_000_000_000u64, 9_000_000_000u64] {
+            w.set_particles(e, engine_ecs.Particles { burst: .Some(from), ..p })?
+            // Not before it begins, nor once its life is over.
+            let moments: [(u64, Option<f32>); 4] = [(from - 1, .None), (from, .Some(0.0)), (from + 1_500_000_000, .Some(0.75)), (from + 2_000_000_000, .None)]
+            for (now_ns, phase) in moments {
+                a.draw_particles(w, scene, shader, WINDOW, now_ns)
+                let clouds = HeadlessStats.clouds()
+                Renderer.present()
+                let .Some(due) = phase else { assert clouds.len() == 0; continue }
+                assert clouds.len() == 1 && clouds[0].phase == due && clouds[0].apart == 0.0
+                generations.push(clouds[0].generation)
+            }
+        }
+        // The same all through a burst, and different in the next.
+        assert generations[0] == generations[1] && generations[2] == generations[3] && generations[0] != generations[2]
     }
 }

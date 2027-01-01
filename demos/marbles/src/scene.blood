@@ -35,6 +35,7 @@ pub struct Marbles {
     priv looks: Vec<engine_ecs.MaterialHandle>
     /// Oldest first.
     priv marbles: Vec<engine_ecs.Entity>
+    priv splashes: Splashes
     priv ticks: u64
 }
 
@@ -102,6 +103,8 @@ pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.Shade
     push_square(mut sheet, math.Vec3.new(-800.0, 0.0, 800.0), math.Vec3.new(1600.0, 0.0, 0.0), math.Vec3.new(0.0, 0.0, -1600.0), (0.0, 0.0), (500.0, 500.0))
     let pool = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER, 0.0) })?
     world.set_mesh(pool, assets.add_mesh(sheet)?, water)?
+    physics.set_body(world, pool, engine_physics.Body { shape: engine_physics.Shape.Plane, trigger: true })?
+    let splashes = Splashes { all: [], rings: assets.add_mesh(ripple_rings())?, water }
     let depths = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER - 0.4, 0.0) })?
     physics.set_body(world, depths, engine_physics.Body { shape: engine_physics.Shape.Plane, trigger: true })?
 
@@ -110,7 +113,7 @@ pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.Shade
     world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(5.2, 4.3, 3.1), shadow_distance: engine_ecs.Distance(30.0) })?
     let camera = world.spawn(camera_at(0.0))?
     world.set_camera(camera, engine_ecs.Camera { far: engine_ecs.Distance(800.0), exposure: engine_ecs.Exposure(0.6), occlusion: engine_ecs.Reach(0.35), bloom: engine_ecs.Share(0.04), mirror: engine_ecs.Reach(10.0) })?
-    Marbles { world, physics, camera, player: Player { keys: default_keys() }, depths, pool, ball, looks, marbles: [], ticks: 0 }
+    Marbles { world, physics, camera, player: Player { keys: default_keys() }, depths, pool, ball, looks, marbles: [], splashes, ticks: 0 }
 }
 
 /// Where the camera is after `seconds`: it sways slowly from side to side.
@@ -163,11 +166,20 @@ pub fn Marbles.step(mut m: Marbles, step_ns: u64) fails { engine_ecs.EcsError, e
     // The ripples drift with it.
     m.world.set_transform(m.pool, engine_ecs.Transform { translation: math.Vec3.new(now * 0.05, WATER, now * 0.09) })?
     m.physics.step(mut m.world, seconds)?
-    let gone: Vec<engine_ecs.Entity> = []
+    let (wet, gone): (Vec<engine_ecs.Entity>, Vec<engine_ecs.Entity>) = ([], [])
     for event in m.physics.events() {
         let .Enter { a, b, .. } = event else { continue }
-        if a != m.depths { continue }
-        gone.push(b)
+        // The walls stand in the water too.
+        if a == m.pool && m.marbles.contains(b) { wet.push(b) }
+        if a == m.depths { gone.push(b) }
+    }
+    let now_ns = m.ticks * step_ns
+    move_splashes(mut m.splashes, mut m.world, now_ns)?
+    for e in wet {
+        let .Some(speed) = m.physics.speed(e) else { continue }
+        let t = m.world.transform(e)?
+        let place = math.Vec3.new(t.translation.x, WATER, t.translation.z)
+        add_splash(mut m.splashes, mut m.world, place, t.scale.x * 0.5, std.f32.max(-speed.velocity.y, 0.0), now_ns)?
     }
     for e in gone {
         m.forget(e)
@@ -192,13 +204,15 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
     if shot is .Some(path) {
         for _ in 0..SHOT_STEPS { m.step(game.step_ns())? }
         // Once more for the reflections, which show the picture before.
-        for _ in 0..3 { let _ = stage.draw(m.world, 0, 1.0)? }
+        for _ in 0..3 { let _ = stage.draw(m.world, m.ticks * game.step_ns(), 1.0)? }
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }
     while game.next() is .Some(frame) {
         advance(mut m, mut game, frame)?
-        let _ = stage.draw(m.world, 0, frame.alpha)?
+        // Smooth between steps, like everything else that moves.
+        let now_ns = m.ticks * game.step_ns() + (frame.alpha * game.step_ns().to_f32()).to_u64()
+        let _ = stage.draw(m.world, now_ns, frame.alpha)?
         engine_render.Renderer.present()
     }
 }

@@ -250,6 +250,14 @@ pub fn Assets.draw_particles(a: Assets, w: engine_ecs.World, scene: engine_core.
     for i in 0..all.len() {
         let p = all[i]
         let life_ns = (p.life * 1.0e9).to_u64()
+        // A burst has one life, and takes its numbers from when it began.
+        let (age_ns, generation) = match p.burst {
+            .Some(from) => {
+                if now_ns < from || now_ns - from >= life_ns { continue }
+                (now_ns - from, from / 1_000_000)
+            }
+            .None => (now_ns % life_ns, now_ns / life_ns)
+        }
         Renderer.draw_particles(a.shaders.view_linear()[h.index], ParticleParams {
             model: (scene.world_of(w, owners[i]) ?? math.Transform.IDENTITY).to_mat4()
             spread: p.spread
@@ -260,12 +268,13 @@ pub fn Assets.draw_particles(a: Assets, w: engine_ecs.World, scene: engine_core.
             size: p.size
             rise: p.rise
             drag: p.drag
-            phase: (now_ns % life_ns).to_f32() / life_ns.to_f32()
+            phase: age_ns.to_f32() / life_ns.to_f32()
             pixel: 2.0 / size.height.to_f32()
-            generation: (now_ns / life_ns & 0xffff_ffff).to_u32()
+            generation: (generation & 0xffff_ffff).to_u32()
             seed: owners[i].slot().to_u32()
             count: p.count.to_i32()
             glows: if p.glows { 1 } else { 0 }
+            apart: if p.burst.is_some() { 0.0 } else { 1.0 }
         })
     }
 }

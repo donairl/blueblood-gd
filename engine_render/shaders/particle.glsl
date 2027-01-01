@@ -16,4 +16,5 @@ layout(std140, binding = 5) uniform Particles {
     uint seed;
     int count;
     int glows;
+    float apart; // the share of a life between the first and the last to leave: 0 for a burst
 } particles;
