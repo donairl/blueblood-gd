@@ -1,7 +1,7 @@
 Package {
     name: "cloth"
     entry: "cloth.main"
-    caps: [.Fs, .Clock, .Env, .Stdio]
+    caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler]
     deps: [
         Dep { name: "engine_core" }
         Dep { name: "engine_ecs" }

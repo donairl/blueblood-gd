@@ -15,7 +15,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
 1. Read the nearest example: `demos/starter` (the least a game needs), `demos/gallery` (textures, lamps, fog,
    particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies), `demos/temple` (walking with
    collisions, a button on the screen, wind and water in shaders, many plants from a few meshes), `demos/cloth` (a
-   flag and a blanket). To start a game, follow `docs/new-project.md`.
+   few flags, curtains and a blanket, with light that comes through the cloth in `fabric.frag`). To start a game, follow `docs/new-project.md`.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -126,6 +126,7 @@ pub fn hang_curtain(mut w: engine_ecs.World, mut assets: engine_render.Assets, l
 - Bodies push it, but it does not push them, and it passes through itself and through `Shape.Mesh`. Only its points
   collide, so keep them closer together than the smallest body.
 - In a release build, a step takes about 1.6 ms for each 1000 points.
+  Several cloths can step at the same time with `std.tasks.par_for_chunks_mut`, as `demos/cloth` does.
 
 Keys and mouse buttons. A game names its own actions and never asks for a key in its rules:
 

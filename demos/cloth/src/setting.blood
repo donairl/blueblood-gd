@@ -1,0 +1,195 @@
+/// Where the cloths hang: a stone terrace by the sea, at sunset.
+namespace cloth
+
+priv const SHADERS: str = "demos/cloth/shaders"
+
+/// What `setting.blood` and `scene.blood` load from there. All of them go with `surface.vert`.
+priv const LOOKS: [str; 5] = ["fabric.frag", "floor.frag", "stone.frag", "sea.frag", "sun.frag"]
+
+priv const TO_SUN: math.Vec3 = math.Vec3 { x: -0.05, y: 0.15, z: -1.0 }
+
+priv const SEA: f32 = -2.5
+
+/// Half the length of the terrace's sides.
+priv const TERRACE: f32 = 12.0
+
+/// Where the curtains hang: how high, how far back, and the middle and half the width between the columns.
+priv const BEAM: f32 = 3.75
+priv const BEAM_BACK: f32 = -1.9
+priv const BEAM_MIDDLE: f32 = 1.1
+priv const BEAM_HALF: f32 = 1.85
+
+/// A column with a foot and a head, 1 high and 1 wide, as radius and height from the foot up. A place that is
+/// there twice is a sharp edge.
+priv const COLUMN: [(f32, f32); 20] = [
+    (0.50, 0.0), (0.50, 0.035), (0.50, 0.035), (0.44, 0.035), (0.47, 0.05), (0.44, 0.065), (0.36, 0.07), (0.34, 0.085), (0.34, 0.085), (0.335, 0.4)
+    (0.30, 0.89), (0.30, 0.89), (0.35, 0.895), (0.35, 0.91), (0.31, 0.915), (0.36, 0.935), (0.46, 0.955), (0.50, 0.965), (0.50, 0.965), (0.50, 1.0)
+]
+
+/// A baluster, in the same way.
+priv const BALUSTER: [(f32, f32); 12] = [
+    (0.50, 0.0), (0.50, 0.08), (0.50, 0.08), (0.26, 0.12), (0.42, 0.24), (0.50, 0.36), (0.44, 0.50), (0.24, 0.72), (0.20, 0.84), (0.34, 0.90), (0.34, 0.94), (0.44, 1.0)
+]
+
+/// The knob on the mast.
+priv const KNOB: [(f32, f32); 11] = [
+    (0.16, 0.0), (0.34, 0.06), (0.34, 0.12), (0.14, 0.18), (0.38, 0.30), (0.50, 0.46), (0.42, 0.62), (0.20, 0.74), (0.11, 0.84), (0.05, 0.93), (0.0, 1.0)
+]
+
+/// Turns an outline around the Y axis, smooth and white.
+priv fn turned(outline: [(f32, f32)], sides: u32) -> engine_render.MeshData {
+    let m = engine_render.MeshData { vertices: [], indices: [] }
+    for i in 0..outline.len() {
+        let (r, y) = outline[i]
+        let (r0, y0) = outline[if i == 0 { 0 } else { i - 1 }]
+        let (r1, y1) = outline[std.num.min(i + 1, outline.len() - 1)]
+        let slope = math.Vec2.new(y1 - y0, r0 - r1).normalize_or_zero()
+        for s in 0..=sides {
+            let u = s.to_f32() / sides.to_f32()
+            let (sin, cos) = std.f32.sin_cos(u * std.f32.TAU)
+            m.push_vertex(math.Vec3.new(r * sin, y, r * cos), math.Vec3.new(slope.x * sin, slope.y, slope.x * cos), math.Vec3.splat(1.0), u, 1.0 - y)
+        }
+    }
+    for r in 0..outline.len().to_u32() - 1 {
+        for c in 0..sides {
+            let here = r * (sides + 1) + c
+            let next = here + sides + 1
+            for k in [here, here + 1, next, here + 1, next + 1, next] { m.indices.push(k) }
+        }
+    }
+    m
+}
+
+/// A round disc of radius 1 that faces +Z. The first texture coordinate is 1 in the middle and 0 at the rim. It
+/// has no back, so that it casts no shadow away from the camera.
+priv fn disc() -> engine_render.MeshData {
+    let m = engine_render.MeshData { vertices: [], indices: [] }
+    let front = math.Vec3.new(0.0, 0.0, 1.0)
+    m.push_vertex(math.Vec3.ZERO, front, math.Vec3.splat(1.0), 1.0, 0.0)
+    for s in 0..=64u32 {
+        let (sin, cos) = std.f32.sin_cos(s.to_f32() / 64.0 * std.f32.TAU)
+        m.push_vertex(math.Vec3.new(cos, sin, 0.0), front, math.Vec3.splat(1.0), 0.0, 0.0)
+        if s > 0 { for k in [0u32, s, s + 1] { m.indices.push(k) } }
+    }
+    m
+}
+
+/// The outline of mountains all around, at a distance of 1 and up to about 1 high. `seed` tells them apart.
+priv fn ridge(seed: f32) -> engine_render.MeshData {
+    let m = engine_render.MeshData { vertices: [], indices: [] }
+    for i in 0..=720u32 {
+        let turn = i.to_f32() / 720.0 * std.f32.TAU
+        let (sin, cos) = std.f32.sin_cos(turn)
+        // Whole waves only, so that the ends meet.
+        let (top, size, waves) = (0.0f32, 0.5f32, 4.0f32)
+        for k in 0..6u32 {
+            top += size * (1.0 - std.f32.sin(0.5 * turn * waves + seed * (k.to_f32() + 1.0)).abs())
+            size *= 0.5
+            waves = waves * 2.0 + 1.0
+        }
+        for y in [0.0f32, top] { m.push_vertex(math.Vec3.new(sin, y, -cos), math.Vec3.new(-0.87 * sin, 0.5, 0.87 * cos), math.Vec3.splat(1.0), 0.0, 0.0) }
+        if i > 0 {
+            let a = (i - 1) * 2
+            for k in [a, a + 2, a + 1, a + 1, a + 2, a + 3] { m.indices.push(k) }
+        }
+    }
+    m
+}
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn put(mut w: engine_ecs.World, mesh: engine_ecs.MeshHandle, look: engine_ecs.MaterialHandle, place: math.Vec3, size: math.Vec3) -> engine_ecs.Entity fails { engine_ecs.EcsError } {
+    let e = w.spawn(engine_ecs.Transform { translation: place, scale: size })?
+    w.set_mesh(e, mesh, look)?
+    e
+}
+
+/// A place on one of the terrace's four edges, going round.
+priv fn on_edge(side: u32, along: f32, y: f32) -> math.Vec3 {
+    let edge = TERRACE - 0.3
+    match side {
+        0 => v3(along, y, -edge)
+        1 => v3(edge, y, along)
+        2 => v3(-along, y, edge)
+        _ => v3(-edge, y, -along)
+    }
+}
+
+/// Loads one of `LOOKS`.
+priv fn load_look(mut assets: engine_render.Assets, name: str) -> engine_render.ShaderHandle needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, std.sys.IoError, std.Malformed } {
+    assets.load_shader("${engine_render.SHADERS}/surface.vert", "$SHADERS/$name")?
+}
+
+/// Everything that stands still except what the blanket falls on, and the light.
+priv fn add_setting(mut w: engine_ecs.World, mut assets: engine_render.Assets, box: engine_ecs.MeshHandle, stone: engine_ecs.MaterialHandle, gold: engine_ecs.MaterialHandle) needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let sea_look = load_look(mut assets, "sea.frag")?
+    let sun_look = load_look(mut assets, "sun.frag")?
+    let stone_look = load_look(mut assets, "stone.frag")?
+    let sea = assets.add_material(engine_render.Material { shader: sea_look })
+    let land = assets.add_material(engine_render.Material { shader: stone_look, tint: v3(0.07, 0.075, 0.09) })
+    let fire = assets.add_material(engine_render.Material { shader: sun_look, emissive: v3(70.0, 30.0, 9.0) })
+    let round = assets.add_mesh(engine_render.sphere(24))?
+    let column = assets.add_mesh(turned(COLUMN, 48))?
+    let baluster = assets.add_mesh(turned(BALUSTER, 20))?
+    let knob = assets.add_mesh(turned(KNOB, 32))?
+
+    // The feet and knobs of the masts.
+    for mast in [MAST, PIRATE_MAST] {
+        let _ = put(mut w, box, stone, v3(mast.x, 0.10, mast.z), v3(0.62, 0.20, 0.62))?
+        let _ = put(mut w, box, stone, v3(mast.x, 0.27, mast.z), v3(0.42, 0.14, 0.42))?
+        let _ = put(mut w, knob, gold, v3(mast.x, mast.y + 0.18, mast.z), v3(0.20, 0.30, 0.20))?
+    }
+
+    // Two columns with a beam, and the rod for the curtains.
+    for side in [-1.0f32, 1.0f32] {
+        let x = BEAM_MIDDLE + side * (BEAM_HALF + 0.25)
+        let _ = put(mut w, column, stone, v3(x, 0.0, BEAM_BACK), v3(0.62, BEAM + 0.1, 0.62))?
+        let _ = put(mut w, round, gold, v3(BEAM_MIDDLE + side * BEAM_HALF, BEAM - 0.12, BEAM_BACK + 0.0), v3(0.11, 0.11, 0.11))?
+    }
+    let _ = put(mut w, box, stone, v3(BEAM_MIDDLE, BEAM + 0.22, BEAM_BACK), v3(2.0 * BEAM_HALF + 1.2, 0.24, 0.52))?
+    let _ = put(mut w, box, stone, v3(BEAM_MIDDLE, BEAM + 0.39, BEAM_BACK), v3(2.0 * BEAM_HALF + 1.4, 0.10, 0.68))?
+    let _ = put(mut w, box, gold, v3(BEAM_MIDDLE, BEAM - 0.12, BEAM_BACK), v3(2.0 * BEAM_HALF, 0.035, 0.035))?
+
+    // The balustrade, along all four edges.
+    let edge = TERRACE - 0.3
+    for side in 0..4u32 {
+        for i in 0..40u32 {
+            let along = -edge + 2.0 * edge * i.to_f32() / 40.0
+            if i % 8 == 0 {
+                let _ = put(mut w, box, stone, on_edge(side, along, 0.45), v3(0.34, 0.90, 0.34))?
+                let _ = put(mut w, box, stone, on_edge(side, along, 0.93), v3(0.44, 0.07, 0.44))?
+            } else {
+                let _ = put(mut w, baluster, stone, on_edge(side, along, 0.12), v3(0.20, 0.56, 0.20))?
+            }
+        }
+        let (long, wide): (f32, f32) = if side % 2 == 0 { (2.0 * edge, 0.28) } else { (0.28, 2.0 * edge) }
+        let _ = put(mut w, box, stone, on_edge(side, 0.0, 0.06), v3(long, 0.12, wide))?
+        let _ = put(mut w, box, stone, on_edge(side, 0.0, 0.74), v3(long, 0.11, wide))?
+    }
+
+    // The sea, the mountains beyond it and the sun.
+    let _ = put(mut w, box, sea, v3(0.0, SEA - 0.5, 0.0), v3(1000.0, 1.0, 1000.0))?
+    for (far, high, seed) in [(330.0f32, 30.0f32, 2.2f32), (250.0, 17.0, 5.1)] {
+        let _ = put(mut w, assets.add_mesh(ridge(seed))?, land, v3(0.0, SEA - 1.0, 0.0), v3(far, high, far))?
+    }
+    let to_sun = TO_SUN.normalize_or_zero()
+    let back = v3(0.0, 0.0, 1.0)
+    let far = w.spawn(engine_ecs.Transform { translation: to_sun.scale(380.0), rotation: math.Quat.from_rotation_arc(back, to_sun.neg()), scale: math.Vec3.splat(8.0) })?
+    w.set_mesh(far, assets.add_mesh(disc())?, fire)?
+    let sun = w.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(back, to_sun) })?
+    w.set_light(sun, engine_ecs.Light { color: v3(8.0, 3.7, 1.35), shadow_distance: engine_ecs.Distance(26.0) })?
+
+    // A soft light on what the sun leaves in the dark.
+    let front = v3(3.6, 4.6, 5.6)
+    let way = front.sub(v3(0.3, 1.2, 0.0)).normalize_or_zero()
+    let lamp = w.spawn(engine_ecs.Transform { translation: front, rotation: math.Quat.from_rotation_arc(back, way) })?
+    w.set_lamp(lamp, engine_ecs.Lamp { color: v3(36.0, 29.0, 25.0), beam: .Spot { inner: engine_ecs.ConeAngle(0.25), outer: engine_ecs.ConeAngle(0.75) }, range: engine_ecs.Distance(16.0) })?
+
+    let haze = w.spawn(engine_ecs.Transform { translation: v3(0.0, SEA, 0.0) })?
+    w.set_fog(haze, engine_ecs.Fog { density: engine_ecs.Reach(0.0026), fade: engine_ecs.Distance(26.0), color: v3(0.95, 0.93, 1.0), forward: engine_ecs.Turn(0.72) })?
+    let dust = w.spawn(engine_ecs.Transform { translation: v3(0.0, 2.0, 0.5) })?
+    w.set_particles(dust, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(2000), life: engine_ecs.Seconds(14.0), spread: v3(8.0, 2.0, 8.0), velocity: v3(0.16, 0.03, 0.05), scatter: engine_ecs.Reach(0.10)
+        size: engine_ecs.Distance(0.006), color: v3(1.0, 0.80, 0.52), opacity: engine_ecs.Share(0.8)
+    })?
+}

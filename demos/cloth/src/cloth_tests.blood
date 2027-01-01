@@ -5,31 +5,47 @@ priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 4
 priv fn write_shaders() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(engine_render.SHADERS)?
     for name in engine_render.SHADER_FILES { std.sys.Fs.write("${engine_render.SHADERS}/$name", b"glsl")? }
+    std.sys.Fs.make_dir_all(SHADERS)?
+    for name in LOOKS { std.sys.Fs.write("$SHADERS/$name", b"glsl")? }
 }
 
-test "every frame gives both cloths their new form, and all is freed" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+test "every frame gives all five cloths their new form, and all is freed" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Test, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
         write_shaders()?
         std.sys.Clock.Test.set_step(std.time.millis(16))
         run(.None)?
         let s = engine_render.HeadlessStats.stats()
-        assert s.presents == 3 && s.updates == 6 && s.live == 0
+        assert s.presents == 3 && s.updates == 15 && s.live == 0
     }
 }
 
-test "the blanket covers the ball, the flag flies, and Space drops the blanket again" {
-    provide { std.sys.MemFs, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+test "the blanket covers the ball, the flags fly, and Space drops the blanket again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
         write_shaders()?
         let stage = engine_render.Stage.new(SKY, engine_render.SHADERS)?
         defer engine_render.Stage.destroy(move stage)
         let g = Game.new(mut stage)?
         for _ in 0..180 { g.step(engine_core.Controls.after([]), 1.0 / 60.0)? }
         let middle = 24u64 * 49 + 24
-        let top = g.blanket.cloth.points()[middle]
+        let top = g.cloths[BLANKET].cloth.points()[middle]
         assert (top.y - BALL.y - 0.62).abs() < 0.05
         // Its free end is downwind of the mast, not hanging down along it.
-        assert g.flag.cloth.points()[36].x > MAST.x + 1.0
+        assert g.cloths[FLAG].cloth.points()[36].x > MAST.x + 1.0
+        assert g.cloths[PIRATES].cloth.points()[36].x > PIRATE_MAST.x + 1.0
         g.step(engine_core.Controls.after([engine_core.InputEvent.Down { button: engine_core.Button.SPACE }]), 1.0 / 60.0)?
-        assert g.blanket.cloth.points()[middle].y > top.y + 0.5
+        assert g.cloths[BLANKET].cloth.points()[middle].y > top.y + 0.5
+    }
+}
+
+test "the camera goes all the way around and ends where it began" {
+    for quarter in 0..=4u32 {
+        let t = view_at(ROUND * quarter.to_f32() / 4.0)
+        let off = t.translation.sub(MIDDLE)
+        assert (off.length() - AWAY).abs() < 0.01
+        // It stays on the terrace, and looks at the middle.
+        assert t.translation.x.abs() < TERRACE && t.translation.z.abs() < TERRACE
+        assert t.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).dot(off) < -0.99 * AWAY
+        let (x, z) = [(0.0f32, 1.0f32), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0)][quarter.to_u64()]
+        assert off.x * x + off.z * z > 0.99 * AWAY
     }
 }

@@ -37,7 +37,7 @@ and opens its window with SDL3.
 - **Cloth**: flags, curtains and blankets that hang, fold, blow in the wind and lie on spheres, boxes,
   capsules and planes. It does not push bodies, and folds pass through each other.
 
-![The cloth demo: a red and white flag on a mast, and a blue blanket over a golden ball](docs/cloth.png)
+![The cloth demo: a red and white flag, a pirates' flag, silk curtains and a batik blanket over a golden ball, on a terrace by the sea at sunset](docs/cloth.png)
 
 ## Requirements
 
@@ -54,7 +54,7 @@ Run these from the project folder, because the demos load their shaders and text
 blood run --release temple.main    # the first picture: a temple in the rainforest, to look at or walk in
 blood run gallery.main             # the second: materials, lights, shadows, fog
 blood run marbles.main             # the third: up to 800 marbles falling down stairs
-blood run --release cloth.main     # a flag in the wind, and a blanket over a ball: Space drops it again
+blood run --release cloth.main     # flags, curtains and a batik blanket at sunset: Space drops the blanket again
 blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run viewer.main              # a barrel from a model file; give it a .glb file to see another
@@ -95,13 +95,22 @@ In the marbles demo you can take the camera and throw marbles yourself:
 | Go up, down | E or Space, Q or Ctrl |
 | Give the mouse back, then quit | Esc, Esc again |
 
+In the cloth demo the camera goes all the way round a terrace by the sea, once in 45 seconds, past two flags, two
+silk curtains and a batik blanket. Light comes through the cloth, and the five pieces are worked out side by side on
+several processor cores. Run it with `--release`:
+
+| Do this | With |
+|---|---|
+| Drop the blanket over the ball again | Space |
+| Quit | Esc |
+
 To save one frame as a PNG instead of opening a window:
 
 ```sh
 SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
 
-`marbles.main` and `temple.main` take `--shot` too, and `viewer.main` after the name of a model file. With a number after the file, `temple.main` shows one of
+`cloth.main`, `cube.main`, `marbles.main` and `temple.main` take `--shot` too, and `viewer.main` after the name of a model file. With a number after the file, `temple.main` shows one of
 its views on foot (0 to 8), or the gliding camera after that many seconds.
 
 ## Use it in a project of your own
