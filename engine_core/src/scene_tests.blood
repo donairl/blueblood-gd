@@ -75,7 +75,7 @@ test "only meshes in front of the camera are drawn" {
     assert view is .Some(_)
     if view is .Some(v) {
         let drawn: Vec<engine_ecs.Entity> = []
-        for d in s.cull(w, v, bounds) { drawn.push(d.entity) }
+        for d in s.cull(w, engine_math.Frustum.from_view_proj_no(v.view_proj), bounds) { drawn.push(d.entity) }
         assert drawn.len() == 3
         assert drawn.contains(ahead) && drawn.contains(peeking) && drawn.contains(giant)
     }
@@ -84,7 +84,7 @@ test "only meshes in front of the camera are drawn" {
     w.set_transform(camera, engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 10.0), rotation: math.Quat.from_rotation_y(std.f32.PI) })?
     s.place(w, 1.0)
     if s.view(w, 1.0) is .Some(v) {
-        let draws = s.cull(w, v, bounds)
+        let draws = s.cull(w, engine_math.Frustum.from_view_proj_no(v.view_proj), bounds)
         assert draws.len() == 2
         assert draws[0].entity == behind || draws[1].entity == behind
     }
@@ -118,7 +118,7 @@ test "camera and light follow their entities" {
 priv fn one_frame(mut s: Scene, w: engine_ecs.World, bounds: [engine_math.Sphere]) -> u64 {
     s.place(w, 0.5)
     let .Some(v) = s.view(w, 1.5) else { return 0 }
-    s.cull(w, v, bounds).len()
+    s.cull(w, engine_math.Frustum.from_view_proj_no(v.view_proj), bounds).len()
 }
 
 test "a warm scene draws without allocating" {
@@ -135,6 +135,6 @@ test "a warm scene draws without allocating" {
     let s = Scene.new()
     let bounds = [UNIT]
     s.place(w, 0.5)
-    if s.view(w, 1.5) is .Some(v) { let _ = s.cull(w, v, bounds) }
+    if s.view(w, 1.5) is .Some(v) { let _ = s.cull(w, engine_math.Frustum.from_view_proj_no(v.view_proj), bounds) }
     assert one_frame(mut s, w, bounds) == 100
 }

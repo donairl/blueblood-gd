@@ -1,0 +1,68 @@
+namespace engine_math
+
+/// How many shadow maps share a view between them. The first is the sharpest and reaches least far.
+pub const CASCADES: u64 = 4
+
+pub type CascadeIndex = u64 where self < 4
+
+/// Texels around each map's edge that the area it is for never reaches: room to snap and filter.
+priv const BORDER: f32 = 4.0
+
+/// How far the splits lean from even spacing (0) towards even sharpness on screen (1).
+priv const SHARPNESS: f32 = 0.75
+
+/// A perspective view, looking along `eye`'s -Z axis.
+@derive(Copy)
+pub struct Lens { pub eye: math.Transform, pub fov_y: f32, pub aspect: f32, pub near: f32, pub far: f32 }
+
+/// What one of a directional light's shadow maps covers.
+pub struct Cascade {
+    /// World space to the map. Depth runs from -1, nearest the light, to 1.
+    pub view_proj: math.Mat4
+    /// A texel's size in the world.
+    pub texel: f32
+}
+
+/// How far along the view cascade `i` reaches.
+pub fn Lens.reach(l: Lens, i: CascadeIndex) -> f32 {
+    if i + 1 == CASCADES { return l.far }
+    let share = (i + 1).to_f32() / CASCADES.to_f32()
+    let even = l.near + (l.far - l.near) * share
+    let sharp = l.near * std.f32.pow(l.far / l.near, share)
+    even + (sharp - even) * SHARPNESS
+}
+
+/// Fits cascade `i`, a square map of `side` texels, around the view out to its reach. `to_light` is a
+/// unit vector.
+///
+/// The map keeps its size as the camera moves and turns, and moves only by whole texels, so still
+/// shadows keep still edges. Each cascade holds the one before it.
+pub fn Lens.cascade(l: Lens, i: CascadeIndex, to_light: math.Vec3, side: u32) -> Cascade {
+    // The smallest sphere around the view has its centre on the axis, as far from the near corners as
+    // from the far ones, or at the far end of a wide view.
+    let far = l.reach(i)
+    let half = std.f32.tan(l.fov_y * 0.5)
+    let corner = half * half * (1.0 + l.aspect * l.aspect)
+    let depth = std.f32.min((l.near + far) * 0.5 * (1.0 + corner), far)
+    let tight = std.f32.sqrt((far - depth) * (far - depth) + far * far * corner)
+    let radius = tight * side.to_f32() / (side.to_f32() - 2.0 * BORDER)
+    let texel = 2.0 * radius / side.to_f32()
+    let center = l.eye.translation.sub(l.eye.z_axis.normalize_or_zero().scale(depth))
+
+    let hint = if to_light.y.abs() > 0.99 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+    let right = hint.cross(to_light).normalize_or_zero()
+    let up = to_light.cross(right)
+    let x = std.f32.floor(center.dot(right) / texel) * texel
+    let y = std.f32.floor(center.dot(up) / texel) * texel
+    let z = center.dot(to_light)
+    let (r, u, t) = (right.scale(1.0 / radius), up.scale(1.0 / radius), to_light.scale(-1.0 / radius))
+    Cascade {
+        view_proj: math.Mat4.from_cols(
+            math.Vec4.new(r.x, u.x, t.x, 0.0),
+            math.Vec4.new(r.y, u.y, t.y, 0.0),
+            math.Vec4.new(r.z, u.z, t.z, 0.0),
+            math.Vec4.new(-x / radius, -y / radius, z / radius, 1.0),
+        )
+        texel
+    }
+}

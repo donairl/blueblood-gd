@@ -7,8 +7,7 @@ pub struct DrawItem { pub mesh: engine_ecs.MeshHandle, pub material: engine_ecs.
 /// What a camera sees and how it is lit.
 pub struct View {
     pub view_proj: math.Mat4
-    /// The camera's place in the world.
-    pub eye: math.Vec3
+    pub lens: engine_math.Lens
     pub exposure: engine_ecs.Exposure
     /// Unit vector towards the light, in world space.
     pub to_light: math.Vec3
@@ -76,7 +75,7 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
     let proj = math.Mat4.perspective_rh_no(cam.fov_y, aspect, cam.near, cam.far)
     let view = View {
         view_proj: proj.mul(eye.inverse().to_mat4())
-        eye: eye.translation
+        lens: engine_math.Lens { eye, fov_y: cam.fov_y, aspect, near: cam.near, far: cam.far }
         exposure: cam.exposure
         to_light: math.Vec3.new(0.0, 1.0, 0.0)
         light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
@@ -89,10 +88,10 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
     .Some(view)
 }
 
-/// Lists the meshes `view` may see. `bounds[i]` is the bounding sphere of `MeshHandle { index: i }`
+/// Lists the meshes that may be in `frustum`. `bounds[i]` is the bounding sphere of `MeshHandle { index: i }`
 /// in its own space, and every mesh in the world needs one (`bounds_check` traps otherwise).
 /// Uses the world transforms of the last `place`.
-pub fn Scene.cull(mut s: Scene, w: engine_ecs.World, view: View, bounds: [engine_math.Sphere]) -> [DrawItem] from { s } {
+pub fn Scene.cull(mut s: Scene, w: engine_ecs.World, frustum: engine_math.Frustum, bounds: [engine_math.Sphere]) -> [DrawItem] from { s } {
     let meshes = w.meshes().items()
     let owners = w.meshes().owners()
     s.spheres.clear()
@@ -100,7 +99,7 @@ pub fn Scene.cull(mut s: Scene, w: engine_ecs.World, view: View, bounds: [engine
         let world = s.world_of(w, owners[i]) ?? math.Transform.IDENTITY
         s.spheres.push(bounds[meshes[i].index.to_u64()].transformed(world))
     }
-    engine_math.Frustum.from_view_proj_no(view.view_proj).visible_spheres(s.spheres, mut s.visible)
+    frustum.visible_spheres(s.spheres, mut s.visible)
     s.draws.clear()
     for v in s.visible {
         let i = v.to_u64()

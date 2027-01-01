@@ -130,15 +130,21 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         ambient: view.light.ambient
         light_color: view.light.color
         exposure: view.exposure
-        eye: view.eye
+        eye: view.lens.eye.translation
     })
-    let items = scene.cull(w, view, a.bounds).to_vec()
+    draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)
+}
+
+/// Draws every mesh that may be in `frustum`, with `only` in place of their own shaders if given.
+priv fn draw_within(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, frustum: engine_math.Frustum, only: Option<ShaderHandle>) -> u64 needs { Renderer } {
+    let items = scene.cull(w, frustum, a.bounds).to_vec()
     for item in items {
         let model = scene.world_of(w, item.entity) ?? math.Transform.IDENTITY
         let material: view Material = a.materials[item.material.index.to_u64()]
+        let shader = only ?? material.shader
         Renderer.draw(
             a.meshes.view_linear()[item.mesh.index.to_u64()],
-            a.shaders.view_linear()[material.shader.index],
+            a.shaders.view_linear()[shader.index],
             a.textures.view_linear()[material.albedo.index],
             a.textures.view_linear()[material.normal.index],
             a.textures.view_linear()[material.metal_rough.index],

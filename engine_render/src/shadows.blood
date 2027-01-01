@@ -1,0 +1,42 @@
+namespace engine_render
+
+/// Texels along each side of each of the sun's maps.
+priv const SUN_SIDE: Extent = 2048
+
+/// The shadows of a scene's lights. Linear, so it must end in `Shadows.destroy`.
+pub linear struct Shadows { priv sun: ShadowMap, priv shader: ShaderHandle }
+
+/// `shader` draws the casters: `surface.vert` with `depth.frag`.
+pub fn Shadows.new(shader: ShaderHandle) -> Shadows needs { Renderer } fails { RenderError } {
+    Shadows { sun: Renderer.create_shadow_map(SUN_SIDE, 4)?, shader }
+}
+
+pub fn Shadows.destroy(move s: Shadows) needs { Renderer } {
+    let Shadows { sun, .. } = move s
+    Renderer.destroy_shadow_map(move sun)
+}
+
+/// Draws the shadows that the world's camera can see, for the passes after it. Call `scene.place`
+/// first, and `begin_frame` or `begin_pass` before drawing anything else.
+pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) needs { Renderer } {
+    let params = ShadowParams {}
+    if scene.view(w, aspect) is .Some(view) && view.light.color != math.Vec3.ZERO {
+        let lens = engine_math.Lens { far: std.f32.min(view.lens.far, view.light.shadow_distance), ..view.lens }
+        for i in 0..engine_math.CASCADES {
+            let c = lens.cascade(engine_math.CascadeIndex(i), view.to_light, SUN_SIDE)
+            params.sun[i] = c.view_proj
+            params.sun_texels[i] = c.texel
+            Renderer.begin_shadow_pass(s.sun, i.to_u32())
+            draw_depth(a, w, mut scene, c.view_proj, s.shader)
+        }
+        params.cascades = engine_math.CASCADES.to_i32()
+    }
+    Renderer.set_shadows(params, s.sun)
+}
+
+/// Draws everything that can cast a shadow into the map `view_proj` leads to.
+priv fn draw_depth(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view_proj: math.Mat4, shader: ShaderHandle) needs { Renderer } {
+    let zero = math.Vec3.ZERO
+    Renderer.set_frame(FrameParams { view_proj, to_light: zero, ambient: 0.0, light_color: zero, exposure: 1.0, eye: zero })
+    let _ = draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view_proj).without_near(), .Some(shader))
+}

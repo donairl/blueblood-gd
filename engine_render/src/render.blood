@@ -51,6 +51,13 @@ pub struct RawTarget {
     pub color: u32
 }
 
+/// How many maps a `ShadowMap` holds.
+pub type Layers = u32 where self > 0 && self <= 64
+
+/// The backend's names for a shadow map's GPU objects.
+@derive(Copy)
+pub struct RawShadowMap { pub side: Extent, pub texture: u32, pub buffer: u32 }
+
 // GPU resources are linear: the checker refuses code that forgets to give one back to `Renderer`.
 
 /// GPU geometry.
@@ -74,6 +81,9 @@ pub linear struct Texture { pub raw: u32 }
 /// An offscreen picture in linear HDR colour, to draw into and then read from a shader.
 pub linear struct Target { pub raw: RawTarget }
 
+/// Square depth maps of one size, each drawn from a light.
+pub linear struct ShadowMap { pub raw: RawShadowMap }
+
 // `from_raw` and `into_raw` are for `Renderer` layers: everything else goes through the service.
 pub fn Mesh.from_raw(raw: RawMesh) -> Mesh { Mesh { raw } }
 pub fn Mesh.into_raw(move mesh: Mesh) -> RawMesh {
@@ -93,6 +103,12 @@ pub fn Texture.into_raw(move texture: Texture) -> u32 {
 pub fn Target.from_raw(raw: RawTarget) -> Target { Target { raw } }
 pub fn Target.into_raw(move target: Target) -> RawTarget {
     let Target { raw } = move target
+    raw
+}
+
+pub fn ShadowMap.from_raw(raw: RawShadowMap) -> ShadowMap { ShadowMap { raw } }
+pub fn ShadowMap.into_raw(move map: ShadowMap) -> RawShadowMap {
+    let ShadowMap { raw } = move map
     raw
 }
 
@@ -121,7 +137,19 @@ pub struct ObjectParams {
     pub roughness: f32
 }
 
-/// Every op after `begin_frame` or `begin_pass` applies to that pass, until the next one begins.
+/// Where shaders find the shadows. The layout is the `Shadows` uniform block's (std140).
+@repr(C)
+pub struct ShadowParams {
+    /// World space to each of the sun's maps, nearest first.
+    pub sun: [math.Mat4; 4] = [math.Mat4.IDENTITY; 4]
+    /// The size of a texel of each in the world.
+    pub sun_texels: [f32; 4] = [0.0; 4]
+    /// How many of them to use: 0 means the sun casts no shadows.
+    pub cascades: i32 = 0
+    pub pad: [i32; 3] = [0; 3]
+}
+
+/// Every op after `begin_frame`, `begin_pass` or `begin_shadow_pass` applies to that pass, until the next one begins.
 pub service Renderer {
     /// Fails `Invalid` unless `check_mesh` accepts the data.
     fn create_mesh(vertices: [f32], indices: [u32]) -> Mesh fails { RenderError };
@@ -133,6 +161,8 @@ pub service Renderer {
     fn destroy_texture(move texture: Texture);
     fn create_target(size: Size) -> Target fails { RenderError };
     fn destroy_target(move target: Target);
+    fn create_shadow_map(side: Extent, layers: Layers) -> ShadowMap fails { RenderError };
+    fn destroy_shadow_map(move map: ShadowMap);
 
     /// The window's current size, which follows resizing.
     fn window_size() -> Size;
@@ -140,7 +170,13 @@ pub service Renderer {
     fn begin_frame(clear: math.Vec3);
     /// Clears `target` and draws to it instead of the window.
     fn begin_pass(target: Target, clear: math.Vec3);
+    /// Clears layer `layer` of `map` and draws only depth, to it. Things nearer the light than the map
+    /// reaches still cast shadows.
+    fn begin_shadow_pass(map: ShadowMap, layer: u32);
     fn set_frame(params: FrameParams);
+    /// Gives shaders `sun` as texture unit 3, until the next call. Before the first, `ShadowParams {}`
+    /// holds.
+    fn set_shadows(params: ShadowParams, sun: ShadowMap);
     /// The textures are units 0, 1 and 2, in order.
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams);
     /// Runs `shader` once for every pixel of the pass, with `source`'s picture as texture unit 0. The

@@ -22,14 +22,19 @@ pub struct MeshHandle { pub index: u32 }
 @derive(Copy, Eq, Show)
 pub struct MaterialHandle { pub index: u32 }
 
+pub type Distance = f32 where self > 0.0
+
 /// A directional light shining along its entity's -Z axis.
 @derive(Copy, Eq)
-pub struct Light { pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub ambient: f32 = 0.0 }
+pub struct Light {
+    pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub ambient: f32 = 0.0
+    /// How far from the camera its shadows reach. Nearer is sharper.
+    pub shadow_distance: Distance = 50.0
+}
 
 /// Vertical field of view in radians.
 pub type FovY = f32 where self > 0.0 && self < 3.1
-
-pub type Distance = f32 where self > 0.0
 
 /// How much light a camera lets in: 2 is twice as bright as 1.
 pub type Exposure = f32 where self > 0.0

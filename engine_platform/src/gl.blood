@@ -18,6 +18,7 @@ pub extern service Gl {
     fn buffer_write_u32(buffer: u32, offset: i64, size: i64, @ptr data: [u32]) = "glNamedBufferSubData"
     fn buffer_write_frame(buffer: u32, offset: i64, size: i64, data: engine_render.FrameParams) = "glNamedBufferSubData"
     fn buffer_write_object(buffer: u32, offset: i64, size: i64, data: engine_render.ObjectParams) = "glNamedBufferSubData"
+    fn buffer_write_shadows(buffer: u32, offset: i64, size: i64, data: engine_render.ShadowParams) = "glNamedBufferSubData"
     fn bind_buffer_base(target: u32, index: u32, buffer: u32) = "glBindBufferBase"
 
     fn create_vertex_arrays(n: i32, mut id: u32) = "glCreateVertexArrays"
@@ -51,6 +52,7 @@ pub extern service Gl {
     fn create_textures(target: u32, n: i32, mut id: u32) = "glCreateTextures"
     fn delete_textures(n: i32, @ptr ids: [u32]) = "glDeleteTextures"
     fn texture_storage(texture: u32, levels: i32, format: u32, w: i32, h: i32) = "glTextureStorage2D"
+    fn texture_storage_layers(texture: u32, levels: i32, format: u32, w: i32, h: i32, layers: i32) = "glTextureStorage3D"
     fn texture_write(texture: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr pixels: [u8]) = "glTextureSubImage2D"
     fn texture_parameter(texture: u32, name: u32, value: i32) = "glTextureParameteri"
     fn generate_mipmap(texture: u32) = "glGenerateTextureMipmap"
@@ -59,6 +61,8 @@ pub extern service Gl {
     fn create_framebuffers(n: i32, mut id: u32) = "glCreateFramebuffers"
     fn delete_framebuffers(n: i32, @ptr ids: [u32]) = "glDeleteFramebuffers"
     fn framebuffer_texture(framebuffer: u32, attachment: u32, texture: u32, level: i32) = "glNamedFramebufferTexture"
+    fn framebuffer_layer(framebuffer: u32, attachment: u32, texture: u32, level: i32, layer: i32) = "glNamedFramebufferTextureLayer"
+    fn framebuffer_draw_buffer(framebuffer: u32, attachment: u32) = "glNamedFramebufferDrawBuffer"
     fn framebuffer_renderbuffer(framebuffer: u32, attachment: u32, target: u32, renderbuffer: u32) = "glNamedFramebufferRenderbuffer"
     fn framebuffer_status(framebuffer: u32, target: u32) -> u32 = "glCheckNamedFramebufferStatus"
     fn bind_framebuffer(target: u32, framebuffer: u32) = "glBindFramebuffer"
@@ -86,12 +90,20 @@ priv const COMPILE_STATUS: u32 = 0x8B81
 priv const LINK_STATUS: u32 = 0x8B82
 priv const LOG_CAP: u64 = 4096
 priv const COLOR: u32 = 0x4000
+priv const DEPTH: u32 = 0x0100
+priv const DEPTH_CLAMP: u32 = 0x864F
 priv const UNIFORM_BUFFER: u32 = 0x8A11
 priv const TEXTURE_2D: u32 = 0x0DE1
+priv const TEXTURE_2D_ARRAY: u32 = 0x8C1A
 priv const SRGB8_ALPHA8: u32 = 0x8C43
 priv const RGBA8: u32 = 0x8058
 priv const RGBA16F: u32 = 0x881A
 priv const DEPTH_24: u32 = 0x81A6
+priv const DEPTH_32F: u32 = 0x8CAC
+priv const COMPARE_MODE: u32 = 0x884C
+priv const COMPARE_REF_TO_TEXTURE: i32 = 0x884E
+priv const COMPARE_FUNC: u32 = 0x884D
+priv const LEQUAL: i32 = 0x0203
 priv const MIN_FILTER: u32 = 0x2801
 priv const WRAP_S: u32 = 0x2802
 priv const WRAP_T: u32 = 0x2803
@@ -106,6 +118,7 @@ priv const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
 priv const TARGET_SAMPLES: i32 = 4
 priv const FRAME_BYTES: i64 = 112
 priv const OBJECT_BYTES: i64 = 96
+priv const SHADOW_BYTES: i64 = 288
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
@@ -114,27 +127,31 @@ priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
     if code != 0 { fail engine_render.RenderError.Device { what: what.clone(), code } }
 }
 
-/// Objects every draw uses: the two uniform blocks, and the empty vertex array that core GL wants
+/// Objects every draw uses: the uniform blocks, and the empty vertex array that core GL wants
 /// bound for draws without vertex data.
 @derive(Copy)
-priv struct Common { frame: u32, object: u32, no_vertices: u32 }
+priv struct Common { frame: u32, object: u32, shadows: u32, no_vertices: u32 }
 
 priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError } {
-    let c = Common { frame: 0, object: 0, no_vertices: 0 }
+    let c = Common { frame: 0, object: 0, shadows: 0, no_vertices: 0 }
     Gl.create_buffers(1, mut c.frame)
     Gl.create_buffers(1, mut c.object)
+    Gl.create_buffers(1, mut c.shadows)
     Gl.create_vertex_arrays(1, mut c.no_vertices)
     errdefer destroy_common(c)
     Gl.buffer_storage(c.frame, FRAME_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_storage(c.object, OBJECT_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.buffer_storage(c.shadows, SHADOW_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.buffer_write_shadows(c.shadows, 0, SHADOW_BYTES, engine_render.ShadowParams {})
     Gl.bind_buffer_base(UNIFORM_BUFFER, 0, c.frame)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 1, c.object)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 2, c.shadows)
     check_gl("uniform buffers")?
     c
 }
 
 priv fn destroy_common(c: Common) needs { Gl } {
-    Gl.delete_buffers(2, [c.frame, c.object])
+    Gl.delete_buffers(3, [c.frame, c.object, c.shadows])
     Gl.delete_vertex_arrays(1, [c.no_vertices])
 }
 
@@ -288,6 +305,43 @@ priv fn start_pass(framebuffer: u32, size: engine_render.Size, clear: math.Vec3)
     Gl.viewport(0, 0, size.width.to_i32(), size.height.to_i32())
     Gl.enable(DEPTH_TEST)
     Gl.enable(CULL_FACE)
+    Gl.disable(DEPTH_CLAMP)
     Gl.clear_color(clear.x, clear.y, clear.z, 1.0)
     Gl.clear(COLOR_AND_DEPTH)
+}
+
+priv fn destroy_raw_shadow_map(m: engine_render.RawShadowMap) needs { Gl } {
+    Gl.delete_framebuffers(1, [m.buffer])
+    Gl.delete_textures(1, [m.texture])
+}
+
+/// Reading one of its texels answers how much of it is no nearer the light than a given depth.
+priv fn build_shadow_map(side: engine_render.Extent, layers: engine_render.Layers) -> engine_render.ShadowMap needs { Gl } fails { engine_render.RenderError } {
+    let m = engine_render.RawShadowMap { side, texture: 0, buffer: 0 }
+    Gl.create_textures(TEXTURE_2D_ARRAY, 1, mut m.texture)
+    Gl.create_framebuffers(1, mut m.buffer)
+    errdefer destroy_raw_shadow_map(m)
+    Gl.texture_storage_layers(m.texture, 1, DEPTH_32F, side.to_i32(), side.to_i32(), layers.to_i32())
+    Gl.texture_parameter(m.texture, MIN_FILTER, LINEAR.to_i32())
+    Gl.texture_parameter(m.texture, WRAP_S, CLAMP_TO_EDGE)
+    Gl.texture_parameter(m.texture, WRAP_T, CLAMP_TO_EDGE)
+    Gl.texture_parameter(m.texture, COMPARE_MODE, COMPARE_REF_TO_TEXTURE)
+    Gl.texture_parameter(m.texture, COMPARE_FUNC, LEQUAL)
+    Gl.framebuffer_draw_buffer(m.buffer, 0)
+    Gl.framebuffer_layer(m.buffer, DEPTH_ATTACHMENT, m.texture, 0, 0)
+    check_gl("shadow map")?
+    let status = Gl.framebuffer_status(m.buffer, FRAMEBUFFER)
+    if status != FRAMEBUFFER_COMPLETE { fail engine_render.RenderError.Device { what: "shadow map is incomplete", code: status } }
+    engine_render.ShadowMap.from_raw(m)
+}
+
+priv fn start_shadow_pass(m: engine_render.RawShadowMap, layer: u32) needs { Gl } {
+    Gl.framebuffer_layer(m.buffer, DEPTH_ATTACHMENT, m.texture, 0, layer.to_i32())
+    Gl.bind_framebuffer(FRAMEBUFFER, m.buffer)
+    Gl.viewport(0, 0, m.side.to_i32(), m.side.to_i32())
+    Gl.enable(DEPTH_TEST)
+    Gl.enable(CULL_FACE)
+    // Flattens whatever is nearer the light than the map reaches onto its near side.
+    Gl.enable(DEPTH_CLAMP)
+    Gl.clear(DEPTH)
 }

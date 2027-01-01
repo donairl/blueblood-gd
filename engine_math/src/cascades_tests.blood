@@ -1,0 +1,91 @@
+namespace engine_math
+
+priv const SIDE: u32 = 1024
+
+priv fn draw_lens(mut t: std.Tape) -> Lens {
+    Lens {
+        eye: math.Transform.from_rotation_translation(draw_quat(mut t), draw_vec3(mut t, 50.0))
+        fov_y: draw_f32(mut t, 0.3, 2.0)
+        aspect: draw_f32(mut t, 0.5, 3.0)
+        near: 0.1
+        far: draw_f32(mut t, 10.0, 80.0)
+    }
+}
+
+/// The point at `depth` into the view, `u` and `v` across it; the picture spans `[-1, 1]`.
+priv fn Lens.point(l: Lens, u: f32, v: f32, depth: f32) -> math.Vec3 {
+    let half = depth * std.f32.tan(l.fov_y * 0.5)
+    l.eye.transform_point3(math.Vec3.new(u * half * l.aspect, v * half, -depth))
+}
+
+priv fn farthest(p: math.Vec3) -> f32 { std.f32.max(std.f32.max(p.x.abs(), p.y.abs()), p.z.abs()) }
+
+test "the cascades split the whole view from near to far" (seed: u64, mut t: std.Tape) {
+    let l = draw_lens(mut t)
+    let last = l.near
+    for i in 0..CASCADES {
+        let reach = l.reach(CascadeIndex(i))
+        assert reach > last
+        last = reach
+    }
+    assert last == l.far
+}
+
+test "each cascade holds the view up to its reach, clear of the border, and the cascade before" (seed: u64, mut t: std.Tape) {
+    let l = draw_lens(mut t)
+    // Only a few light directions put a corner of the view right at the map's edge.
+    for _ in 0..TRIALS {
+        let to_light = draw_dir(mut t)
+        for i in 0..CASCADES {
+            let c = l.cascade(CascadeIndex(i), to_light, SIDE)
+            let reach = l.reach(CascadeIndex(i))
+            for u in [-1.0f32, 0.3f32, 1.0f32] {
+                for v in [-1.0f32, 0.3f32, 1.0f32] {
+                    for depth in [l.near, reach * 0.5, reach] {
+                        // Snapping uses at most one of the border's four texels, each 2 / SIDE wide.
+                        assert farthest(c.view_proj.transform_point3(l.point(u, v, depth))) < 1.0 - 2.9 * 2.0 / SIDE.to_f32()
+                    }
+                }
+            }
+            let along = c.view_proj.transform_point3(to_light).sub(c.view_proj.transform_point3(math.Vec3.ZERO))
+            assert (c.texel * along.length() * SIDE.to_f32() - 2.0).abs() < 0.001
+        }
+    }
+}
+
+test "depth in a cascade runs away from the light and nothing else moves with it" (seed: u64, mut t: std.Tape) {
+    let l = draw_lens(mut t)
+    let to_light = draw_dir(mut t)
+    let c = l.cascade(1, to_light, SIDE)
+    let p = l.point(0.2, -0.4, 1.0)
+    let near = c.view_proj.transform_point3(p.add(to_light.scale(c.texel * 20.0)))
+    let far = c.view_proj.transform_point3(p)
+    assert near.z < far.z
+    assert (near.x - far.x).abs() < 0.0001 && (near.y - far.y).abs() < 0.0001
+}
+
+test "moving and turning the camera shifts a cascade by whole texels" (seed: u64, mut t: std.Tape) {
+    let l = draw_lens(mut t)
+    let to_light = draw_dir(mut t)
+    let moved = Lens { eye: math.Transform.from_rotation_translation(draw_quat(mut t), l.eye.translation.add(draw_vec3(mut t, 3.0))), ..l }
+    for i in 0..CASCADES {
+        let (a, b) = (l.cascade(CascadeIndex(i), to_light, SIDE), moved.cascade(CascadeIndex(i), to_light, SIDE))
+        assert a.texel == b.texel
+        let p = l.eye.translation
+        let shift = a.view_proj.transform_point3(p).sub(b.view_proj.transform_point3(p)).scale(SIDE.to_f32() * 0.5)
+        for texels in [shift.x, shift.y] { assert (texels - std.f32.round(texels)).abs() < 0.1 }
+    }
+}
+
+test "dropping the near plane keeps what is towards the light and nothing beside it" (seed: u64, mut t: std.Tape) {
+    let l = draw_lens(mut t)
+    let to_light = draw_dir(mut t)
+    let c = l.cascade(2, to_light, SIDE)
+    let f = Frustum.from_view_proj_no(c.view_proj)
+    let p = l.point(0.0, 0.0, 1.0)
+    let high = p.add(to_light.scale(c.texel * SIDE.to_f32() * 3.0))
+    assert !f.intersects_sphere(high, 0.0) && f.without_near().intersects_sphere(high, 0.0)
+    assert !f.without_near().intersects_sphere(p.sub(to_light.scale(c.texel * SIDE.to_f32() * 3.0)), 0.0)
+    let aside = to_light.cross(draw_dir(mut t)).normalize_or_zero()
+    if aside.length() > 0.5 { assert !f.without_near().intersects_sphere(high.add(aside.scale(c.texel * SIDE.to_f32() * 3.0)), 0.0) }
+}

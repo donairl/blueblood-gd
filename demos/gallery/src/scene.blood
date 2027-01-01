@@ -3,6 +3,7 @@ namespace gallery
 pub const SURFACE_VERT: str = "engine_render/shaders/surface.vert"
 pub const FULLSCREEN_VERT: str = "engine_render/shaders/fullscreen.vert"
 pub const PBR_FRAG: str = "engine_render/shaders/pbr.frag"
+pub const DEPTH_FRAG: str = "engine_render/shaders/depth.frag"
 pub const TONEMAP_FRAG: str = "engine_render/shaders/tonemap.frag"
 pub const TILES: str = "demos/gallery/textures/tiles.png"
 pub const TILES_NORMAL: str = "demos/gallery/textures/tiles_normal.png"
@@ -73,7 +74,7 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     world.set_camera(camera, engine_ecs.Camera { exposure: engine_ecs.Exposure(1.6) })?
     let to_light = math.Vec3.new(0.5, 0.9, 0.55).normalize_or_zero()
     let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
-    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(1.0, 0.96, 0.9), ambient: 0.15 })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(1.0, 0.96, 0.9), ambient: 0.15, shadow_distance: engine_ecs.Distance(30.0) })?
     Gallery { world, crate, carousel, ticks: 0 }
 }
 
@@ -89,12 +90,14 @@ pub fn Gallery.step(mut g: Gallery, step_ns: u64) fails { engine_ecs.EcsError } 
     }
 }
 
-/// Draws the scene into `target` in linear HDR, then shows that in the window. Returns how many
+/// Draws the shadows, then the scene into `target` in linear HDR, then shows that in the window. Returns how many
 /// meshes were in view.
-priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, show: engine_render.ShaderHandle, target: engine_render.Target, alpha: f32) -> u64 needs { engine_render.Renderer } {
-    engine_render.Renderer.begin_pass(target, math.Vec3.new(0.03, 0.045, 0.07))
+priv fn Gallery.draw(g: Gallery, mut scene: engine_core.Scene, assets: engine_render.Assets, shadows: engine_render.Shadows, show: engine_render.ShaderHandle, target: engine_render.Target, alpha: f32) -> u64 needs { engine_render.Renderer } {
+    let aspect = target.raw.size.aspect()
     scene.place(g.world, alpha)
-    let drawn = assets.draw(g.world, mut scene, target.raw.size.aspect())
+    shadows.draw(assets, g.world, mut scene, aspect)
+    engine_render.Renderer.begin_pass(target, math.Vec3.new(0.03, 0.045, 0.07))
+    let drawn = assets.draw(g.world, mut scene, aspect)
     engine_render.Renderer.begin_frame(math.Vec3.ZERO)
     assets.draw_fullscreen(show, target)
     drawn
@@ -107,6 +110,8 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
     defer engine_render.Assets.destroy(move assets)
     let g = Gallery.new(mut assets)?
     let show = assets.load_shader(FULLSCREEN_VERT, TONEMAP_FRAG)?
+    let shadows = engine_render.Shadows.new(assets.load_shader(SURFACE_VERT, DEPTH_FRAG)?)?
+    defer engine_render.Shadows.destroy(move shadows)
     let target = engine_render.Renderer.create_target(engine_render.Renderer.window_size())?
     defer engine_render.Renderer.destroy_target(move target)
     let scene = engine_core.Scene.new()
@@ -114,7 +119,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
 
     if shot is .Some(path) {
         for _ in 0..STEPS_PER_SECOND { g.step(game.step_ns())? }
-        let _ = g.draw(mut scene, assets, show, target, 1.0)
+        let _ = g.draw(mut scene, assets, shadows, show, target, 1.0)
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }
@@ -126,7 +131,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
             let fresh = engine_render.Renderer.create_target(size)?
             engine_render.Renderer.destroy_target(std.mem.replace(mut target, move fresh))
         }
-        let _ = g.draw(mut scene, assets, show, target, frame.alpha)
+        let _ = g.draw(mut scene, assets, shadows, show, target, frame.alpha)
         engine_render.Renderer.present()
     }
 }

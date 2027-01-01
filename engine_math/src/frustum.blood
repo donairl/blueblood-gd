@@ -28,6 +28,13 @@ pub fn Frustum.from_view_proj_no(m: math.Mat4) -> Frustum {
     }
 }
 
+/// The same frustum with no near plane: what can cast a shadow into it, when it is a light's.
+pub fn Frustum.without_near(f: Frustum) -> Frustum {
+    let planes = f.planes
+    planes[4] = math.Vec4.new(0.0, 0.0, 0.0, 1.0)
+    Frustum { planes }
+}
+
 /// Whether any of a sphere may be visible. Never false for a visible sphere; it can be true for one
 /// just outside an edge or corner, where no single plane separates it.
 pub fn Frustum.intersects_sphere(f: Frustum, center: math.Vec3, radius: f32) -> bool {

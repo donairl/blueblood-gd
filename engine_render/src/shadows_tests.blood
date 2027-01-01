@@ -1,0 +1,55 @@
+namespace engine_render
+
+test "things out of view still cast shadows, and without a sun there are none" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let mesh = a.add_mesh(box())?
+        let material = a.add_material(Material { shader: a.load_shader("/s.vert", "/s.frag")? })
+        let shadows = Shadows.new(a.load_shader("/s.vert", "/s.frag")?)?
+        defer Shadows.destroy(move shadows)
+
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.0, 5.0) })?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        let down = math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(0.0, 1.0, 0.0))
+        let sun = w.spawn(engine_ecs.Transform { rotation: down })?
+        w.set_light(sun, engine_ecs.Light { shadow_distance: engine_ecs.Distance(20.0) })?
+        // In view, far above it, and far beside it.
+        for place in [math.Vec3.ZERO, math.Vec3.new(0.0, 500.0, 0.0), math.Vec3.new(500.0, 0.0, 0.0)] {
+            let e = w.spawn(engine_ecs.Transform { translation: place })?
+            w.set_mesh(e, mesh, material)?
+        }
+        let scene = engine_core.Scene.new()
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        let s = HeadlessStats.stats()
+        // The first map ends before the nearest box, which the others hold with the one above it.
+        assert s.shadow_passes == 4 && s.shadow_draws == 6 && s.draws == 0
+        let layers: Vec<u32> = []
+        for d in HeadlessStats.drawn() {
+            // `WHITE` and `FLAT` are 1 and 2, the mesh 3 and its own shader 4.
+            assert d.mesh == 3 && d.shader == 5
+            if d.shadow is .Some(layer) { layers.push(layer) }
+        }
+        assert layers == [1u32, 1u32, 2u32, 2u32, 3u32, 3u32].to_vec()
+        let .Some(p) = HeadlessStats.shadows() else { assert false; return }
+        assert p.cascades == 4
+        for i in 1..4u64 { assert p.sun_texels[i] > p.sun_texels[i - 1] }
+        let last = p.sun[3].transform_point3(math.Vec3.ZERO)
+        assert last.x.abs() < 1.0 && last.y.abs() < 1.0 && last.z.abs() < 1.0
+
+        Renderer.begin_frame(math.Vec3.ZERO)
+        assert a.draw(w, mut scene, 1.0) == 1
+        let .Some(view) = scene.view(w, 1.0) else { assert false; return }
+        let .Some(frame) = HeadlessStats.frame() else { assert false; return }
+        assert frame.view_proj == view.view_proj
+
+        w.despawn(sun)?
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        let .Some(none) = HeadlessStats.shadows() else { assert false; return }
+        assert none.cascades == 0 && HeadlessStats.stats().shadow_passes == 4
+    }
+}

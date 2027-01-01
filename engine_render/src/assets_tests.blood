@@ -20,6 +20,7 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
 test "uniform blocks have the layout the shaders declare" {
     assert std.mem.size_of<FrameParams>() == 112
     assert std.mem.size_of<ObjectParams>() == 96
+    assert std.mem.size_of<ShadowParams>() == 288
 }
 
 test "each entity is drawn with its own mesh, shader, texture and tint" {
@@ -52,8 +53,8 @@ test "each entity is drawn with its own mesh, shader, texture and tint" {
         Renderer.begin_frame(math.Vec3.ZERO)
         assert a.draw(w, mut scene, 1.0) == 2
         assert HeadlessStats.drawn() == [
-            DrawCall { mesh: 4, shader: 5, albedo: 7, normal: 8, metal_rough: 1, tint: RED, metallic: 1.0, emissive: math.Vec3.ZERO, roughness: 0.25 },
-            DrawCall { mesh: 3, shader: 6, albedo: 1, normal: 2, metal_rough: 7, tint: BLUE, metallic: 0.0, emissive: RED, roughness: 1.0 },
+            DrawCall { shadow: .None, mesh: 4, shader: 5, albedo: 7, normal: 8, metal_rough: 1, tint: RED, metallic: 1.0, emissive: math.Vec3.ZERO, roughness: 0.25 },
+            DrawCall { shadow: .None, mesh: 3, shader: 6, albedo: 1, normal: 2, metal_rough: 7, tint: BLUE, metallic: 0.0, emissive: RED, roughness: 1.0 },
         ].to_vec()
         let .Some(frame) = HeadlessStats.frame() else { assert false; return }
         assert frame.eye == math.Vec3.new(0.0, 0.0, 5.0) && frame.exposure == 2.0
