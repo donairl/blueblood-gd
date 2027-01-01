@@ -154,6 +154,17 @@ pub fn Assets.add_material(mut a: Assets, m: Material) -> engine_ecs.MaterialHan
 /// Draws what the world's camera sees into the current pass, and returns how many meshes that was.
 /// Call `scene.place` first. Traps `bounds_check` if an entity's handles are not from these assets.
 pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) -> u64 needs { Renderer } {
+    draw_view(a, w, mut scene, aspect, .None)
+}
+
+/// The same with the reflections that the camera's `mirror` asks for. They show what is in `last`, the
+/// picture before this one with its smaller levels, which was drawn with `last_view_proj`.
+pub fn Assets.draw_mirrored(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32, last: Target, last_view_proj: math.Mat4) -> u64 needs { Renderer } {
+    Renderer.set_last(last)
+    draw_view(a, w, mut scene, aspect, .Some(last_view_proj))
+}
+
+priv fn draw_view(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32, last: Option<math.Mat4>) -> u64 needs { Renderer } {
     let .Some(view) = scene.view(w, aspect) else { return 0 }
     Renderer.set_frame(FrameParams {
         view_proj: view.view_proj
@@ -168,6 +179,8 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         fog_base: view.fog_base
         fog_fade: view.fog.fade
         fog_forward: view.fog.forward
+        mirror: if last is .Some(_) { view.mirror } else { 0.0 }
+        last_view_proj: last ?? math.Mat4.IDENTITY
     })
     Renderer.set_lamps(list_lamps(scene.find_lamps(w, view)))
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)

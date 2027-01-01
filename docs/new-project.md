@@ -73,9 +73,11 @@ changes, so expect to adjust your code.
 | Find what is in front of something | `physics.raycast(..)` and `physics.overlap(..)` |
 | Use pictures on a surface | `stage.assets.load_texture(..)`, then `albedo`, `normal` and `metal_rough` in a `Material` |
 | Change the sky, fog or bloom | The `Sky` given to `Stage.new`, `world.set_fog`, and `bloom` in `Camera` |
+| Make smooth things reflect each other | `mirror` in `Camera`: how many metres away they look |
+| Give a surface a shader of its own | `stage.assets.load_shader(..)`, as `demos/marbles` does for glass |
 
 [`demos/gallery`](../demos/gallery/src/scene.blood) shows textures, lamps, fog and particles, and
-[`demos/marbles`](../demos/marbles/src/scene.blood) shows triangle meshes, triggers and taking things away.
+[`demos/marbles`](../demos/marbles/src/scene.blood) shows triangle meshes, triggers, taking things away and a shader of its own.
 
 Change things in `Game.step`, not in the drawing loop. It always runs 60 times per second of game time, so
 the game plays the same on slow and fast computers, and the engine smooths the motion between steps.

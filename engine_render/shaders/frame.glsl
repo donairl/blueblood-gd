@@ -13,4 +13,6 @@ layout(std140, binding = 0) uniform Frame {
     float fog_base;
     float fog_fade;
     float fog_forward; // from -1, all back where it came from, to 1, all straight on
+    float mirror; // how far away surfaces look for things in view to reflect, or 0
+    mat4 last_view_proj; // what `view_proj` was in the last picture
 } frame;

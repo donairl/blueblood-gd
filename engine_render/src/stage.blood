@@ -16,6 +16,8 @@ pub linear struct Stage {
     priv shadows: Shadows
     priv around: Environment
     priv target: Target
+    /// What the picture in `target` was drawn with.
+    priv last: Option<math.Mat4>
     priv specks: ShaderHandle
     priv smaller: ShaderHandle
     priv show: ShaderHandle
@@ -35,7 +37,7 @@ pub fn Stage.new(sky: Sky, folder: str) -> Stage needs { Renderer, std.sys.Fs } 
     let around = Environment.new(sky, load(mut assets, folder, "sky.vert", "sky.frag")?)?
     errdefer Environment.destroy(move around)
     let target = Renderer.create_target(Renderer.window_size())?
-    Stage { assets, surface, shadows, around, target, specks, smaller, show, scene: engine_core.Scene.new() }
+    Stage { assets, surface, shadows, around, target, last: .None, specks, smaller, show, scene: engine_core.Scene.new() }
 }
 
 priv fn load(mut assets: Assets, folder: str, vert: str, frag: str) -> ShaderHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
@@ -59,12 +61,14 @@ pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) ->
         // The new one first: if it fails, the old one is still there to be freed.
         let fresh = Renderer.create_target(size)?
         Renderer.destroy_target(std.mem.replace(mut s.target, move fresh))
+        s.last = .None
     }
     let aspect = size.aspect()
     s.scene.place(w, alpha)
     s.shadows.draw(s.assets, w, mut s.scene, aspect)
     Renderer.begin_pass(s.target, math.Vec3.ZERO)
-    let drawn = s.assets.draw(w, mut s.scene, aspect)
+    let drawn = if s.last is .Some(last) { s.assets.draw_mirrored(w, mut s.scene, aspect, s.target, last) } else { s.assets.draw(w, mut s.scene, aspect) }
+    s.last = if s.scene.view(w, aspect) is .Some(view) { .Some(view.view_proj) } else { .None }
     s.around.draw(s.assets)
     s.assets.draw_particles(w, s.scene, s.specks, size, now_ns)
     s.assets.shrink(s.smaller, s.target)

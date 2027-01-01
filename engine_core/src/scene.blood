@@ -11,6 +11,7 @@ pub struct View {
     pub exposure: engine_ecs.Exposure
     pub occlusion: engine_ecs.Reach
     pub bloom: engine_ecs.Share
+    pub mirror: engine_ecs.Reach
     /// Unit vector towards the light, in world space.
     pub to_light: math.Vec3
     pub light: engine_ecs.Light
@@ -127,6 +128,7 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
         exposure: cam.exposure
         occlusion: cam.occlusion
         bloom: cam.bloom
+        mirror: cam.mirror
         to_light: math.Vec3.new(0.0, 1.0, 0.0)
         light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
         fog: engine_ecs.Fog { density: engine_ecs.Reach(0.0) }

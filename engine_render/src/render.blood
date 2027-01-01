@@ -150,7 +150,10 @@ pub struct FrameParams {
     pub fog_base: f32 = 0.0
     pub fog_fade: f32 = 1.0
     pub fog_forward: f32 = 0.0
-    pub pad: f32 = 0.0
+    /// How far away surfaces look for things in the last picture to reflect, or 0.
+    pub mirror: f32 = 0.0
+    /// What `view_proj` was in that picture.
+    pub last_view_proj: math.Mat4 = math.Mat4.IDENTITY
 }
 
 /// What differs between objects. The layout is the `Object` uniform block's (std140).
@@ -268,6 +271,9 @@ pub service Renderer {
     /// reaches still cast shadows.
     fn begin_shadow_pass(map: ShadowMap, layer: u32);
     fn set_frame(params: FrameParams);
+    /// Gives shaders `source`'s picture as texture unit 8, until the next call: what `mirror` looks in. It
+    /// may be the target of the next pass, which then reads what was there before.
+    fn set_last(source: Target);
     fn set_lamps(params: LampList);
     /// Gives shaders `sun`, `lamps` and `view` as texture units 3, 4 and 7, until the next call.
     /// `view` holds the depth of what the camera sees. Before the first, `ShadowParams {}` holds.

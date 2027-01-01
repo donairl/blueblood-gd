@@ -1,0 +1,193 @@
+/// The staircase: what marbles roll on, and what one sees of it.
+namespace marbles
+
+// In metres. The steps come down towards +Z and end at 0, where a tray begins.
+priv const STEPS: u32 = 12
+priv const RISE: f32 = 0.35
+priv const RUN: f32 = 0.6
+priv const HALF_WIDE: f32 = 1.75
+priv const TOP_DEEP: f32 = 1.6
+priv const TRAY_DEEP: f32 = 2.6
+priv const CURB: f32 = 0.24
+priv const CURB_THICK: f32 = 0.18
+priv const WATER: f32 = -0.45
+
+/// How thick the slabs on top of everything are, and how far what is under them is set back.
+priv const SLAB: f32 = 0.055
+priv const SET_BACK: f32 = 0.02
+
+priv const PILLAR: f32 = 0.34
+priv const PILLAR_HIGH: f32 = 0.62
+priv const KNOB: f32 = 0.15
+
+/// A box by its middle and half its size.
+@derive(Copy)
+priv struct Block { middle: math.Vec3, half: math.Vec3 }
+
+priv fn between(low: math.Vec3, high: math.Vec3) -> Block { Block { middle: low.add(high).scale(0.5), half: high.sub(low).scale(0.5) } }
+
+/// The height of the stairs at `z`.
+priv fn height_at(z: f32) -> f32 {
+    if z >= 0.0 { return 0.0 }
+    RISE * std.f32.min((-z / RUN).floor() + 1.0, STEPS.to_f32())
+}
+
+/// Where step `i`, from the lowest, ends at the back.
+priv fn back_of(i: u32) -> f32 { -i.to_f32() * RUN - if i + 1 == STEPS { TOP_DEEP } else { RUN } }
+
+priv fn empty() -> engine_render.MeshData { engine_render.MeshData { vertices: [], indices: [] } }
+
+/// The steps, the top and the tray as one sheet of squares, to roll on.
+priv fn rolling_sheet() -> (Vec<math.Vec3>, Vec<u32>) {
+    let m = empty()
+    let right = math.Vec3.new(2.0 * HALF_WIDE, 0.0, 0.0)
+    push_square(mut m, math.Vec3.new(-HALF_WIDE, 0.0, TRAY_DEEP), right, math.Vec3.new(0.0, 0.0, -TRAY_DEEP), (0.0, 0.0), (1.0, 1.0))
+    for i in 0..STEPS {
+        let corner = math.Vec3.new(-HALF_WIDE, i.to_f32() * RISE, -i.to_f32() * RUN)
+        let up = math.Vec3.new(0.0, RISE, 0.0)
+        push_square(mut m, corner, right, up, (0.0, 0.0), (1.0, 1.0))
+        push_square(mut m, corner.add(up), right, math.Vec3.new(0.0, 0.0, back_of(i) - corner.z), (0.0, 0.0), (1.0, 1.0))
+    }
+    let points: Vec<math.Vec3> = []
+    for i in 0..m.vertices.len() / engine_render.VERTEX_FLOATS {
+        let n = i * engine_render.VERTEX_FLOATS
+        points.push(math.Vec3.new(m.vertices[n], m.vertices[n + 1], m.vertices[n + 2]))
+    }
+    (points, m.indices.clone())
+}
+
+/// A rectangle from `corner`, seen from where `across` goes right and `up` up. `uv` is its picture's place
+/// at the corner, and `span` how much of it there is.
+priv fn push_square(mut m: engine_render.MeshData, corner: math.Vec3, across: math.Vec3, up: math.Vec3, uv: (f32, f32), span: (f32, f32)) {
+    let base = (m.vertices.len() / engine_render.VERTEX_FLOATS).to_u32()
+    let normal = across.cross(up).normalize_or_zero()
+    for (a, b) in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] {
+        m.push_vertex(corner.add(across.scale(a)).add(up.scale(b)), normal, math.Vec3.splat(1.0), uv.0 + a * span.0, uv.1 - b * span.1)
+    }
+    for i in [0u32, 1u32, 2u32, 0u32, 2u32, 3u32] { m.indices.push(base + i) }
+}
+
+/// A box with its edges rounded by `round`. Its picture repeats every `repeat` metres of the world, moved
+/// by `shift`.
+priv fn push_block(mut m: engine_render.MeshData, b: Block, round: f32, repeat: f32, shift: f32) {
+    let (x, y, z) = (math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(0.0, 0.0, 1.0))
+    let flat = b.half.sub(math.Vec3.splat(round))
+    for (across, up) in [(z.neg(), y), (z, y), (x, z.neg()), (x, z), (x, y), (x.neg(), y)] {
+        let out = across.cross(up)
+        let base = (m.vertices.len() / engine_render.VERTEX_FLOATS).to_u32()
+        let (wide, high) = (across.dot(b.half).abs(), up.dot(b.half).abs())
+        // Halfway round an edge is the tangent of an eighth of a turn from its end.
+        let bend = round * 0.5858
+        for t in [-high, bend - high, round - high, high - round, high - bend, high] {
+            for s in [-wide, bend - wide, round - wide, wide - round, wide - bend, wide] {
+                let on_box = across.scale(s).add(up.scale(t)).add(out.scale(out.dot(b.half).abs()))
+                let core = math.Vec3.new(std.f32.clamp(on_box.x, -flat.x, flat.x), std.f32.clamp(on_box.y, -flat.y, flat.y), std.f32.clamp(on_box.z, -flat.z, flat.z))
+                let normal = on_box.sub(core).normalize_or_zero()
+                let place = b.middle.add(core).add(normal.scale(round))
+                m.push_vertex(place, normal, math.Vec3.splat(1.0), place.dot(across) / repeat + shift, shift * 1.7 - place.dot(up) / repeat)
+            }
+        }
+        for row in 0u32..5u32 {
+            for column in 0u32..5u32 {
+                let at = base + row * 6 + column
+                for i in [at, at + 1, at + 7, at, at + 7, at + 6] { m.indices.push(i) }
+            }
+        }
+    }
+}
+
+/// The curbs along both sides and round the tray and the top, one block for each step.
+priv fn curbs() -> Vec<Block> {
+    let all: Vec<Block> = []
+    let low = WATER - 0.3
+    for side in [-1.0f32, 1.0f32] {
+        let (near, far) = (side * HALF_WIDE, side * (HALF_WIDE + CURB_THICK))
+        let (left, right) = (std.f32.min(near, far), std.f32.max(near, far))
+        for i in 0..STEPS {
+            all.push(between(math.Vec3.new(left, low, back_of(i)), math.Vec3.new(right, (i + 1).to_f32() * RISE + CURB, -i.to_f32() * RUN)))
+        }
+        all.push(between(math.Vec3.new(left, low, 0.0), math.Vec3.new(right, CURB, TRAY_DEEP)))
+    }
+    let wide = HALF_WIDE + CURB_THICK
+    all.push(between(math.Vec3.new(-wide, low, TRAY_DEEP), math.Vec3.new(wide, CURB, TRAY_DEEP + CURB_THICK)))
+    let back = back_of(STEPS - 1)
+    all.push(between(math.Vec3.new(-wide, low, back - CURB_THICK), math.Vec3.new(wide, STEPS.to_f32() * RISE + CURB, back)))
+    all
+}
+
+/// The pillars, by the middle of their tops.
+priv fn pillars() -> Vec<math.Vec3> {
+    let all: Vec<math.Vec3> = []
+    let high = STEPS.to_f32() * RISE
+    for side in [-1.0f32, 1.0f32] {
+        let x = side * (HALF_WIDE + CURB_THICK * 0.5)
+        all.push(math.Vec3.new(x, PILLAR_HIGH, TRAY_DEEP + CURB_THICK * 0.5))
+        all.push(math.Vec3.new(x, RISE + PILLAR_HIGH, 0.04 - PILLAR * 0.5))
+        all.push(math.Vec3.new(x, high + PILLAR_HIGH, back_of(STEPS - 1) - CURB_THICK * 0.5))
+    }
+    all
+}
+
+priv fn pillar_block(top: math.Vec3) -> Block {
+    between(math.Vec3.new(top.x - PILLAR * 0.5, WATER - 0.3, top.z - PILLAR * 0.5), math.Vec3.new(top.x + PILLAR * 0.5, top.y, top.z + PILLAR * 0.5))
+}
+
+/// Everything of polished stone: what one steps on, and what covers the curbs and pillars.
+priv fn slabs() -> engine_render.MeshData {
+    let m = empty()
+    let (left, right) = (math.Vec3.new(-HALF_WIDE, -SLAB, 0.0), math.Vec3.new(HALF_WIDE, 0.0, 0.0))
+    push_block(mut m, between(left.add(math.Vec3.new(0.0, 0.0, -SET_BACK)), right.add(math.Vec3.new(0.0, 0.0, TRAY_DEEP))), 0.014, 1.7, 0.3)
+    for i in 0..STEPS {
+        let top = math.Vec3.new(0.0, (i + 1).to_f32() * RISE, 0.0)
+        let step = between(left.add(top).add(math.Vec3.new(0.0, 0.0, back_of(i) - SET_BACK)), right.add(top).add(math.Vec3.new(0.0, 0.0, -i.to_f32() * RUN)))
+        push_block(mut m, step, 0.018, 1.7, chance(i.to_u64() + 90) * 5.0)
+    }
+    let n = 0u64
+    for b in curbs() {
+        let half = math.Vec3.new(b.half.x, SLAB * 0.5, b.half.z)
+        n += 1
+        push_block(mut m, Block { middle: math.Vec3.new(b.middle.x, b.middle.y + b.half.y - half.y, b.middle.z), half }, 0.014, 1.7, chance(n) * 5.0)
+    }
+    for top in pillars() {
+        n += 1
+        let half = math.Vec3.new(PILLAR * 0.5 + SET_BACK, SLAB * 0.5, PILLAR * 0.5 + SET_BACK)
+        push_block(mut m, Block { middle: math.Vec3.new(top.x, top.y - half.y, top.z), half }, 0.016, 1.7, chance(n) * 5.0)
+    }
+    m
+}
+
+/// The stone blocks under the curbs and pillars.
+priv fn walls() -> engine_render.MeshData {
+    let m = empty()
+    let all = curbs()
+    for top in pillars() { all.push(pillar_block(top)) }
+    for i in 0..all.len() {
+        let b = all[i]
+        let set_back = if i < curbs().len() { SET_BACK } else { 0.0 }
+        let low = b.middle.sub(b.half).add(math.Vec3.new(set_back, 0.0, 0.0))
+        let high = b.middle.add(b.half).sub(math.Vec3.new(set_back, SLAB, 0.0))
+        push_block(mut m, between(low, high), 0.0005, 1.3, 0.0)
+    }
+    m
+}
+
+/// The tiles on the front of each step, one tile high.
+priv fn tiled_fronts() -> engine_render.MeshData {
+    let m = empty()
+    for i in 0..STEPS {
+        let corner = math.Vec3.new(-HALF_WIDE, i.to_f32() * RISE, -i.to_f32() * RUN - SET_BACK)
+        // Twelve tiles across, and two in the picture each way.
+        push_square(mut m, corner, math.Vec3.new(2.0 * HALF_WIDE, 0.0, 0.0), math.Vec3.new(0.0, RISE - SLAB, 0.0), (0.0, (i % 2 + 1).to_f32() * 0.5), (6.0, 0.5))
+    }
+    m
+}
+
+/// A brass band along the front edge of each step.
+priv fn strips() -> engine_render.MeshData {
+    let m = empty()
+    for i in 0..STEPS {
+        let corner = math.Vec3.new(-HALF_WIDE, (i + 1).to_f32() * RISE - 0.042, -i.to_f32() * RUN + 0.0015)
+        push_square(mut m, corner, math.Vec3.new(2.0 * HALF_WIDE, 0.0, 0.0), math.Vec3.new(0.0, 0.026, 0.0), (0.0, 0.0), (1.0, 1.0))
+    }
+    m
+}

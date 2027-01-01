@@ -38,7 +38,7 @@ pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engin
         if view.light.color != math.Vec3.ZERO { s.draw_sun(a, w, mut scene, view, mut params) }
         s.draw_lamps(a, w, mut scene, view, mut params)
         params.occlusion = std.f32.max(view.occlusion, 0.0)
-        if params.occlusion > 0.0 {
+        if params.occlusion > 0.0 || view.mirror > 0.0 {
             Renderer.begin_shadow_pass(s.view, 0)
             draw_depth(a, w, mut scene, view.view_proj, s.shader)
         }

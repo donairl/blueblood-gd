@@ -65,7 +65,7 @@ float lamp_strength(Lamp lamp, vec3 to_lamp, float d2) {
     return max(1.0 - reach * reach, 0.0) * cone * cone;
 }
 
-// Whether the sun reaches the point `at` in the air. `sunlight` in `pbr.frag` is for surfaces.
+// Whether the sun reaches the point `at` in the air. `sunlight` in `surface.glsl` is for surfaces.
 float sun_reaches(vec3 at) {
     for (int i = 0; i < shadows.cascades; i++) {
         vec3 p = (shadows.sun[i] * vec4(at, 1.0)).xyz;

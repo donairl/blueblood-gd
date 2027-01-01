@@ -128,4 +128,7 @@ pub struct Camera {
     pub occlusion: Reach = 0.0
     /// How much of the light spreads over the picture, as in a lens, so that very bright things glow.
     pub bloom: Share = 0.0
+    /// How far away smooth surfaces look for other things in the picture to reflect. At 0, and for what
+    /// is not in the picture, they reflect only the sky. It takes an `engine_render.Stage`.
+    pub mirror: Reach = 0.0
 }

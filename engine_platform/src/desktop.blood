@@ -59,6 +59,8 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         start_pass(target.raw.draw_buffer, target.raw.size, clear)
     }
     fn begin_shadow_pass(map: engine_render.ShadowMap, layer: u32) { start_shadow_pass(map.raw, layer) }
+    // The pass draws to renderbuffers, and the picture is only written when they are resolved.
+    fn set_last(source: engine_render.Target) { Gl.bind_texture_unit(8, source.raw.color) }
     fn set_lamps(params: engine_render.LampList) { Gl.buffer_write_lamps(common.lamps, 0, LAMP_BYTES, params) }
     fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap, lamps: engine_render.ShadowMap, view: engine_render.ShadowMap) {
         Gl.buffer_write_shadows(common.shadows, 0, SHADOW_BYTES, params)

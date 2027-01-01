@@ -11,22 +11,16 @@ priv const MANY: u64 = 800
 /// A new marble comes every so many steps.
 priv const EVERY: u64 = 2
 
-// The stairs, in metres. They come down towards +Z and end at 0, where a tray begins.
-priv const STEPS: u32 = 12
-priv const RISE: f32 = 0.35
-priv const RUN: f32 = 0.6
-priv const HALF_WIDE: f32 = 1.75
-priv const TOP_DEEP: f32 = 1.6
-priv const TRAY_DEEP: f32 = 2.6
-priv const CURB: f32 = 0.24
-priv const CURB_THICK: f32 = 0.18
-priv const WATER: f32 = -0.45
+/// The textures, under `demos/marbles/textures`.
+priv const TEXTURES: [str; 9] = ["marble", "marble_metal_rough", "tiles", "tiles_normal", "tiles_metal_rough", "wall", "wall_normal", "wall_metal_rough", "ripples_normal"]
 
-/// A clear morning.
-priv const MORNING: engine_render.Sky = engine_render.Sky {
-    zenith: math.Vec3 { x: 0.10, y: 0.24, z: 0.55 }
-    horizon: math.Vec3 { x: 0.62, y: 0.70, z: 0.78 }
-    ground: math.Vec3 { x: 0.16, y: 0.17, z: 0.17 }
+priv const GLASS_FRAG: str = "demos/marbles/shaders/glass.frag"
+
+/// A clear day by the sea.
+priv const SEASIDE: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.06, y: 0.24, z: 0.95 }
+    horizon: math.Vec3 { x: 0.66, y: 1.05, z: 1.50 }
+    ground: math.Vec3 { x: 0.03, y: 0.14, z: 0.18 }
 }
 
 pub struct Marbles {
@@ -35,58 +29,13 @@ pub struct Marbles {
     priv camera: engine_ecs.Entity
     /// Under the water: what gets there is gone.
     priv depths: engine_ecs.Entity
+    priv pool: engine_ecs.Entity
     priv ball: engine_ecs.MeshHandle
     priv looks: Vec<engine_ecs.MaterialHandle>
     /// Oldest first.
     priv marbles: Vec<engine_ecs.Entity>
     priv ticks: u64
 }
-
-/// The height of the stairs at `z`.
-priv fn height_at(z: f32) -> f32 {
-    if z >= 0.0 { return 0.0 }
-    RISE * std.f32.min((-z / RUN).floor() + 1.0, STEPS.to_f32())
-}
-
-/// The stairs, the top and the tray as one sheet of squares, to draw and to roll on.
-priv fn stairs() -> engine_render.MeshData {
-    let m = engine_render.MeshData { vertices: [], indices: [] }
-    let (right, up, back) = (math.Vec3.new(2.0 * HALF_WIDE, 0.0, 0.0), math.Vec3.new(0.0, RISE, 0.0), math.Vec3.new(0.0, 0.0, -RUN))
-    push_square(mut m, math.Vec3.new(-HALF_WIDE, 0.0, TRAY_DEEP), right, math.Vec3.new(0.0, 0.0, -TRAY_DEEP))
-    for i in 0..STEPS {
-        let corner = math.Vec3.new(-HALF_WIDE, i.to_f32() * RISE, -i.to_f32() * RUN)
-        push_square(mut m, corner, right, up)
-        push_square(mut m, corner.add(up), right, if i + 1 == STEPS { math.Vec3.new(0.0, 0.0, -TOP_DEEP) } else { back })
-    }
-    m
-}
-
-/// A rectangle from `corner`, seen from where `across` goes right and `up` up.
-priv fn push_square(mut m: engine_render.MeshData, corner: math.Vec3, across: math.Vec3, up: math.Vec3) {
-    let base = (m.vertices.len() / engine_render.VERTEX_FLOATS).to_u32()
-    let normal = across.cross(up).normalize_or_zero()
-    for (u, v) in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] {
-        m.push_vertex(corner.add(across.scale(u)).add(up.scale(v)), normal, math.Vec3.splat(1.0), u * across.length(), -v * up.length())
-    }
-    for i in [0u32, 1u32, 2u32, 0u32, 2u32, 3u32] { m.indices.push(base + i) }
-}
-
-/// Coloured ribbons in a pale marble, so that one sees it roll.
-priv fn swirl(pale: [u8; 3], ribbon: [u8; 3]) -> Vec<u8> {
-    let rgba: Vec<u8> = []
-    for y in 0u32..64u32 {
-        for x in 0u32..128u32 {
-            let (u, v) = (x.to_f32() / 128.0 * std.f32.TAU, y.to_f32() / 64.0)
-            let wave = (3.0 * u + 7.0 * v + 0.8 * (2.0 * u - 9.0 * v).sin()).sin()
-            let share = std.f32.clamp(wave * 3.0 - 0.6, 0.0, 1.0)
-            for i in 0..3u64 { rgba.push((pale[i].to_f32() * (1.0 - share) + ribbon[i].to_f32() * share).to_u8()) }
-            rgba.push(255)
-        }
-    }
-    rgba
-}
-
-priv const SWIRL: engine_render.Size = engine_render.Size { width: 128, height: 64 }
 
 /// A number from 0 to 1 that looks random, and is the same each time for the same `n`.
 priv fn chance(n: u64) -> f32 {
@@ -96,81 +45,80 @@ priv fn chance(n: u64) -> f32 {
     ((x ^ (x >> 16)) & 0xffff).to_f32() / 65535.0
 }
 
-pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.ShaderHandle) -> Marbles needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError } {
-    let white = math.Vec3.splat(1.0)
-    let box = assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
-    let ball = assets.add_mesh(engine_render.sphere(16))?
-    let stone = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.62, 0.55, 0.46), roughness: engine_render.Unit(0.45) })
-    let slate = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.075, 0.09, 0.11), roughness: engine_render.Unit(0.5) })
-    let water = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.01, 0.05, 0.065), roughness: engine_render.Unit(0.06) })
-    let looks: Vec<engine_ecs.MaterialHandle> = []
-    for (pale, ribbon) in [
-        ([245u8, 240u8, 228u8], [200u8, 24u8, 30u8])
-        ([240u8, 244u8, 248u8], [20u8, 70u8, 200u8])
-        ([250u8, 236u8, 180u8], [232u8, 112u8, 10u8])
-        ([222u8, 246u8, 226u8], [8u8, 130u8, 70u8])
-        ([40u8, 44u8, 60u8], [240u8, 200u8, 70u8])
-        ([236u8, 226u8, 248u8], [120u8, 30u8, 160u8])
-    ] {
-        let albedo = assets.add_texture(SWIRL, swirl(pale, ribbon), .Color)?
-        looks.push(assets.add_material(engine_render.Material { shader, albedo, roughness: engine_render.Unit(0.08) }))
+/// The ribbons in the marbles, in linear RGB.
+priv fn ribbons() -> [(math.Vec3, math.Vec3); 7] {
+    let white = math.Vec3.new(0.88, 0.86, 0.80)
+    [
+        (math.Vec3.new(0.78, 0.02, 0.03), white)
+        (math.Vec3.new(0.02, 0.10, 0.75), white)
+        (math.Vec3.new(0.95, 0.22, 0.01), math.Vec3.new(0.95, 0.72, 0.08))
+        (math.Vec3.new(0.01, 0.38, 0.09), math.Vec3.new(0.80, 0.82, 0.12))
+        (math.Vec3.new(0.30, 0.02, 0.52), math.Vec3.new(0.92, 0.32, 0.50))
+        (math.Vec3.new(0.00, 0.46, 0.50), white)
+        (math.Vec3.new(0.95, 0.60, 0.04), math.Vec3.new(0.03, 0.12, 0.55))
+    ]
+}
+
+pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.ShaderHandle) -> Marbles needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+    let pictures: Vec<engine_render.TextureHandle> = []
+    for name in TEXTURES {
+        let kind: engine_render.TextureKind = if name.ends_with("_normal") || name.ends_with("_rough") { .Data } else { .Color }
+        pictures.push(assets.load_texture("demos/marbles/textures/$name.png", kind)?)
     }
+    let stone = assets.add_material(engine_render.Material { shader, albedo: pictures[0], metal_rough: pictures[1] })
+    let tiles = assets.add_material(engine_render.Material { shader, albedo: pictures[2], normal: pictures[3], metal_rough: pictures[4] })
+    let blocks = assets.add_material(engine_render.Material { shader, albedo: pictures[5], normal: pictures[6], metal_rough: pictures[7] })
+    let brass = assets.add_material(engine_render.Material { shader, tint: math.Vec3.new(0.95, 0.66, 0.26), metallic: engine_render.Unit(0.6), roughness: engine_render.Unit(0.55) })
+    let water = assets.add_material(engine_render.Material { shader, normal: pictures[8], tint: math.Vec3.new(0.004, 0.085, 0.105), roughness: engine_render.Unit(0.05) })
+    let glass = assets.load_shader("engine_render/shaders/surface.vert", GLASS_FRAG)?
+    let looks: Vec<engine_ecs.MaterialHandle> = []
+    for (tint, emissive) in ribbons() { looks.push(assets.add_material(engine_render.Material { shader: glass, tint, emissive, roughness: engine_render.Unit(0.05) })) }
+    let ball = assets.add_mesh(engine_render.sphere(24))?
 
     let (world, physics) = (engine_ecs.World.new(1024), engine_physics.Physics.new())
-    let sheet = stairs()
-    let points: Vec<math.Vec3> = []
-    for i in 0..sheet.vertices.len() / engine_render.VERTEX_FLOATS {
-        let n = i * engine_render.VERTEX_FLOATS
-        points.push(math.Vec3.new(sheet.vertices[n], sheet.vertices[n + 1], sheet.vertices[n + 2]))
+    for (data, material) in [(slabs(), stone), (tiled_fronts(), tiles), (walls(), blocks), (strips(), brass)] {
+        let e = world.spawn(engine_ecs.Transform {})?
+        world.set_mesh(e, assets.add_mesh(data)?, material)?
     }
-    let mesh = physics.add_mesh(points, sheet.indices)?
+    let (points, corners) = rolling_sheet()
+    let mesh = physics.add_mesh(points, corners)?
     let steps = world.spawn(engine_ecs.Transform {})?
-    world.set_mesh(steps, assets.add_mesh(sheet)?, stone)?
     physics.set_body(world, steps, engine_physics.Body { shape: engine_physics.Shape.Mesh { mesh }, restitution: engine_ecs.Share(0.5) })?
-
-    // Curbs along both sides, one block for each step, and around the tray and the top.
-    let blocks: Vec<(math.Vec3, math.Vec3)> = []
-    let side = HALF_WIDE + CURB_THICK * 0.5
-    for x in [-side, side] {
-        for i in 0..STEPS {
-            let deep = if i + 1 == STEPS { TOP_DEEP } else { RUN }
-            let high = (i + 1).to_f32() * RISE + CURB
-            blocks.push((math.Vec3.new(x, (high + WATER) * 0.5, -i.to_f32() * RUN - deep * 0.5), math.Vec3.new(CURB_THICK, high - WATER, deep)))
-        }
-        blocks.push((math.Vec3.new(x, (CURB + WATER) * 0.5, TRAY_DEEP * 0.5), math.Vec3.new(CURB_THICK, CURB - WATER, TRAY_DEEP)))
+    let solid = curbs()
+    for top in pillars() {
+        solid.push(pillar_block(top))
+        let knob = world.spawn(engine_ecs.Transform { translation: top.add(math.Vec3.new(0.0, KNOB * 0.94, 0.0)), scale: math.Vec3.splat(KNOB * 2.0) })?
+        world.set_mesh(knob, ball, stone)?
+        physics.set_body(world, knob, engine_physics.Body { shape: engine_physics.Shape.Sphere { radius: engine_physics.Length(KNOB) }, restitution: engine_ecs.Share(0.5) })?
     }
-    let across = 2.0 * (HALF_WIDE + CURB_THICK)
-    blocks.push((math.Vec3.new(0.0, (CURB * 0.6 + WATER) * 0.5, TRAY_DEEP + CURB_THICK * 0.5), math.Vec3.new(across, CURB * 0.6 - WATER, CURB_THICK)))
-    let top = STEPS.to_f32() * RISE + CURB
-    blocks.push((math.Vec3.new(0.0, (top + WATER) * 0.5, -(STEPS - 1).to_f32() * RUN - TOP_DEEP - CURB_THICK * 0.5), math.Vec3.new(across, top - WATER, CURB_THICK)))
-    for (middle, size) in blocks {
-        let e = world.spawn(engine_ecs.Transform { translation: middle, scale: size })?
-        world.set_mesh(e, box, slate)?
-        let half = size.scale(0.5)
-        let shape = engine_physics.Shape.Box { x: engine_physics.Length(half.x), y: engine_physics.Length(half.y), z: engine_physics.Length(half.z) }
+    for b in solid {
+        let e = world.spawn(engine_ecs.Transform { translation: b.middle })?
+        let shape = engine_physics.Shape.Box { x: engine_physics.Length(b.half.x), y: engine_physics.Length(b.half.y), z: engine_physics.Length(b.half.z) }
         physics.set_body(world, e, engine_physics.Body { shape, restitution: engine_ecs.Share(0.5) })?
     }
 
-    let pool = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER - 0.05, 0.0), scale: math.Vec3.new(1600.0, 0.1, 1600.0) })?
-    world.set_mesh(pool, box, water)?
+    let sheet = empty()
+    push_square(mut sheet, math.Vec3.new(-800.0, 0.0, 800.0), math.Vec3.new(1600.0, 0.0, 0.0), math.Vec3.new(0.0, 0.0, -1600.0), (0.0, 0.0), (500.0, 500.0))
+    let pool = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER, 0.0) })?
+    world.set_mesh(pool, assets.add_mesh(sheet)?, water)?
     let depths = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER - 0.4, 0.0) })?
     physics.set_body(world, depths, engine_physics.Body { shape: engine_physics.Shape.Plane, trigger: true })?
 
-    let to_light = math.Vec3.new(0.75, 0.9, 0.5).normalize_or_zero()
+    let to_light = math.Vec3.new(0.85, 0.62, 0.50).normalize_or_zero()
     let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
-    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(3.4, 3.0, 2.4), shadow_distance: engine_ecs.Distance(30.0) })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(5.2, 4.3, 3.1), shadow_distance: engine_ecs.Distance(30.0) })?
     let camera = world.spawn(camera_at(0.0))?
-    world.set_camera(camera, engine_ecs.Camera { far: engine_ecs.Distance(800.0), exposure: engine_ecs.Exposure(0.75), occlusion: engine_ecs.Reach(0.4), bloom: engine_ecs.Share(0.03) })?
-    Marbles { world, physics, camera, depths, ball, looks, marbles: [], ticks: 0 }
+    world.set_camera(camera, engine_ecs.Camera { far: engine_ecs.Distance(800.0), exposure: engine_ecs.Exposure(0.6), occlusion: engine_ecs.Reach(0.35), bloom: engine_ecs.Share(0.04), mirror: engine_ecs.Reach(10.0) })?
+    Marbles { world, physics, camera, depths, pool, ball, looks, marbles: [], ticks: 0 }
 }
 
 /// Where the camera is after `seconds`: it sways slowly from side to side.
 priv fn camera_at(seconds: f32) -> engine_ecs.Transform {
-    let at = math.Vec3.new(0.0, 1.35, -1.9)
+    let at = math.Vec3.new(0.0, 1.2, -1.3)
     let yaw = 0.55 + 0.35 * (seconds * 0.15).sin()
     let (sin, cos) = std.f32.sin_cos(yaw)
-    let pitch = -0.36f32
-    let away = 10.2f32
+    let pitch = -0.27f32
+    let away = 9.0f32
     let place = at.add(math.Vec3.new(sin * pitch.cos(), -pitch.sin(), cos * pitch.cos()).scale(away))
     engine_ecs.Transform { translation: place, rotation: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)) }
 }
@@ -203,7 +151,10 @@ pub fn Marbles.step(mut m: Marbles, step_ns: u64) fails { engine_ecs.EcsError, e
     if m.ticks % EVERY == 0 { drop_marble(mut m, m.ticks / EVERY)? }
     m.ticks += 1
     let seconds = step_ns.to_f32() * 1.0e-9
-    m.world.set_transform(m.camera, camera_at(m.ticks.to_f32() * seconds))?
+    let now = m.ticks.to_f32() * seconds
+    m.world.set_transform(m.camera, camera_at(now))?
+    // The ripples drift with it.
+    m.world.set_transform(m.pool, engine_ecs.Transform { translation: math.Vec3.new(now * 0.05, WATER, now * 0.09) })?
     m.physics.step(mut m.world, seconds)?
     let gone: Vec<engine_ecs.Entity> = []
     for event in m.physics.events() {
@@ -226,14 +177,15 @@ priv fn Marbles.forget(mut m: Marbles, e: engine_ecs.Entity) {
 /// Runs until `Input` asks to quit, or with `shot`, writes one picture of the scene after a while to
 /// that PNG file.
 pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
-    let stage = engine_render.Stage.new(MORNING, engine_render.SHADERS)?
+    let stage = engine_render.Stage.new(SEASIDE, engine_render.SHADERS)?
     defer engine_render.Stage.destroy(move stage)
     let m = Marbles.new(mut stage.assets, stage.surface)?
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
 
     if shot is .Some(path) {
         for _ in 0..SHOT_STEPS { m.step(game.step_ns())? }
-        let _ = stage.draw(m.world, 0, 1.0)?
+        // Once more for the reflections, which show the picture before.
+        for _ in 0..3 { let _ = stage.draw(m.world, 0, 1.0)? }
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }

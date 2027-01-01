@@ -6,7 +6,7 @@ and opens its window with SDL3.
 
 ![The gallery demo: a crate and six balls on a tiled floor, under a glowing lamp with sparks](docs/gallery.png)
 
-![The marbles demo: hundreds of glass marbles bouncing down a staircase into a tray](docs/marbles.png)
+![The marbles demo: hundreds of glass marbles bouncing down a tiled marble staircase by the sea](docs/marbles.png)
 
 > This is a prototype for learning and experiments. Its API changes without notice, and so does Blood,
 > which is pre-alpha.
@@ -16,7 +16,7 @@ and opens its window with SDL3.
 - **Rendering**
   - PBR materials (glTF's metallic-roughness model) with normal maps
   - Sun shadows in four cascades, plus spot and point lights with shadows
-  - Image-based lighting from a sky
+  - Image-based lighting from a sky, and reflections of whatever else is in view
   - Ambient occlusion, bloom, fog with light beams, and particles
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
   - Frustum culling

@@ -1,0 +1,61 @@
+namespace marbles
+
+priv fn vec3_at(m: engine_render.MeshData, vertex: u32, offset: u64) -> math.Vec3 {
+    let at = vertex.to_u64() * engine_render.VERTEX_FLOATS + offset
+    math.Vec3.new(m.vertices[at], m.vertices[at + 1], m.vertices[at + 2])
+}
+
+/// Something to cast rays at.
+priv fn solid_of(meshes: [engine_render.MeshData]) -> (engine_ecs.World, engine_physics.Physics) fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let (w, p) = (engine_ecs.World.new(8), engine_physics.Physics.new())
+    for m in meshes {
+        let points: Vec<math.Vec3> = []
+        for i in 0..m.vertices.len() / engine_render.VERTEX_FLOATS { points.push(vec3_at(m, i.to_u32(), 0)) }
+        let mesh = p.add_mesh(points, m.indices)?
+        let e = w.spawn(engine_ecs.Transform {})?
+        p.set_body(w, e, engine_physics.Body { shape: engine_physics.Shape.Mesh { mesh } })?
+    }
+    p.step(mut w, 0.01)?
+    (w, p)
+}
+
+test "one sees the stairs where marbles roll" {
+    let (_, seen) = solid_of([slabs(), tiled_fronts(), walls()])?
+    let (down, away) = (math.Vec3.new(0.0, -1.0, 0.0), math.Vec3.new(0.0, 0.0, -1.0))
+    for i in 0..400 {
+        // Between the pillars, from the tray's front to the back of the top.
+        let (x, z) = ((chance(i) - 0.5) * 3.2, TRAY_DEEP - 0.1 - chance(i + 1000) * (TRAY_DEEP - back_of(STEPS - 1) - 0.2))
+        let .Some(floor) = seen.raycast(math.Ray { origin: math.Vec3.new(x, 9.0, z), dir: down }, 20.0, 1) else { assert false; return }
+        assert (floor.place.y - height_at(z)).abs() < 0.02
+    }
+    for i in 0..STEPS {
+        let .Some(front) = seen.raycast(math.Ray { origin: math.Vec3.new(0.3, (i.to_f32() + 0.5) * RISE, 0.4 - i.to_f32() * RUN), dir: away }, 1.0, 1) else { assert false; return }
+        assert (front.place.z + i.to_f32() * RUN + SET_BACK).abs() < 0.001
+    }
+    for b in curbs() {
+        // Nearer its back, where no pillar stands on it.
+        let .Some(top) = seen.raycast(math.Ray { origin: math.Vec3.new(b.middle.x, 9.0, b.middle.z - b.half.z * 0.5), dir: down }, 20.0, 1) else { assert false; return }
+        assert (top.place.y - b.middle.y - b.half.y).abs() < 0.001
+    }
+}
+
+test "a block fills its box, with its edges rounded and every face outwards" {
+    let m = empty()
+    let b = Block { middle: math.Vec3.new(1.0, -2.0, 3.0), half: math.Vec3.new(0.5, 0.1, 0.3) }
+    push_block(mut m, b, 0.04, 1.0, 0.0)
+    let box = math.Aabb.EMPTY
+    for i in 0..m.vertices.len() / engine_render.VERTEX_FLOATS {
+        let (place, normal) = (vec3_at(m, i.to_u32(), 0), vec3_at(m, i.to_u32(), 3))
+        box = box.expand(place)
+        assert (normal.length() - 1.0).abs() < 1.0e-4
+        // On the surface: as far from the core as the edges are round.
+        let off = place.sub(b.middle)
+        let beyond = math.Vec3.new(std.f32.max(off.x.abs() - 0.46, 0.0), std.f32.max(off.y.abs() - 0.06, 0.0), std.f32.max(off.z.abs() - 0.26, 0.0))
+        assert (beyond.length() - 0.04).abs() < 1.0e-4
+    }
+    assert box.min.distance(b.middle.sub(b.half)) < 1.0e-4 && box.max.distance(b.middle.add(b.half)) < 1.0e-4
+    for t in 0..m.indices.len() / 3 {
+        let (p, q, r) = (vec3_at(m, m.indices[t * 3], 0), vec3_at(m, m.indices[t * 3 + 1], 0), vec3_at(m, m.indices[t * 3 + 2], 0))
+        assert q.sub(p).cross(r.sub(p)).dot(vec3_at(m, m.indices[t * 3], 3)) > 0.0
+    }
+}
