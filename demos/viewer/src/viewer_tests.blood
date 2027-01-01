@@ -1,0 +1,35 @@
+namespace viewer
+
+priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
+
+test "the barrel that Bloodshot made has its size, its wood and its iron, and nothing leaks" {
+    provide { std.sys.Host, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        {
+            let stage = engine_render.Stage.new(DAY, engine_render.SHADERS)?
+            defer engine_render.Stage.destroy(move stage)
+            let m = stage.assets.load_model(BARREL, stage.surface)?
+            // 90 cm tall, on the floor, and the hoops are 5 mm outside the wood.
+            assert m.parts.len() == 2 && m.low.y.abs() < 0.001 && (m.high.y - 0.9).abs() < 0.001
+            assert m.high.x > 0.34 && m.high.x < 0.36 && (m.low.x + m.high.x).abs() < 0.001
+
+            let v = View.new(mut stage, BARREL)?
+            v.step(0.1)?
+            assert stage.draw(v.world, 0, 1.0)? == 3
+        }
+        assert engine_render.HeadlessStats.stats().live == 0
+    }
+}
+
+test "a file that is no model says which one it is, and the barrel turns until one quits" {
+    provide { std.sys.Host, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        let said = ""
+        try { run("demos/viewer/package.blood", .None)? } catch {
+            engine_render.RenderError.Invalid { what } => { said = what.clone() }
+            _ => ?
+        }
+        assert said.starts_with("demos/viewer/package.blood: ")
+        run(BARREL, .None)?
+        let s = engine_render.HeadlessStats.stats()
+        assert s.presents == 3 && s.live == 0
+    }
+}

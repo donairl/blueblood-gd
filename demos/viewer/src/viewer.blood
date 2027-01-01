@@ -1,0 +1,109 @@
+/// Shows a model from a `.glb` file on a grey floor in the sun, as the engine draws it.
+namespace viewer
+
+priv const USAGE: str = "usage: viewer [FILE.glb [--shot FILE.png]]   (run from the workspace root)"
+
+/// Made with Bloodshot, from `skills/bloodshot/examples/barrel.blood`.
+priv const BARREL: str = "demos/viewer/models/barrel.glb"
+
+priv const DAY: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.16, y: 0.30, z: 0.60 }
+    horizon: math.Vec3 { x: 0.72, y: 0.78, z: 0.84 }
+    ground: math.Vec3 { x: 0.20, y: 0.19, z: 0.18 }
+}
+
+/// How fast the camera goes around, in radians per second.
+priv const AROUND: f32 = 0.5
+
+pub struct View {
+    priv world: engine_ecs.World
+    priv camera: engine_ecs.Entity
+    priv middle: math.Vec3
+    /// Half the model's size from corner to corner.
+    priv reach: f32
+    priv seconds: f32
+}
+
+pub fn View.new(mut stage: engine_render.Stage, path: str) -> View needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError } {
+    let model = stage.assets.load_model(path, stage.surface)?
+    let middle = model.low.add(model.high).scale(0.5)
+    let reach = std.f32.max(model.high.sub(model.low).length() * 0.5, 0.001)
+    let world = engine_ecs.World.new(1024)
+    let _ = model.spawn(mut world, engine_ecs.Transform {})?
+
+    let white = math.Vec3.splat(1.0)
+    let box = stage.assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
+    let grey = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.splat(0.32), roughness: engine_render.Unit(0.8) })
+    let floor = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(middle.x, model.low.y - reach * 0.05, middle.z), scale: math.Vec3.new(reach * 40.0, reach * 0.1, reach * 40.0) })?
+    world.set_mesh(floor, box, grey)?
+
+    let to_light = math.Vec3.new(0.6, 1.0, 0.5).normalize_or_zero()
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(3.2, 2.9, 2.5), shadow_distance: metres(reach * 12.0) })?
+    let camera = world.spawn(eye(middle, reach, 0.0))?
+    world.set_camera(camera, engine_ecs.Camera { fov_y: engine_ecs.FovY(0.6), near: metres(reach * 0.05), far: metres(reach * 60.0), exposure: engine_ecs.Exposure(0.7), occlusion: engine_ecs.Reach.check(reach * 0.15) ?? engine_ecs.Reach(0.0), bloom: engine_ecs.Share(0.03) })?
+    View { world, camera, middle, reach, seconds: 0.0 }
+}
+
+priv fn metres(x: f32) -> engine_ecs.Distance { engine_ecs.Distance.check(x) ?? engine_ecs.Distance(1.0) }
+
+/// Where the camera is at this time: a little above, and far enough to see all of it.
+priv fn eye(middle: math.Vec3, reach: f32, seconds: f32) -> engine_ecs.Transform {
+    let turn = math.Quat.from_rotation_y(0.6 + seconds * AROUND).mul(math.Quat.from_rotation_x(-0.35))
+    engine_ecs.Transform { translation: middle.add(turn.mul_vec3(math.Vec3.new(0.0, 0.0, reach * 3.8))), rotation: turn }
+}
+
+pub fn View.step(mut v: View, seconds: f32) fails { engine_ecs.EcsError } {
+    v.world.begin_step()
+    v.seconds += seconds
+    v.world.set_transform(v.camera, eye(v.middle, v.reach, v.seconds))?
+}
+
+/// Shows the model in the file at `path` until `Input` asks to quit, or writes one picture of it to `shot`.
+pub fn run(path: str, shot: Option<str>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(DAY, engine_render.SHADERS)?
+    defer engine_render.Stage.destroy(move stage)
+    let v = View.new(mut stage, path)?
+    if shot is .Some(picture) {
+        let _ = stage.draw(v.world, 0, 1.0)?
+        std.sys.Fs.write(picture, engine_render.capture_png()?)?
+        return
+    }
+    let game = engine_core.GameLoop.start(60)
+    while game.next() is .Some(frame) {
+        for _ in 0..frame.steps { v.step(game.step_ns().to_f32() * 1.0e-9)? }
+        let _ = stage.draw(v.world, 0, frame.alpha)?
+        engine_render.Renderer.present()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() > 1 && !(args.len() == 3 && args[1] == "--shot") {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        try {
+            let size = engine_render.Size { width: 1280, height: 720 }
+            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"Model", size) } {
+                try {
+                    run(if args.is_empty() { BARREL } else { args[0].clone() }, if args.len() == 3 { .Some(args[2].clone()) } else { .None })?
+                    0
+                } catch {
+                    engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle => report("the model has too many materials")
+                    std.sys.IoError { path, kind } => report("$path: $kind\n$USAGE")
+                    std.Malformed { at } => report("a shader file is not UTF-8 (byte $at)")
+                    _ => ?
+                }
+            }
+        } catch {
+            e => report(e.message())
+        }
+    }
+}
+
+priv fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("viewer: $message")
+    1
+}
