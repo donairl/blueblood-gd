@@ -8,6 +8,10 @@ pub struct WindowPtr { priv raw: u64 }
 @repr(transparent) @derive(Copy)
 pub struct ContextPtr { priv raw: u64 }
 
+/// `const SDL_DisplayMode *`, which SDL keeps
+@repr(transparent) @derive(Copy)
+pub struct ModePtr { priv raw: u64 }
+
 // The owners. An `extern` op cannot consume a linear value, so C sees the pointers inside.
 priv linear struct Window { ptr: WindowPtr }
 priv linear struct GlContext { ptr: ContextPtr }
@@ -28,6 +32,11 @@ pub extern service Sdl {
     fn gl_destroy_context(c: ContextPtr) -> bool = "SDL_GL_DestroyContext"
     fn gl_set_swap_interval(interval: i32) -> bool = "SDL_GL_SetSwapInterval"
     fn gl_swap_window(w: WindowPtr) -> bool = "SDL_GL_SwapWindow"
+    fn display_of(w: WindowPtr) -> u32 = "SDL_GetDisplayForWindow"
+    fn display_mode(display: u32) -> Option<ModePtr> = "SDL_GetCurrentDisplayMode"
+    fn copy_mode(@ptr mut to: [u32], from: ModePtr, bytes: u64) -> u64 = "SDL_memcpy"
+    fn ticks_ns() -> u64 = "SDL_GetTicksNS"
+    fn wait_ns(ns: u64) = "SDL_DelayPrecise"
 }
 
 priv const INIT_VIDEO: u32 = 0x20
@@ -101,6 +110,32 @@ priv fn framebuffer_size(win: Window) -> engine_render.Size needs { Sdl } {
         width: engine_render.Extent(std.num.clamp(w, 1, 16384).to_u32())
         height: engine_render.Extent(std.num.clamp(h, 1, 16384).to_u32())
     }
+}
+
+/// The start of `SDL_DisplayMode`, in words: display, format, width, height, pixel density, refresh rate.
+priv const MODE_WORDS: u64 = 6
+
+/// How long the screen shows each picture, or 0 if it does not say.
+priv fn refresh_ns(mode: [u32]) -> u64 {
+    let rate = std.f32.from_bits(mode[5])
+    if rate >= 1.0 && rate <= 1000.0 { (1.0e9 / rate).to_u64() } else { 0 }
+}
+
+/// How long to wait at `now` for a frame after the one at `last`, and what counts as its time.
+priv fn hold_back(last: u64, now: u64, frame: u64) -> (u64, u64) {
+    if now < last + frame { (last + frame - now, last + frame) } else { (0, now) }
+}
+
+/// Shows what was drawn, no more often than the screen shows pictures. Vsync should see to that, but SDL
+/// 3.4.20 on Wayland with Nvidia's driver says it does and then does not wait, which keeps the whole GPU busy.
+/// Where vsync works there is nothing left to wait for.
+priv fn show_frame(win: Window, last: u64) -> u64 needs { Sdl } {
+    let _ = Sdl.gl_swap_window(win.ptr)
+    let mode: Vec<u32> = Vec.filled(MODE_WORDS, 0u32)
+    if Sdl.display_mode(Sdl.display_of(win.ptr)) is .Some(from) { let _ = Sdl.copy_mode(mut mode, from, MODE_WORDS * 4) }
+    let (wait, time) = hold_back(last, Sdl.ticks_ns(), refresh_ns(mode))
+    if wait > 0 { Sdl.wait_ns(wait) }
+    time
 }
 
 /// The mouse is told in the window's own units, which need not be pixels.

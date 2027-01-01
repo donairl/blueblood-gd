@@ -25,3 +25,17 @@ test "SDL's events are read from the right places" {
     assert read_event(event_with(0x100, [])) is .Some(.Quit)
     assert read_event(event_with(0x404, [])) is .None
 }
+
+test "pictures come no faster than the screen shows them, and a slow one is not made up for" {
+    // What SDL says of a screen with 1920 x 1080 pixels at 71.91 Hz.
+    let frame = refresh_ns([1, 0, 1920, 1080, (1.0f32).to_bits(), (71.91f32).to_bits()])
+    assert frame > 13_900_000 && frame < 13_910_000
+    assert refresh_ns([0, 0, 0, 0, 0, 0]) == 0
+    let time = 1_000_000u64
+    for (spent, wait) in [(4_000_000u64, frame - 4_000_000), (frame, 0u64), (40_000_000u64, 0u64), (1_000_000u64, frame - 1_000_000)] {
+        let (held, next) = hold_back(time, time + spent, frame)
+        assert held == wait && next == time + spent + wait
+        time = next
+    }
+    assert hold_back(5, 9, 0) == (0, 9)
+}

@@ -9,6 +9,8 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
     defer close_context(move ctx)
     let common: Common = create_common()?
     defer destroy_common(common)
+    /// When the last picture was shown.
+    let shown: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
 
     fn poll() -> Vec<engine_core.InputEvent> { poll_input() }
     fn lock_mouse(locked: bool) -> bool { Sdl.set_relative_mouse_mode(win.ptr, locked) }
@@ -130,5 +132,5 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         check_gl("drawing")?
         out
     }
-    fn present() { let _ = Sdl.gl_swap_window(win.ptr) }
+    fn present() { shown.with_mutex { mut at => at = show_frame(win, at) } }
 }
