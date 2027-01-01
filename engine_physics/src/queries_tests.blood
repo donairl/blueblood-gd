@@ -1,0 +1,237 @@
+namespace engine_physics
+
+priv const DOWN: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+
+/// Everything, or only what is on some layers.
+priv const ALL: u32 = 0xffff_ffff
+
+priv fn ray(x: f32, y: f32, z: f32, dir: math.Vec3) -> math.Ray { math.Ray { origin: math.Vec3.new(x, y, z), dir } }
+
+/// How often things came in and went out since `counts` was last reset.
+priv fn tally(y: Yard, mut enters: u32, mut exits: u32) {
+    for e in y.physics.events() {
+        match e {
+            .Enter { .. } => enters += 1
+            .Exit { .. } => exits += 1
+        }
+    }
+}
+
+test "rays and overlaps find just what testing every body would" {
+    for seed in 0u64..30u64 {
+        let t = std.tape.fresh(seed)
+        let y = yard()
+        y.physics.gravity = math.Vec3.ZERO
+        let mesh = y.physics.add_mesh([math.Vec3.new(-4.0, 0.0, -4.0), math.Vec3.new(-4.0, 1.0, 4.0), math.Vec3.new(4.0, 0.0, 0.0)], [0u32, 1u32, 2u32])?
+        let all: Vec<engine_ecs.Entity> = []
+        all.push(y.put(FLOOR, still(0.0, -6.0, 0.0))?)
+        all.push(y.put(Body { shape: Shape.Mesh { mesh }, layer: 4 }, draw_pose(mut t, 5.0))?)
+        for i in 0u32..25u32 {
+            let e = y.put(Body { shape: draw_shape(mut t), mass: Mass((i % 2).to_f32()), layer: 1u32 << (i % 3), mask: 0, trigger: i % 7 == 6 }, draw_pose(mut t, 10.0))?
+            if i % 2 == 1 { y.physics.set_speed(e, Speed { velocity: draw_vec3(mut t, 20.0) })? }
+            all.push(e)
+        }
+        // The tree has to follow what moves.
+        y.run(5)?
+        for _ in 0..40 {
+            let (from, dir, mask) = (draw_vec3(mut t, 12.0), draw_vec3(mut t, 1.0), 1u32 + t.pick(7).to_u32())
+            let got = y.physics.raycast(math.Ray { origin: from, dir }, 15.0, mask)
+            let best: Option<RayHit> = .None
+            let far = 15.0f32
+            for e in all { far = cast_at(y.physics, e, from, dir.normalize_or_zero(), far, mask, mut best) }
+            assert got == best
+            let .Some(r) = draw_shape(mut t).rounded() else { assert false; return }
+            let shape = if r.half == math.Vec3.ZERO { ball(r.radius) } else if r.radius == 0.0 { block(r.half.x, r.half.y, r.half.z) } else { pill(r.half.y, r.radius) }
+            let pose = draw_pose(mut t, 9.0)
+            let found: Vec<engine_ecs.Entity> = []
+            y.physics.overlap(shape, pose.place, pose.turn, mask, mut found)
+            let count = 0u64
+            for e in all {
+                if !meets(y.physics, e, r, pose, mask) { continue }
+                count += 1
+                let seen = false
+                for f in found { if f == e { seen = true } }
+                assert seen
+            }
+            assert found.len() == count
+        }
+    }
+}
+
+test "a ray says what it met, where, and which way that faces" {
+    let y = yard()
+    let floor = y.put(Body { shape: Shape.Plane, layer: 2 }, still(0.0, 0.0, 0.0))?
+    let crate = y.put(Body { shape: block(1.0, 0.5, 1.0) }, still(0.0, 3.0, 0.0))?
+    let _ = y.put(Body { shape: ball(1.0), trigger: true }, still(0.0, 6.0, 0.0))?
+    assert y.physics.raycast(ray(0.0, 9.0, 0.0, DOWN), 20.0, ALL) is .None
+    y.run(1)?
+    // However long the direction is, `far` is in metres.
+    let .Some(top) = y.physics.raycast(ray(0.2, 9.0, 0.1, DOWN.scale(7.0)), 20.0, ALL) else { assert false; return }
+    assert top.entity == crate && (top.far - 5.5).abs() < 1.0e-4 && top.normal.distance(DOWN.neg()) < 1.0e-5
+    assert top.place.distance(math.Vec3.new(0.2, 3.5, 0.1)) < 1.0e-4
+    let .Some(low) = y.physics.raycast(ray(0.2, 9.0, 0.1, DOWN), 20.0, 2) else { assert false; return }
+    assert low.entity == floor && (low.far - 9.0).abs() < 1.0e-4
+    assert y.physics.raycast(ray(0.2, 9.0, 0.1, DOWN), 5.0, ALL) is .None
+    assert y.physics.raycast(ray(0.2, 9.0, 0.1, math.Vec3.ZERO), 5.0, ALL) is .None
+    // A body that is gone before the next step is not found.
+    y.physics.remove_body(crate)
+    let .Some(now) = y.physics.raycast(ray(0.2, 9.0, 0.1, DOWN), 20.0, ALL) else { assert false; return }
+    assert now.entity == floor
+}
+
+test "bodies only collide if each minds the layer of the other" {
+    for (layer, mask, falls) in [(1u32, 1u32, false), (1u32, 2u32, true), (2u32, 1u32, true), (3u32, 5u32, false)] {
+        for shape in [Shape.Plane, block(3.0, 0.5, 3.0)] {
+            let y = yard()
+            let _ = y.put(Body { shape, layer: 1, mask: 1 }, still(0.0, if shape == Shape.Plane { 0.0 } else { -0.5 }, 0.0))?
+            let e = y.put(Body { shape: ball(0.5), mass: Mass(1.0), layer, mask }, still(0.0, 0.6, 0.0))?
+            y.run(60)?
+            assert (y.place(e)?.y < 0.0) == falls
+        }
+    }
+}
+
+test "a trigger tells once when something comes in and once when it goes, and does not touch it" {
+    let paths: Vec<Vec<math.Vec3>> = []
+    for with in [false, true] {
+        let y = yard()
+        let zone = y.put(Body { shape: if with { block(1.0, 0.5, 1.0) } else { ball(0.01) }, trigger: true }, if with { still(0.0, 3.0, 0.0) } else { still(50.0, 0.0, 0.0) })?
+        // And one that is everything below a height.
+        let deep = y.put(Body { shape: Shape.Plane, trigger: true }, still(0.0, -2.0, 0.0))?
+        let e = y.put(Body { shape: ball(0.25), mass: Mass(1.0) }, still(0.0, 5.0, 0.0))?
+        let path: Vec<math.Vec3> = []
+        let (enters, exits) = (0u32, 0u32)
+        for _ in 0..90 {
+            y.run(1)?
+            path.push(y.place(e)?)
+            for event in y.physics.events() {
+                let high = y.place(e)?.y
+                match event {
+                    .Enter { a, b, trigger, .. } => {
+                        enters += 1
+                        assert trigger && b == e
+                        // It fell at most 15 cm in that step.
+                        if a == zone { assert high < 3.75 && high > 3.55 } else { assert a == deep && high < -1.75 && high > -2.0 }
+                    }
+                    .Exit { a, b, trigger } => {
+                        exits += 1
+                        assert trigger && a == zone && b == e && high < 2.25 && high > 2.0
+                    }
+                }
+            }
+        }
+        assert enters == if with { 2 } else { 1 } && exits == if with { 1 } else { 0 }
+        paths.push(move path)
+    }
+    assert paths[0] == paths[1]
+}
+
+test "a trigger notices what the game moves, and minds layers" {
+    let y = yard()
+    let zone = y.put(Body { shape: ball(1.0), trigger: true, mask: 2 }, still(0.0, 0.0, 0.0))?
+    let player = y.put(Body { shape: pill(0.5, 0.3), layer: 2 }, still(5.0, 0.0, 0.0))?
+    let other = y.put(Body { shape: pill(0.5, 0.3), layer: 4 }, still(-5.0, 0.0, 0.0))?
+    y.run(1)?
+    assert y.physics.events().len() == 0
+    for e in [player, other] { y.world.set_transform(e, engine_ecs.Transform { translation: math.Vec3.new(0.5, 0.0, 0.0) })? }
+    y.run(1)?
+    assert y.physics.events().len() == 1
+    if y.physics.events()[0] is .Enter { a, b, .. } { assert a == zone && b == player } else { assert false }
+    y.run(1)?
+    assert y.physics.events().len() == 0
+    y.world.despawn(player)?
+    y.run(1)?
+    assert y.physics.events().len() == 1 && y.physics.events()[0] == Event.Exit { a: zone, b: player, trigger: true }
+}
+
+test "touching is told when it begins and when it ends, and not while things lie still" {
+    let y = yard()
+    let floor = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let e = y.put(Body { shape: block(0.3, 0.3, 0.3), mass: Mass(2.0) }, still(1.0, 2.3, 3.0))?
+    let (enters, exits) = (0u32, 0u32)
+    for _ in 0..240 {
+        y.run(1)?
+        tally(y, mut enters, mut exits)
+        for event in y.physics.events() {
+            if event is .Enter { a, b, trigger, hit } {
+                assert a == e && b == floor && !trigger
+                // From two metres up, onto what is under it.
+                assert (hit.speed - 6.26).abs() < 0.3 && hit.normal.distance(DOWN) < 1.0e-3
+                assert hit.place.y.abs() < 0.06 && (hit.place.x - 1.0).abs() < 0.31 && (hit.place.z - 3.0).abs() < 0.31
+            }
+        }
+    }
+    assert enters == 1 && exits == 0
+    y.physics.set_speed(e, Speed { velocity: math.Vec3.new(0.0, 3.0, 0.0) })?
+    for _ in 0..120 {
+        y.run(1)?
+        tally(y, mut enters, mut exits)
+    }
+    assert enters == 2 && exits == 1
+}
+
+test "a bouncing ball is told of at each bounce" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let e = y.put(Body { shape: ball(0.2), mass: Mass(1.0), restitution: engine_ecs.Share(0.8) }, still(0.0, 1.2, 0.0))?
+    let (enters, exits, bounces, last) = (0u32, 0u32, 0u32, 0.0f32)
+    for _ in 0..120 {
+        y.run(1)?
+        tally(y, mut enters, mut exits)
+        let v = y.speed(e).velocity.y
+        if v > 0.0 && last < 0.0 { bounces += 1 }
+        last = v
+    }
+    assert bounces >= 2 && enters == bounces && (exits == enters || exits + 1 == enters)
+}
+
+test "an overlap finds what it touches, and only that" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let crate = y.put(Body { shape: block(0.5, 0.5, 0.5) }, still(0.0, 0.0, 0.0))?
+    let _ = y.put(Body { shape: ball(1.0), trigger: true }, still(0.0, 0.0, 0.0))?
+    let floor = y.put(FLOOR, still(0.0, -2.0, 0.0))?
+    y.run(1)?
+    for (high, size, finds) in [(0.9f32, 0.3f32, 0u64), (0.9f32, 0.45f32, 1u64), (-1.0f32, 1.1f32, 2u64)] {
+        let found: Vec<engine_ecs.Entity> = []
+        y.physics.overlap(ball(size), math.Vec3.new(0.0, high, 0.0), math.Quat.IDENTITY, ALL, mut found)
+        assert found.len() == finds
+        if finds == 1 { assert found[0] == crate }
+        if finds == 2 { assert found[0] == floor && found[1] == crate }
+    }
+}
+
+test "what was knocked away is found where it went" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let heavy = y.put(Body { shape: ball(0.2), mass: Mass(100.0), restitution: engine_ecs.Share(1.0) }, still(-0.41, 0.0, 0.0))?
+    let light = y.put(Body { shape: ball(0.2), mass: Mass(1.0) }, still(0.0, 0.0, 0.0))?
+    y.physics.set_speed(heavy, Speed { velocity: math.Vec3.new(60.0, 0.0, 0.0) })?
+    y.run(1)?
+    let x = y.place(light)?.x
+    assert x > 0.5
+    let .Some(met) = y.physics.raycast(ray(x, 3.0, 0.0, DOWN), 9.0, ALL) else { assert false; return }
+    assert met.entity == light
+}
+
+test "near is not touching, and a new body in an old one's place is news" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let floor = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let _ = y.put(Body { shape: ball(0.5), mass: Mass(1.0) }, still(5.0, 0.515, 0.0))?
+    let old = y.put(Body { shape: ball(0.5), mass: Mass(1.0) }, still(0.0, 0.495, 0.0))?
+    y.run(1)?
+    assert y.physics.events().len() == 1
+    y.world.despawn(old)?
+    let new = y.put(Body { shape: ball(0.5), mass: Mass(1.0) }, still(0.0, 0.495, 0.0))?
+    assert new.slot() == old.slot()
+    y.run(1)?
+    let (entered, left) = (false, false)
+    for event in y.physics.events() {
+        match event {
+            .Enter { a, b, .. } => entered = a == new && b == floor
+            .Exit { a, b, .. } => left = a == old && b == floor
+        }
+    }
+    assert y.physics.events().len() == 2 && entered && left
+}

@@ -26,6 +26,11 @@ pub struct Body {
     pub restitution: engine_ecs.Share = engine_ecs.Share(0.0)
     pub damping: Damping = Damping(0.0)
     pub spin_damping: Damping = Damping(0.05)
+    /// The layers it is on, a bit for each, and those it minds. Two bodies collide if each minds the other.
+    pub layer: u32 = 1
+    pub mask: u32 = 0xffff_ffff
+    /// Pushes nothing, but there is an event when something comes in or goes out.
+    pub trigger: bool = false
 }
 
 /// Where a body was at the end of the last step, and how it moved.
@@ -37,6 +42,7 @@ priv struct State { pose: Pose, speed: Speed }
 ///     world.begin_step()
 ///     // The game moves what it wants to.
 ///     physics.step(mut world, seconds)?
+///     for event in physics.events() { .. }
 pub struct Physics {
     /// In metres per second, per second.
     pub gravity: math.Vec3
@@ -47,10 +53,17 @@ pub struct Physics {
     /// Of the last step, and where to find each.
     priv contacts: Vec<Contact>
     priv known: std.Map<ContactKey, u32>
+    /// Around every body but planes, where the last step left them, and whose each box is.
+    priv tree: Bvh
+    priv who: Vec<engine_ecs.Entity>
+    priv planes: Vec<engine_ecs.Entity>
+    /// What touches what.
+    priv met: std.Map<PairKey, Meeting>
+    priv events: Vec<Event>
 }
 
 pub fn Physics.new() -> Physics {
-    Physics { gravity: math.Vec3.new(0.0, -9.81, 0.0), bodies: engine_ecs.Column.new(), states: engine_ecs.Column.new(), solids: [], contacts: [], known: std.Map.new() }
+    Physics { gravity: math.Vec3.new(0.0, -9.81, 0.0), bodies: engine_ecs.Column.new(), states: engine_ecs.Column.new(), solids: [], contacts: [], known: std.Map.new(), tree: Bvh.new(), who: [], planes: [], met: std.Map.new(), events: [] }
 }
 
 /// Makes a shape out of triangles: three indices each, whose corners go round counter-clockwise as
@@ -167,6 +180,8 @@ pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails
         p.stop_short(mut movers, b, a, part)
     }
 
+    let meetings: Vec<Meeting> = []
+    for i in 0..contacts.len() { if p.meeting(contacts[i], movers) is .Some(m) { meetings.push(m) } }
     p.known.clear()
     for i in 0..contacts.len() { let _ = p.known.ensure(contacts[i].key, i.to_u32()) }
     p.contacts = move contacts
@@ -177,7 +192,42 @@ pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails
         p.states.set(e, State { pose, speed: movers[i].speed })
         if free { w.set_transform(e, engine_ecs.Transform { translation: pose.place, rotation: pose.turn, scale: w.transform(e)?.scale })? }
     }
+    let boxes: Vec<math.Aabb> = []
+    for i in 0..p.bodies.len() {
+        let shape = p.bodies.items()[i].shape
+        if shape != Shape.Plane { boxes.push(bounds_of(p, shape, p.states.items()[i].pose)) }
+    }
+    p.tree.refit(boxes)
+    find_visitors(p, mut meetings)
+    report(mut p, meetings)
 }
+
+/// What to say of a contact, if its bodies touch.
+priv fn Physics.meeting(p: Physics, c: Contact, movers: [Mover]) -> Option<Meeting> {
+    let (pressed, first) = (false, 0u64)
+    for k in 0..c.count {
+        if c.holds[k].hit { pressed = true }
+        if c.holds[k].apart < c.holds[first].apart { first = k }
+    }
+    let p_at = c.holds[first]
+    let m = Meeting { a: p.bodies.owners()[c.a], b: p.bodies.owners()[c.b], trigger: false, hit: Hit { place: movers[c.a].pose.place.add(p_at.arm_a), normal: c.normal, speed: std.f32.max(-p_at.closing, 0.0) } }
+    if pressed || (p_at.apart < PARTED && was_met(p, m)) { .Some(m) } else { .None }
+}
+
+/// The smallest box along the world's axes around a shape. None is large enough for a plane.
+priv fn bounds_of(p: Physics, shape: Shape, pose: Pose) -> math.Aabb {
+    match shape {
+        .Plane => math.Aabb.new(math.Vec3.splat(-FAR), math.Vec3.splat(FAR))
+        .Mesh { mesh } => {
+            let box = p.solids[mesh.index.to_u64()].tree.bounds()
+            Rounded { half: box.extents(), radius: 0.0 }.bounds(Pose { place: pose.out(box.center()), turn: pose.turn })
+        }
+        _ => (shape.rounded() ?? Rounded { half: math.Vec3.ZERO, radius: 0.0 }).bounds(pose)
+    }
+}
+
+/// Further out than anything.
+priv const FAR: f32 = 1.0e30
 
 /// Keeps the middle of body `a` from passing through `b`. What is small, fast and hit off its middle can
 /// turn away from its touches and go on. It stops at the surface, and the next step sees it there.
@@ -206,54 +256,52 @@ priv fn Physics.stop_short(p: Physics, mut movers: Vec<Mover>, a: u64, b: u64, p
 }
 
 /// Everything that touches or may do so within the step, with what the last step knew about it.
-priv fn Physics.find_contacts(p: Physics, movers: [Mover], seconds: f32) -> Vec<Contact> {
-    // By place in `boxes`: whose it is. Planes have no end, so they are kept apart.
+priv fn Physics.find_contacts(mut p: Physics, movers: [Mover], seconds: f32) -> Vec<Contact> {
+    // By place in the tree: which mover it is. Planes have no end, so they are kept apart.
     let (who, planes): (Vec<u64>, Vec<u64>) = ([], [])
     let boxes: Vec<math.Aabb> = []
     let rooms: Vec<f32> = []
+    p.who.clear()
+    p.planes.clear()
     for i in 0..movers.len() {
-        let (shape, m) = (p.bodies.items()[i].shape, movers[i].pose)
-        let (around, pose) = match shape {
-            .Plane => {
-                planes.push(i)
-                rooms.push(NEAR)
-                continue
-            }
-            .Mesh { mesh } => {
-                let box = p.solids[mesh.index.to_u64()].tree.bounds()
-                (Rounded { half: box.extents(), radius: 0.0 }, Pose { place: m.out(box.center()), turn: m.turn })
-            }
-            _ => (shape.rounded() ?? Rounded { half: math.Vec3.ZERO, radius: 0.0 }, m)
+        let (shape, speed) = (p.bodies.items()[i].shape, movers[i].speed)
+        if shape == Shape.Plane {
+            planes.push(i)
+            p.planes.push(p.bodies.owners()[i])
+            rooms.push(NEAR)
+            continue
         }
-        let (reach, speed) = (around.half.length() + around.radius, movers[i].speed)
-        let room = NEAR + (speed.velocity.length() + speed.spin.length() * reach) * seconds
-        let box = around.bounds(pose)
+        let box = bounds_of(p, shape, movers[i].pose)
+        let room = NEAR + (speed.velocity.length() + speed.spin.length() * box.extents().length()) * seconds
         who.push(i)
+        p.who.push(p.bodies.owners()[i])
         rooms.push(room)
         boxes.push(math.Aabb.new(box.min.sub(math.Vec3.splat(room)), box.max.add(math.Vec3.splat(room))))
     }
     // ponytail: built anew each step. Keep the tree of what never moves when levels get large.
-    let tree = Bvh.new()
-    tree.build(boxes)
+    p.tree.build(boxes)
     let contacts: Vec<Contact> = []
     let (near, facets): (Vec<u32>, Vec<u32>) = ([], [])
     let parts: Vec<(u32, Manifold)> = []
     for n in 0..who.len() {
         let i = who[n]
-        if movers[i].ease.shift == 0.0 { continue }
+        let body = p.bodies.items()[i]
+        if movers[i].ease.shift == 0.0 || body.trigger { continue }
         let .Some(shape) = p.bodies.items()[i].shape.rounded() else { continue }
         let pose = movers[i].pose
         for j in planes {
+            if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
             let plane = movers[j].pose
             let m = collide_plane(shape, pose.turn, plane.place.sub(pose.place), plane.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), rooms[i])
             if m is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
         }
         near.clear()
-        tree.near(boxes[n], mut near)
+        p.tree.near(boxes[n], mut near)
         for k in near {
             let j = who[k.to_u64()]
             // Of two that both look, only the first needs to find the other.
             if j == i || (j < i && movers[j].ease.shift > 0.0) { continue }
+            if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
             let (other, at, room) = (p.bodies.items()[j].shape, movers[j].pose, rooms[i] + rooms[j])
             if other is .Mesh { mesh } {
                 parts.clear()

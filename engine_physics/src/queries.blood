@@ -1,0 +1,147 @@
+namespace engine_physics
+
+/// Something that began or ended in the last step.
+@derive(Copy, Eq)
+pub enum Event {
+    /// Two bodies came to touch, or `b` came into the trigger `a`.
+    Enter { a: engine_ecs.Entity, b: engine_ecs.Entity, trigger: bool, hit: Hit }
+    /// They let go of each other. One of them may be gone for good.
+    Exit { a: engine_ecs.Entity, b: engine_ecs.Entity, trigger: bool }
+}
+
+/// Where two bodies met. `normal` points from the first to the second, and `speed` is how fast they came
+/// together along it, in metres per second.
+@derive(Copy, Eq)
+pub struct Hit { pub place: math.Vec3, pub normal: math.Vec3, pub speed: f32 }
+
+/// What a ray met first: `normal` is which way the surface faces, and `far` is in metres.
+@derive(Copy, Eq)
+pub struct RayHit { pub entity: engine_ecs.Entity, pub far: f32, pub place: math.Vec3, pub normal: math.Vec3 }
+
+/// Two bodies that touch, by their entities' slots, lower first.
+@derive(Copy, Eq, Hash)
+priv struct PairKey { low: u32, high: u32 }
+
+@derive(Copy)
+priv struct Meeting { a: engine_ecs.Entity, b: engine_ecs.Entity, trigger: bool, hit: Hit }
+
+priv fn Meeting.key(m: Meeting) -> PairKey {
+    let (a, b) = (m.a.slot().to_u32(), m.b.slot().to_u32())
+    PairKey { low: std.num.min(a, b), high: std.num.max(a, b) }
+}
+
+/// Things that touched go on touching until they are this far apart, or every tremble would be news.
+priv const PARTED: f32 = 0.01
+
+/// What began and ended in the last step, in the order it was found.
+pub fn Physics.events(p: Physics) -> [Event] { p.events }
+
+/// What a ray meets first of the bodies on any of the layers in `mask`, within `far` metres. Triggers are
+/// air to it, and so is what it starts in. It sees things where the last step left them.
+pub fn Physics.raycast(p: Physics, ray: math.Ray, far: f32, mask: u32) -> Option<RayHit> {
+    let .Some(dir) = ray.dir.try_normalize() else { return .None }
+    let best: Option<RayHit> = .None
+    let reach = far
+    for e in p.planes { reach = cast_at(p, e, ray.origin, dir, reach, mask, mut best) }
+    let _ = p.tree.cast(math.Ray { origin: ray.origin, dir }, reach) { i, nearest => cast_at(p, p.who[i.to_u64()], ray.origin, dir, nearest, mask, mut best) }
+    best
+}
+
+/// Casts at one body, and returns how far is left to look.
+priv fn cast_at(p: Physics, e: engine_ecs.Entity, from: math.Vec3, dir: math.Vec3, far: f32, mask: u32, mut best: Option<RayHit>) -> f32 {
+    let .Some(i) = p.bodies.index_of(e) else { return far }
+    let (body, pose) = (p.bodies.items()[i], p.states.items()[i].pose)
+    if body.trigger || body.layer & mask == 0 { return far }
+    let met: Option<Meet> = match body.shape {
+        .Plane => cast_plane(pose.place, pose.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), from, dir, far)
+        .Mesh { mesh } => cast_solid(p.solids[mesh.index.to_u64()], pose, from, dir, far)
+        _ => {
+            let .Some(r) = body.shape.rounded() else { return far }
+            cast_rounded(r, pose, from, dir, far)
+        }
+    }
+    let .Some(m) = met else { return far }
+    best = .Some(RayHit { entity: e, far: m.far, place: from.add(dir.scale(m.far)), normal: m.normal })
+    m.far
+}
+
+/// Adds to `out` every body on any of the layers in `mask` that touches a sphere, box or capsule at
+/// `place`, turned by `turn`. Triggers do not count. A plane or mesh finds nothing.
+pub fn Physics.overlap(p: Physics, shape: Shape, place: math.Vec3, turn: math.Quat, mask: u32, mut out: Vec<engine_ecs.Entity>) {
+    let .Some(r) = shape.rounded() else { return }
+    let pose = Pose { place, turn }
+    for e in p.planes { if meets(p, e, r, pose, mask) { out.push(e) } }
+    let near: Vec<u32> = []
+    p.tree.near(r.bounds(pose), mut near)
+    for i in near {
+        let e = p.who[i.to_u64()]
+        if meets(p, e, r, pose, mask) { out.push(e) }
+    }
+}
+
+priv fn meets(p: Physics, e: engine_ecs.Entity, r: Rounded, pose: Pose, mask: u32) -> bool {
+    let .Some(i) = p.bodies.index_of(e) else { return false }
+    let body = p.bodies.items()[i]
+    !body.trigger && body.layer & mask != 0 && p.reaches(r, pose, body.shape, p.states.items()[i].pose)
+}
+
+/// Whether a body touches something of any shape.
+priv fn Physics.reaches(p: Physics, r: Rounded, pose: Pose, other: Shape, at: Pose) -> bool {
+    match other {
+        .Plane => collide_plane(r, pose.turn, at.place.sub(pose.place), at.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), 0.0) is .Some(_)
+        .Mesh { mesh } => {
+            let (near, found): (Vec<u32>, Vec<(u32, Manifold)>) = ([], [])
+            collide_solid(r, pose, p.solids[mesh.index.to_u64()], at, 0.0, mut near, mut found)
+            found.len() > 0
+        }
+        _ => {
+            let .Some(o) = other.rounded() else { return false }
+            collide(r, pose, o, at, 0.0) is .Some(_)
+        }
+    }
+}
+
+/// Adds what is in each trigger now.
+// ponytail: looks where things are after each step, so what crosses a trigger within one is missed. Sweep
+// their boxes if bullets have to set off thin ones.
+priv fn find_visitors(p: Physics, mut now: Vec<Meeting>) {
+    let near: Vec<u32> = []
+    for i in 0..p.bodies.len() {
+        let (body, pose) = (p.bodies.items()[i], p.states.items()[i].pose)
+        if !body.trigger { continue }
+        near.clear()
+        p.tree.near(bounds_of(p, body.shape, pose), mut near)
+        for n in near {
+            let e = p.who[n.to_u64()]
+            let .Some(j) = p.bodies.index_of(e) else { continue }
+            let (other, at) = (p.bodies.items()[j], p.states.items()[j].pose)
+            let .Some(r) = other.shape.rounded() else { continue }
+            if other.trigger || !body.minds(other) || !p.reaches(r, at, body.shape, pose) { continue }
+            now.push(Meeting { a: p.bodies.owners()[i], b: e, trigger: true, hit: Hit { place: at.place, normal: math.Vec3.ZERO, speed: 0.0 } })
+        }
+    }
+}
+
+/// Whether two bodies take notice of each other: each has to be on a layer that the other minds.
+pub fn Body.minds(a: Body, b: Body) -> bool { a.layer & b.mask != 0 && b.layer & a.mask != 0 }
+
+/// Compares what touches now with what did before.
+priv fn report(mut p: Physics, now: [Meeting]) {
+    p.events.clear()
+    let next: std.Map<PairKey, Meeting> = std.Map.new()
+    for m in now {
+        if next.index_of_opt(m.key()) is .Some(_) { continue }
+        let _ = next.ensure(m.key(), m)
+        if !was_met(p, m) { p.events.push(Event.Enter { a: m.a, b: m.b, trigger: m.trigger, hit: m.hit }) }
+    }
+    for m in p.met.values_view() {
+        let still_met = if next.index_of_opt(m.key()) is .Some(n) { next.values_view()[n].same(m) } else { false }
+        if !still_met { p.events.push(Event.Exit { a: m.a, b: m.b, trigger: m.trigger }) }
+    }
+    p.met = move next
+}
+
+priv fn was_met(p: Physics, m: Meeting) -> bool { if p.met.index_of_opt(m.key()) is .Some(n) { p.met.values_view()[n].same(m) } else { false } }
+
+/// A slot may have gone to another entity since.
+priv fn Meeting.same(m: Meeting, o: Meeting) -> bool { m.trigger == o.trigger && (m.a == o.a && m.b == o.b || m.a == o.b && m.b == o.a) }

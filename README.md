@@ -22,9 +22,9 @@ and opens its window with SDL3.
   array.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
   not depend on the frame rate.
-- **Physics** (in progress): spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide,
-  roll and bounce. Fast things do not pass through thin walls. Ray casts, overlap queries and collision
-  events come next, and no demo uses physics yet.
+- **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
+  bounce. Fast things do not pass through thin walls. There are ray casts, overlap queries, collision
+  layers, triggers, and events for when things begin and stop touching. No demo uses it yet.
 
 ## Requirements
 
@@ -58,7 +58,7 @@ SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 | `engine_math` | Frustums, bounding spheres, shadow views and SIMD batch transforms, on top of Blood's `math` |
 | `engine_ecs` | Entities, components, parents and children |
 | `engine_core` | Fixed-step game loop, input, and gathering what a camera sees |
-| `engine_physics` | Rigid body physics (in progress) |
+| `engine_physics` | Rigid body physics: shapes, contacts, a solver, queries and events |
 | `engine_render` | Meshes, materials, textures, shaders and the drawing passes, without any OpenGL calls |
 | `engine_platform` | The SDL3 window and the OpenGL 4.5 backend |
 | `demos/*` | Programs that use the engine |
