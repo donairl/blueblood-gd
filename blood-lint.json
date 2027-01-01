@@ -1,1 +1,1 @@
-{ "affine": ["engine_core.GameLoop"] }
+{ "affine": ["engine_core.GameLoop", "engine_render.Stats"] }

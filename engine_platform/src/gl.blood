@@ -4,6 +4,7 @@ namespace engine_platform
 pub extern service Gl {
     fn enable(cap: u32) = "glEnable"
     fn disable(cap: u32) = "glDisable"
+    fn depth_func(compare: u32) = "glDepthFunc"
     fn front_face(winding: u32) = "glFrontFace"
     fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
@@ -20,6 +21,7 @@ pub extern service Gl {
     fn buffer_write_object(buffer: u32, offset: i64, size: i64, data: engine_render.ObjectParams) = "glNamedBufferSubData"
     fn buffer_write_shadows(buffer: u32, offset: i64, size: i64, data: engine_render.ShadowParams) = "glNamedBufferSubData"
     fn buffer_write_lamps(buffer: u32, offset: i64, size: i64, data: engine_render.LampList) = "glNamedBufferSubData"
+    fn buffer_write_environment(buffer: u32, offset: i64, size: i64, data: engine_render.EnvironmentParams) = "glNamedBufferSubData"
     fn bind_buffer_base(target: u32, index: u32, buffer: u32) = "glBindBufferBase"
 
     fn create_vertex_arrays(n: i32, mut id: u32) = "glCreateVertexArrays"
@@ -55,6 +57,7 @@ pub extern service Gl {
     fn texture_storage(texture: u32, levels: i32, format: u32, w: i32, h: i32) = "glTextureStorage2D"
     fn texture_storage_layers(texture: u32, levels: i32, format: u32, w: i32, h: i32, layers: i32) = "glTextureStorage3D"
     fn texture_write(texture: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr pixels: [u8]) = "glTextureSubImage2D"
+    fn texture_write_layers(texture: u32, level: i32, x: i32, y: i32, layer: i32, w: i32, h: i32, layers: i32, format: u32, kind: u32, @ptr pixels: [f32]) = "glTextureSubImage3D"
     fn texture_parameter(texture: u32, name: u32, value: i32) = "glTextureParameteri"
     fn generate_mipmap(texture: u32) = "glGenerateTextureMipmap"
     fn bind_texture_unit(unit: u32, texture: u32) = "glBindTextureUnit"
@@ -96,6 +99,10 @@ priv const DEPTH_CLAMP: u32 = 0x864F
 priv const UNIFORM_BUFFER: u32 = 0x8A11
 priv const TEXTURE_2D: u32 = 0x0DE1
 priv const TEXTURE_2D_ARRAY: u32 = 0x8C1A
+priv const TEXTURE_CUBE_MAP: u32 = 0x8513
+priv const SEAMLESS_CUBES: u32 = 0x884F
+priv const RGB: u32 = 0x1907
+priv const LESS: u32 = 0x0201
 priv const SRGB8_ALPHA8: u32 = 0x8C43
 priv const RGBA8: u32 = 0x8058
 priv const RGBA16F: u32 = 0x881A
@@ -104,7 +111,7 @@ priv const DEPTH_32F: u32 = 0x8CAC
 priv const COMPARE_MODE: u32 = 0x884C
 priv const COMPARE_REF_TO_TEXTURE: i32 = 0x884E
 priv const COMPARE_FUNC: u32 = 0x884D
-priv const LEQUAL: i32 = 0x0203
+priv const LEQUAL: u32 = 0x0203
 priv const MIN_FILTER: u32 = 0x2801
 priv const WRAP_S: u32 = 0x2802
 priv const WRAP_T: u32 = 0x2803
@@ -121,6 +128,7 @@ priv const FRAME_BYTES: i64 = 112
 priv const OBJECT_BYTES: i64 = 96
 priv const SHADOW_BYTES: i64 = 1312
 priv const LAMP_BYTES: i64 = 1040
+priv const ENVIRONMENT_BYTES: i64 = 160
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
@@ -132,14 +140,15 @@ priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {
 /// Objects every draw uses: the uniform blocks, and the empty vertex array that core GL wants
 /// bound for draws without vertex data.
 @derive(Copy)
-priv struct Common { frame: u32, object: u32, shadows: u32, lamps: u32, no_vertices: u32 }
+priv struct Common { frame: u32, object: u32, shadows: u32, lamps: u32, environment: u32, no_vertices: u32 }
 
 priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError } {
-    let c = Common { frame: 0, object: 0, shadows: 0, lamps: 0, no_vertices: 0 }
+    let c = Common { frame: 0, object: 0, shadows: 0, lamps: 0, environment: 0, no_vertices: 0 }
     Gl.create_buffers(1, mut c.frame)
     Gl.create_buffers(1, mut c.object)
     Gl.create_buffers(1, mut c.shadows)
     Gl.create_buffers(1, mut c.lamps)
+    Gl.create_buffers(1, mut c.environment)
     Gl.create_vertex_arrays(1, mut c.no_vertices)
     errdefer destroy_common(c)
     Gl.buffer_storage(c.frame, FRAME_BYTES, .None, DYNAMIC_STORAGE)
@@ -148,16 +157,20 @@ priv fn create_common() -> Common needs { Gl } fails { engine_render.RenderError
     Gl.buffer_write_shadows(c.shadows, 0, SHADOW_BYTES, engine_render.ShadowParams {})
     Gl.buffer_storage(c.lamps, LAMP_BYTES, .None, DYNAMIC_STORAGE)
     Gl.buffer_write_lamps(c.lamps, 0, LAMP_BYTES, engine_render.LampList {})
+    Gl.buffer_storage(c.environment, ENVIRONMENT_BYTES, .None, DYNAMIC_STORAGE)
+    Gl.buffer_write_environment(c.environment, 0, ENVIRONMENT_BYTES, engine_render.EnvironmentParams {})
     Gl.bind_buffer_base(UNIFORM_BUFFER, 0, c.frame)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 1, c.object)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 2, c.shadows)
     Gl.bind_buffer_base(UNIFORM_BUFFER, 3, c.lamps)
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 4, c.environment)
+    Gl.enable(SEAMLESS_CUBES)
     check_gl("uniform buffers")?
     c
 }
 
 priv fn destroy_common(c: Common) needs { Gl } {
-    Gl.delete_buffers(4, [c.frame, c.object, c.shadows, c.lamps])
+    Gl.delete_buffers(5, [c.frame, c.object, c.shadows, c.lamps, c.environment])
     Gl.delete_vertex_arrays(1, [c.no_vertices])
 }
 
@@ -263,6 +276,24 @@ priv fn upload_texture(size: engine_render.Size, rgba: [u8], kind: engine_render
     engine_render.Texture.from_raw(id)
 }
 
+priv fn upload_cube_map(side: engine_render.Extent, levels: u32, texels: [f32]) -> engine_render.CubeMap needs { Gl } fails { engine_render.RenderError } {
+    engine_render.check_cube_map(side, levels, texels)?
+    let id: u32 = 0
+    Gl.create_textures(TEXTURE_CUBE_MAP, 1, mut id)
+    errdefer Gl.delete_textures(1, [id])
+    Gl.texture_storage(id, levels.to_i32(), RGBA16F, side.to_i32(), side.to_i32())
+    let start: u64 = 0
+    for level in 0..levels {
+        let n = side >> level
+        let end = start + n.to_u64() * n.to_u64() * 18
+        Gl.texture_write_layers(id, level.to_i32(), 0, 0, 0, n.to_i32(), n.to_i32(), 6, RGB, FLOAT, texels[start..end])
+        start = end
+    }
+    Gl.texture_parameter(id, MIN_FILTER, LINEAR_MIPMAP_LINEAR)
+    check_gl("cube map upload")?
+    engine_render.CubeMap.from_raw(id)
+}
+
 priv fn destroy_raw_target(t: engine_render.RawTarget) needs { Gl } {
     Gl.delete_framebuffers(2, [t.draw_buffer, t.resolve_buffer])
     Gl.delete_renderbuffers(2, [t.draw_color, t.draw_depth])
@@ -332,7 +363,7 @@ priv fn build_shadow_map(side: engine_render.Extent, layers: engine_render.Layer
     Gl.texture_parameter(m.texture, WRAP_S, CLAMP_TO_EDGE)
     Gl.texture_parameter(m.texture, WRAP_T, CLAMP_TO_EDGE)
     Gl.texture_parameter(m.texture, COMPARE_MODE, COMPARE_REF_TO_TEXTURE)
-    Gl.texture_parameter(m.texture, COMPARE_FUNC, LEQUAL)
+    Gl.texture_parameter(m.texture, COMPARE_FUNC, LEQUAL.to_i32())
     Gl.framebuffer_draw_buffer(m.buffer, 0)
     Gl.framebuffer_layer(m.buffer, DEPTH_ATTACHMENT, m.texture, 0, 0)
     check_gl("shadow map")?

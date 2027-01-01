@@ -1,0 +1,197 @@
+namespace engine_render
+
+/// Texels along each side of the sharpest reflection.
+priv const SIDE: Extent = 128
+
+/// Reflections from mirror-smooth to fully rough, each half the size of the one before.
+priv const LEVELS: u32 = 6
+
+/// Directions to look in for one blurred texel.
+// ponytail: right for skies without small bright lights, which would show as speckles; raise it, or
+// blur in steps, when environments come from photographs.
+priv const LOOKS: u32 = 64
+
+/// Steps of viewing angle and of roughness in the table of how much light comes back.
+priv const STEPS: Extent = 32
+
+/// Facets to add up for each of them. The spiral they lie on needs this many to settle within 0.02.
+priv const FACETS: u32 = 512
+
+/// A sky that blends between three colours, in linear RGB. It has no sun: that is a `Light`.
+@derive(Copy)
+pub struct Sky { pub zenith: math.Vec3, pub horizon: math.Vec3, pub ground: math.Vec3 }
+
+/// What the sky looks like towards `d`, a unit vector.
+pub fn Sky.radiance(s: Sky, d: math.Vec3) -> math.Vec3 {
+    if d.y < 0.0 { return s.horizon.lerp(s.ground, std.f32.min(d.y * -6.0, 1.0)) }
+    let left = 1.0 - d.y
+    s.zenith.lerp(s.horizon, left * left * left * left)
+}
+
+/// Light from all around a scene: what surfaces reflect, and the background. Linear, so it must end
+/// in `Environment.destroy`.
+pub linear struct Environment { priv cube: CubeMap, priv returned: Texture, priv shader: ShaderHandle }
+
+/// Lights every scene drawn from now on with `sky`. `shader` draws the background: `sky.vert` with
+/// `sky.frag`.
+pub fn Environment.new(sky: Sky, shader: ShaderHandle) -> Environment needs { Renderer } fails { RenderError } {
+    let cube = Renderer.create_cube_map(SIDE, LEVELS, blurred_cube(SIDE, LEVELS, { d => sky.radiance(d) }))?
+    errdefer Renderer.destroy_cube_map(move cube)
+    let returned = Renderer.create_texture(Size { width: STEPS, height: STEPS }, returned_table(STEPS), .Data)?
+    Renderer.set_environment(EnvironmentParams { diffuse: diffuse_light({ d => sky.radiance(d) }), levels: LEVELS.to_i32() }, cube, returned)
+    Environment { cube, returned, shader }
+}
+
+pub fn Environment.destroy(move e: Environment) needs { Renderer } {
+    let Environment { cube, returned, .. } = move e
+    Renderer.destroy_cube_map(move cube)
+    Renderer.destroy_texture(move returned)
+}
+
+/// Fills in the background wherever the current pass has drawn nothing. Call it after `Assets.draw`,
+/// whose camera it uses.
+pub fn Environment.draw(e: Environment, a: Assets) needs { Renderer } {
+    Renderer.draw_background(a.shaders.view_linear()[e.shader.index])
+}
+
+/// The unit vector through a cube map's texel. `s` and `t` go from -1 to 1 along its rows and down
+/// its columns, and the faces are +X, -X, +Y, -Y, +Z and -Z, as OpenGL has them.
+priv fn cube_direction(face: u32, s: f32, t: f32) -> math.Vec3 {
+    let d = match face {
+        0 => math.Vec3.new(1.0, -t, -s)
+        1 => math.Vec3.new(-1.0, -t, s)
+        2 => math.Vec3.new(s, 1.0, t)
+        3 => math.Vec3.new(s, -1.0, -t)
+        4 => math.Vec3.new(s, -t, 1.0)
+        _ => math.Vec3.new(-s, -t, -1.0)
+    }
+    d.normalize_or_zero()
+}
+
+/// A cube map of what surfaces reflect, as RGB floats: level by level, and face by face in each.
+/// Level 0 is `radiance` itself and the last is for a roughness of 1.
+priv fn blurred_cube(side: u32, levels: u32, radiance: math.Vec3 -> math.Vec3) -> Vec<f32> {
+    let texels: Vec<f32> = []
+    for level in 0..levels {
+        let looks = reflected_looks(level.to_f32() / std.num.max(levels - 1, 1).to_f32())
+        let n = side >> level
+        texels.reserve((n * n * 18).to_u64())
+        for face in 0..6u32 {
+            for row in 0..n {
+                for column in 0..n {
+                    let s = (column.to_f32() * 2.0 + 1.0) / n.to_f32() - 1.0
+                    let t = (row.to_f32() * 2.0 + 1.0) / n.to_f32() - 1.0
+                    let d = cube_direction(face, s, t)
+                    let hint = if d.y.abs() > 0.9 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+                    let across = hint.cross(d).normalize_or_zero()
+                    let up = d.cross(across)
+                    let sum = math.Vec3.ZERO
+                    for look in looks {
+                        let l = across.scale(look.x).add(up.scale(look.y)).add(d.scale(look.z))
+                        sum = sum.add(radiance(l).scale(look.w))
+                    }
+                    texels.push(sum.x)
+                    texels.push(sum.y)
+                    texels.push(sum.z)
+                }
+            }
+        }
+    }
+    texels
+}
+
+/// Where the light in a reflection comes from, around +Z, for a surface seen head on: directions in
+/// `xyz` and their shares, which add up to 1, in `w`. They follow the GGX facets of `pbr.frag`.
+priv fn reflected_looks(roughness: f32) -> Vec<math.Vec4> {
+    if roughness == 0.0 { return [math.Vec4.new(0.0, 0.0, 1.0, 1.0)] }
+    let looks: Vec<math.Vec4> = []
+    let total: f32 = 0.0
+    for i in 0..LOOKS {
+        let h = facet(i, LOOKS, roughness)
+        // Mirrored in the facet, so at twice its tilt.
+        let z = 2.0 * h.z * h.z - 1.0
+        if z <= 0.0 { continue }
+        looks.push(math.Vec4.new(2.0 * h.z * h.x, 2.0 * h.z * h.y, z, z))
+        total += z
+    }
+    for i in 0..looks.len() { looks[i].w /= total }
+    looks
+}
+
+/// The way facet `i` of `count` faces, for a surface facing +Z: GGX, as in `pbr.frag`.
+priv fn facet(i: u32, count: u32, roughness: f32) -> math.Vec3 {
+    let a2 = roughness * roughness * roughness * roughness
+    // Evenly spread shares, turned by the golden angle each time.
+    let share = (i.to_f32() + 0.5) / count.to_f32()
+    let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.3999632)
+    let z2 = (1.0 - share) / (1.0 + (a2 - 1.0) * share)
+    let out = std.f32.sqrt(std.f32.max(1.0 - z2, 0.0))
+    math.Vec3.new(out * cos, out * sin, std.f32.sqrt(z2))
+}
+
+/// How much of an even light a surface reflects, seen at a cosine of `facing` to its normal: the
+/// first for each unit of its reflectance head on, and the second whatever that is.
+priv fn returned(facing: f32, roughness: f32) -> (f32, f32) {
+    let a2 = roughness * roughness * roughness * roughness
+    let v = math.Vec3.new(std.f32.sqrt(1.0 - facing * facing), 0.0, facing)
+    let (each, always): (f32, f32) = (0.0, 0.0)
+    for i in 0..FACETS {
+        let h = facet(i, FACETS, roughness)
+        let v_h = v.dot(h)
+        let n_l = 2.0 * v_h * h.z - facing
+        if n_l <= 0.0 || v_h <= 0.0 { continue }
+        let masking = 0.5 / (n_l * std.f32.sqrt(facing * facing * (1.0 - a2) + a2) + facing * std.f32.sqrt(n_l * n_l * (1.0 - a2) + a2))
+        let back = 4.0 * masking * n_l * v_h / h.z / FACETS.to_f32()
+        let past = 1.0 - v_h
+        let fresnel = past * past * past * past * past
+        each += (1.0 - fresnel) * back
+        always += fresnel * back
+    }
+    (each, always)
+}
+
+/// `returned` as the red and green of a picture: facing from 0 to 1 across, and roughness down.
+priv fn returned_table(steps: u32) -> Vec<u8> {
+    let rgba: Vec<u8> = []
+    let last = (steps - 1).to_f32()
+    for row in 0..steps {
+        for column in 0..steps {
+            let (each, always) = returned(std.f32.max(column.to_f32() / last, 0.001), row.to_f32() / last)
+            for share in [each, always] { rgba.push((std.f32.clamp(share, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
+            rgba.push(0)
+            rgba.push(255)
+        }
+    }
+    rgba
+}
+
+/// What a white diffuse surface reflects, by where it faces: nine weights for `1, y, z, x, xy, yz,
+/// 3zz - 1, xz, xx - yy` of its normal (spherical harmonics, Ramamoorthi and Hanrahan 2001).
+priv fn diffuse_light(radiance: math.Vec3 -> math.Vec3) -> [math.Vec4; 9] {
+    let sums: [math.Vec3; 9] = [math.Vec3.ZERO; 9]
+    let count: u32 = 2048
+    for i in 0..count {
+        // Evenly spread over the sphere.
+        let y = 1.0 - (i.to_f32() * 2.0 + 1.0) / count.to_f32()
+        let out = std.f32.sqrt(1.0 - y * y)
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.3999632)
+        let d = math.Vec3.new(out * cos, y, out * sin)
+        let light = radiance(d)
+        let shapes = harmonics(d)
+        for k in 0..9u64 { sums[k] = sums[k].add(light.scale(shapes[k])) }
+    }
+    // Each shape's squared norm, times how much of it is left after averaging over a hemisphere.
+    let band1: f32 = 3.0 * (2.0 / 3.0)
+    let band2: f32 = 15.0 * 0.25
+    let weights = [1.0f32, band1, band1, band1, band2, band2, band2 / 12.0, band2, band2 / 4.0]
+    let out: [math.Vec4; 9] = [math.Vec4.new(0.0, 0.0, 0.0, 0.0); 9]
+    for k in 0..9u64 {
+        let c = sums[k].scale(weights[k] / count.to_f32())
+        out[k] = math.Vec4.new(c.x, c.y, c.z, 0.0)
+    }
+    out
+}
+
+priv fn harmonics(d: math.Vec3) -> [f32; 9] {
+    [1.0, d.y, d.z, d.x, d.x * d.y, d.y * d.z, 3.0 * d.z * d.z - 1.0, d.x * d.z, d.x * d.x - d.y * d.y]
+}

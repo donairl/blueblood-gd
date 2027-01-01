@@ -1,7 +1,7 @@
 #version 450 core
 
-// Metallic-roughness surfaces lit by a sun and lamps, with glTF's texture conventions and
-// lamp falloff.
+// Metallic-roughness surfaces lit by a sun, lamps and everything around them, with glTF's texture
+// conventions and lamp falloff.
 
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_color;
@@ -14,6 +14,8 @@ layout(binding = 2) uniform sampler2D u_metal_rough; // G: roughness, B: metalli
 
 layout(binding = 3) uniform sampler2DArrayShadow u_sun_shadow;
 layout(binding = 4) uniform sampler2DArrayShadow u_lamp_shadows;
+layout(binding = 5) uniform samplerCube u_reflections; // one level per step of roughness
+layout(binding = 6) uniform sampler2D u_returned; // how much of them, by viewing angle and roughness
 
 layout(std140, binding = 0) uniform Frame {
     mat4 view_proj;
@@ -54,6 +56,11 @@ layout(std140, binding = 3) uniform Lamps {
     Lamp lamps[16];
     int lamp_count;
 };
+
+layout(std140, binding = 4) uniform Environment {
+    vec4 diffuse[9]; // what a white diffuse surface reflects, by its normal
+    int levels;      // of u_reflections: 0 for no environment
+} environment;
 
 layout(location = 0) out vec4 out_color; // linear HDR
 
@@ -142,6 +149,7 @@ struct Surface {
     vec3 to_eye;
     vec3 diffuse;
     vec3 f0;
+    float roughness;
     float a2; // roughness to the fourth power
 };
 
@@ -162,6 +170,30 @@ vec3 reflected(Surface s, vec3 l) {
     return (s.diffuse * (1.0 - fresnel) + PI * facets * masking * fresnel) * n_l;
 }
 
+// What a white diffuse surface facing `n` reflects of the environment.
+vec3 diffuse_around(vec3 n) {
+    vec4 sum = environment.diffuse[0]
+        + environment.diffuse[1] * n.y + environment.diffuse[2] * n.z + environment.diffuse[3] * n.x
+        + environment.diffuse[4] * n.x * n.y + environment.diffuse[5] * n.y * n.z
+        + environment.diffuse[6] * (3.0 * n.z * n.z - 1.0)
+        + environment.diffuse[7] * n.x * n.z + environment.diffuse[8] * (n.x * n.x - n.y * n.y);
+    return max(sum.rgb, 0.0);
+}
+
+// What the surface reflects of the light from all around it.
+// ponytail: nothing blocks it, so balls do not reflect the floor; that takes reflection probes.
+vec3 reflected_around(Surface s) {
+    if (environment.levels == 0) return (s.diffuse + s.f0) * frame.light_color * frame.ambient;
+    float n_v = max(dot(s.normal, s.to_eye), 1e-4);
+    vec3 mirrored = reflect(-s.to_eye, s.normal);
+    vec3 seen = textureLod(u_reflections, mirrored, s.roughness * float(environment.levels - 1)).rgb;
+    // The split sum (Karis 2013): the table spans 0 to 1 between its outermost texels' centres.
+    vec2 steps = vec2(textureSize(u_returned, 0));
+    vec2 returned = textureLod(u_returned, (vec2(n_v, s.roughness) * (steps - 1.0) + 0.5) / steps, 0.0).rg;
+    vec3 share = s.f0 * returned.x + returned.y;
+    return s.diffuse * (1.0 - share) * diffuse_around(s.normal) + seen * share;
+}
+
 void main() {
     vec3 albedo = texture(u_albedo, v_uv).rgb * v_color; // v_color has the tint in it
     vec3 metal_rough = texture(u_metal_rough, v_uv).rgb;
@@ -174,11 +206,11 @@ void main() {
     s.to_eye = normalize(frame.eye - v_world);
     s.diffuse = albedo * (1.0 - metallic);
     s.f0 = mix(vec3(0.04), albedo, metallic);
+    s.roughness = roughness;
     s.a2 = roughness * roughness * roughness * roughness;
     vec3 flat_normal = normalize(v_normal);
 
-    // ponytail: the same light from everywhere; image-based lighting replaces it.
-    vec3 color = object.emissive + (s.diffuse + s.f0) * frame.light_color * frame.ambient;
+    vec3 color = object.emissive + reflected_around(s);
     color += reflected(s, frame.to_light) * frame.light_color * sunlight(flat_normal);
 
     for (int i = 0; i < lamp_count; i++) {

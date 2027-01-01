@@ -46,6 +46,13 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         destroy_raw_shadow_map(engine_render.ShadowMap.into_raw(move map))
     }
 
+    fn create_cube_map(side: engine_render.Extent, levels: u32, texels: [f32]) -> engine_render.CubeMap fails { engine_render.RenderError } {
+        upload_cube_map(side, levels, texels)?
+    }
+    fn destroy_cube_map(move map: engine_render.CubeMap) {
+        Gl.delete_textures(1, [engine_render.CubeMap.into_raw(move map)])
+    }
+
     fn window_size() -> engine_render.Size { framebuffer_size(win) }
     fn begin_frame(clear: math.Vec3) { start_pass(0, framebuffer_size(win), clear) }
     fn begin_pass(target: engine_render.Target, clear: math.Vec3) {
@@ -57,6 +64,11 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.buffer_write_shadows(common.shadows, 0, SHADOW_BYTES, params)
         Gl.bind_texture_unit(3, sun.raw.texture)
         Gl.bind_texture_unit(4, lamps.raw.texture)
+    }
+    fn set_environment(params: engine_render.EnvironmentParams, reflections: engine_render.CubeMap, returned: engine_render.Texture) {
+        Gl.buffer_write_environment(common.environment, 0, ENVIRONMENT_BYTES, params)
+        Gl.bind_texture_unit(5, reflections.raw)
+        Gl.bind_texture_unit(6, returned.raw)
     }
     fn set_frame(params: engine_render.FrameParams) { Gl.buffer_write_frame(common.frame, 0, FRAME_BYTES, params) }
     fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams) {
@@ -80,6 +92,16 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.bind_vertex_array(common.no_vertices)
         Gl.draw_arrays(TRIANGLES, 0, 3)
         Gl.enable(DEPTH_TEST)
+    }
+
+    fn draw_background(shader: engine_render.Shader) {
+        // The far plane is as deep as a cleared pixel, which the usual test would refuse.
+        Gl.depth_func(LEQUAL)
+        Gl.front_face(COUNTER_CLOCKWISE)
+        Gl.use_program(shader.raw)
+        Gl.bind_vertex_array(common.no_vertices)
+        Gl.draw_arrays(TRIANGLES, 0, 3)
+        Gl.depth_func(LESS)
     }
 
     fn read_rgba() -> Vec<u8> fails { engine_render.RenderError } {

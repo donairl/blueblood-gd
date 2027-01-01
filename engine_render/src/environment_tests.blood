@@ -1,0 +1,161 @@
+namespace engine_render
+
+priv const DUSK: Sky = Sky {
+    zenith: math.Vec3 { x: 0.1, y: 0.2, z: 0.6 }
+    horizon: math.Vec3 { x: 0.9, y: 0.5, z: 0.3 }
+    ground: math.Vec3 { x: 0.2, y: 0.1, z: 0.0 }
+}
+
+priv fn even(_: math.Vec3) -> math.Vec3 { math.Vec3.new(0.25, 0.5, 2.0) }
+
+/// Different from every direction.
+priv fn lopsided(d: math.Vec3) -> math.Vec3 { math.Vec3.new(1.0 + d.x, 1.0 + d.y * d.z, 1.0 + d.x * d.x - d.z * 0.5) }
+
+priv fn draw_normal(mut t: std.Tape) -> math.Vec3 {
+    let d = [0.0f32, 0.0f32, 0.0f32]
+    for k in 0..3u64 { d[k] = t.pick(2001).to_f32() / 1000.0 - 1.0 }
+    math.Vec3.new(d[0], d[1], d[2]).try_normalize() ?? math.Vec3.new(0.0, 1.0, 0.0)
+}
+
+/// What `pbr.frag` makes of the nine weights, written out as it is there.
+priv fn diffuse_towards(weights: [math.Vec4; 9], n: math.Vec3) -> math.Vec3 {
+    let shapes = [1.0f32, n.y, n.z, n.x, n.x * n.y, n.y * n.z, 3.0 * n.z * n.z - 1.0, n.x * n.z, n.x * n.x - n.y * n.y]
+    let sum = math.Vec3.ZERO
+    for k in 0..9u64 { sum = sum.add(weights[k].truncate().scale(shapes[k])) }
+    sum
+}
+
+/// The same by adding up a hemisphere ring by ring, with no harmonics.
+priv fn diffuse_by_sum(radiance: math.Vec3 -> math.Vec3, n: math.Vec3) -> math.Vec3 {
+    let hint = if n.y.abs() > 0.9 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+    let across = hint.cross(n).normalize_or_zero()
+    let up = n.cross(across)
+    let sum = math.Vec3.ZERO
+    for ring in 0..40u32 {
+        // Rings that each hold the same share of the cosine-weighted hemisphere.
+        let share = (ring.to_f32() + 0.5) / 40.0
+        let out = std.f32.sqrt(share)
+        for k in 0..40u32 {
+            let (sin, cos) = std.f32.sin_cos(k.to_f32() / 40.0 * std.f32.TAU)
+            let d = across.scale(out * cos).add(up.scale(out * sin)).add(n.scale(std.f32.sqrt(1.0 - share)))
+            sum = sum.add(radiance(d).scale(1.0 / 1600.0))
+        }
+    }
+    sum
+}
+
+test "an even sky lights and reflects evenly, whatever the roughness" {
+    let texels = blurred_cube(8, 4, { d => even(d) })
+    assert texels.len() == (64 + 16 + 4 + 1) * 18
+    for i in 0..texels.len() / 3 {
+        assert (texels[i * 3] - 0.25).abs() < 0.0001 && (texels[i * 3 + 1] - 0.5).abs() < 0.0001 && (texels[i * 3 + 2] - 2.0).abs() < 0.0001
+    }
+    let weights = diffuse_light({ d => even(d) })
+    for n in [math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(0.6, 0.0, -0.8), math.Vec3.new(0.0, -0.6, 0.8)] {
+        assert diffuse_towards(weights, n).distance(math.Vec3.new(0.25, 0.5, 2.0)) < 0.003
+    }
+}
+
+test "diffuse light from the sky matches adding it up" (seed: u64, mut t: std.Tape) {
+    let weights = diffuse_light({ d => DUSK.radiance(d) })
+    let uneven = diffuse_light({ d => lopsided(d) })
+    for _ in 0..4u64 {
+        let n = draw_normal(mut t)
+        // Nine weights cannot follow the edge at the horizon: straight up, the best they can do is 0.021.
+        assert diffuse_towards(weights, n).distance(diffuse_by_sum({ d => DUSK.radiance(d) }, n)) < 0.03
+        assert diffuse_towards(uneven, n).distance(diffuse_by_sum({ d => lopsided(d) }, n)) < 0.005
+    }
+}
+
+test "every cube texel looks the way OpenGL reads it" {
+    // OpenGL 4.5, table 8.19: the face is the largest axis, then s and t from the other two.
+    for face in 0..6u32 {
+        for (s, t) in [(0.5f32, 0.25f32), (-0.75f32, 0.5f32), (0.0f32, -0.9f32)] {
+            let d = cube_direction(face, s, t)
+            assert (d.length() - 1.0).abs() < 0.0001
+            let (major, sc, tc) = if d.x.abs() > d.y.abs() && d.x.abs() > d.z.abs() {
+                (d.x, if d.x > 0.0 { -d.z } else { d.z }, -d.y)
+            } else if d.y.abs() > d.z.abs() {
+                (d.y, d.x, if d.y > 0.0 { d.z } else { -d.z })
+            } else {
+                (d.z, if d.z > 0.0 { d.x } else { -d.x }, -d.y)
+            }
+            let axis: u32 = if major == d.x { 0 } else if major == d.y { 1 } else { 2 }
+            assert face == axis * 2 + (if major > 0.0 { 0u32 } else { 1u32 })
+            assert (sc / major.abs() - s).abs() < 0.0001 && (tc / major.abs() - t).abs() < 0.0001
+        }
+    }
+}
+
+test "reflections blur more with roughness and stay centred" {
+    let last: f32 = 1.0
+    for roughness in [0.0f32, 0.2f32, 0.4f32, 0.6f32, 0.8f32, 1.0f32] {
+        let sum = math.Vec3.ZERO
+        let shares: f32 = 0.0
+        for l in reflected_looks(roughness) {
+            assert (l.truncate().length() - 1.0).abs() < 0.0001 && l.z > 0.0
+            sum = sum.add(l.truncate().scale(l.w))
+            shares += l.w
+        }
+        assert (shares - 1.0).abs() < 0.0001 && sum.x.abs() < 0.03 && sum.y.abs() < 0.03
+        assert sum.z < last || roughness == 0.0
+        last = sum.z
+    }
+}
+
+test "an environment hands shaders its light and leaves nothing behind" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let e = Environment.new(DUSK, a.load_shader("/s.vert", "/s.frag")?)?
+        assert HeadlessStats.stats().live == 5
+        let .Some(p) = HeadlessStats.environment() else { assert false; return }
+        assert p.levels == LEVELS.to_i32() && diffuse_towards(p.diffuse, math.Vec3.new(0.0, 1.0, 0.0)).z > 0.2
+        e.draw(a)
+        assert HeadlessStats.stats().backgrounds == 1
+        Environment.destroy(move e)
+        assert HeadlessStats.stats().live == 3
+    }
+}
+
+test "a cube map of the wrong size is refused" {
+    check_cube_map(4, 3, Vec.filled((16 + 4 + 1) * 18, 0.0f32))?
+    assert is_invalid(try check_cube_map(4, 3, Vec.filled((16 + 4) * 18, 0.0f32)))
+    assert is_invalid(try check_cube_map(4, 4, Vec.filled((16 + 4 + 1) * 18, 0.0f32)))
+    assert is_invalid(try check_cube_map(4, 0, []))
+}
+
+test "a blurred cube's texels are in the order they are uploaded in" {
+    // Light that grows evenly along one direction stays that way when blurred, only flatter.
+    let along = math.Vec3.new(0.48, -0.6, 0.64)
+    let texels = blurred_cube(8, 4, { d => math.Vec3.splat(1.0 + d.dot(along)) })
+    let at: u64 = 0
+    for level in 0..4u32 {
+        let flatter: f32 = 0.0
+        for l in reflected_looks(level.to_f32() / 3.0) { flatter += l.z * l.w }
+        let n = 8u32 >> level
+        for face in 0..6u32 {
+            for row in 0..n {
+                for column in 0..n {
+                    let d = cube_direction(face, (column.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0, (row.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0)
+                    assert (texels[at] - 1.0 - d.dot(along) * flatter).abs() < 0.03
+                    at += 3
+                }
+            }
+        }
+    }
+    assert at == texels.len()
+}
+
+test "surfaces return as much light as a fine-grained sum says" {
+    // Facing, roughness and the two shares, from a separate program with 25,600 facets.
+    for (facing, roughness, each, always) in [(0.3f32, 0.25f32, 0.8196f32, 0.1510f32), (1.0f32, 0.5f32, 0.9157f32, 0.0f32), (0.3f32, 0.5f32, 0.7750f32, 0.0654f32), (0.3f32, 0.8f32, 0.6737f32, 0.0183f32), (0.6f32, 1.0f32, 0.4098f32, 0.0017f32), (0.1f32, 0.15f32, 0.4277f32, 0.5394f32)] {
+        let (a, b) = returned(facing, roughness)
+        assert (a - each).abs() < 0.015 && (b - always).abs() < 0.015
+    }
+    // A mirror follows Schlick's Fresnel exactly; the table's first row is a mirror, seen edge on first.
+    let rgba = returned_table(3)
+    assert rgba.len() == 36
+    assert rgba[0] <= 2 && rgba[1] >= 253 && rgba[4] == 247 && rgba[5] == 8 && rgba[8] == 255 && rgba[9] == 0
+}

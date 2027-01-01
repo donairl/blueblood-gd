@@ -22,6 +22,7 @@ test "uniform blocks have the layout the shaders declare" {
     assert std.mem.size_of<ObjectParams>() == 96
     assert std.mem.size_of<ShadowParams>() == 1312
     assert std.mem.size_of<LampList>() == 1040
+    assert std.mem.size_of<EnvironmentParams>() == 160
 }
 
 test "each entity is drawn with its own mesh, shader, texture and tint" {

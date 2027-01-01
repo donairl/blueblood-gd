@@ -84,6 +84,9 @@ pub linear struct Target { pub raw: RawTarget }
 /// Square depth maps of one size, each drawn from a light.
 pub linear struct ShadowMap { pub raw: RawShadowMap }
 
+/// A picture of everything around a point, with smaller levels, in linear HDR colour.
+pub linear struct CubeMap { pub raw: u32 }
+
 // `from_raw` and `into_raw` are for `Renderer` layers: everything else goes through the service.
 pub fn Mesh.from_raw(raw: RawMesh) -> Mesh { Mesh { raw } }
 pub fn Mesh.into_raw(move mesh: Mesh) -> RawMesh {
@@ -109,6 +112,12 @@ pub fn Target.into_raw(move target: Target) -> RawTarget {
 pub fn ShadowMap.from_raw(raw: RawShadowMap) -> ShadowMap { ShadowMap { raw } }
 pub fn ShadowMap.into_raw(move map: ShadowMap) -> RawShadowMap {
     let ShadowMap { raw } = move map
+    raw
+}
+
+pub fn CubeMap.from_raw(raw: u32) -> CubeMap { CubeMap { raw } }
+pub fn CubeMap.into_raw(move map: CubeMap) -> u32 {
+    let CubeMap { raw } = move map
     raw
 }
 
@@ -153,6 +162,17 @@ pub struct ShadowParams {
     pub lamps: [math.Mat4; 16] = [math.Mat4.IDENTITY; 16]
 }
 
+/// Light from all around. The layout is the `Environment` uniform block's (std140).
+@repr(C)
+pub struct EnvironmentParams {
+    /// What a white diffuse surface reflects, as weights for nine functions of its normal.
+    pub diffuse: [math.Vec4; 9] = [math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }; 9]
+    /// How many levels of roughness the reflections have: 0 means there is no environment, and
+    /// `FrameParams.ambient` lights instead.
+    pub levels: i32 = 0
+    pub pad: [i32; 3] = [0; 3]
+}
+
 /// One lamp, as shaders see it.
 @repr(C)
 @derive(Copy)
@@ -188,6 +208,10 @@ pub service Renderer {
     fn destroy_target(move target: Target);
     fn create_shadow_map(side: Extent, layers: Layers) -> ShadowMap fails { RenderError };
     fn destroy_shadow_map(move map: ShadowMap);
+    /// `texels` is RGB: every level from the largest, its faces +X, -X, +Y, -Y, +Z and -Z, top row
+    /// first. Fails `Invalid` unless `check_cube_map` accepts it.
+    fn create_cube_map(side: Extent, levels: u32, texels: [f32]) -> CubeMap fails { RenderError };
+    fn destroy_cube_map(move map: CubeMap);
 
     /// The window's current size, which follows resizing.
     fn window_size() -> Size;
@@ -203,11 +227,17 @@ pub service Renderer {
     /// Gives shaders `sun` and `lamps` as texture units 3 and 4, until the next call. Before the
     /// first, `ShadowParams {}` holds.
     fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap);
+    /// Gives shaders `reflections` as texture unit 5 and `returned` as 6, until the next call. Before
+    /// the first, `EnvironmentParams {}` holds.
+    fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture);
     /// The textures are units 0, 1 and 2, in order.
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams);
     /// Runs `shader` once for every pixel of the pass, with `source`'s picture as texture unit 0. The
     /// last `set_frame` still holds, whichever pass it was in.
     fn draw_fullscreen(shader: Shader, source: Target);
+    /// Runs `shader` once for every pixel of the pass that nothing has been drawn to, if its vertex
+    /// stage puts it at the far plane.
+    fn draw_background(shader: Shader);
 
     /// RGBA8 rows of the window's frame, bottom row first. Call before `present`. Fails `Device` if
     /// anything since the last check went wrong on the GPU.
@@ -223,6 +253,13 @@ pub fn check_mesh(vertices: [f32], indices: [u32]) fails { RenderError } {
     for i in indices {
         if i.to_u64() >= count { fail RenderError.Invalid { what: "mesh: index $i, but only $count vertices" } }
     }
+}
+
+pub fn check_cube_map(side: Extent, levels: u32, texels: [f32]) fails { RenderError } {
+    if levels == 0 || levels > 15 || side >> (levels - 1) == 0 { fail RenderError.Invalid { what: "cube map: $levels levels do not fit a side of ${side.to_i32()}" } }
+    let need: u64 = 0
+    for level in 0..levels { need += (side >> level).to_u64() * (side >> level).to_u64() * 18 }
+    if texels.len() != need { fail RenderError.Invalid { what: "cube map: ${texels.len()} numbers, but its size needs $need" } }
 }
 
 pub fn check_texture(size: Size, rgba: [u8]) fails { RenderError } {

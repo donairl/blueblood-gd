@@ -1,6 +1,6 @@
 namespace engine_render
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Stats {
     /// Resources created and not yet destroyed.
     pub live: i64 = 0
@@ -8,6 +8,7 @@ pub struct Stats {
     pub passes: u64 = 0
     pub draws: u64 = 0
     pub fullscreen: u64 = 0
+    pub backgrounds: u64 = 0
     pub shadow_passes: u64 = 0
     pub shadow_draws: u64 = 0
     pub presents: u64 = 0
@@ -40,14 +41,16 @@ pub service HeadlessStats {
     fn shadows() -> Option<ShadowParams>;
     /// What `set_lamps` was last given.
     fn lamps() -> Option<LampList>;
+    /// What `set_environment` was last given.
+    fn environment() -> Option<EnvironmentParams>;
     /// Changes what `window_size` reports, as if the user had resized the window.
     fn resize(size: Size);
 }
 
-priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, lamps: Option<LampList>, shadow: Option<(u32, u32)> }
+priv struct Headless { stats: Stats, size: Size, fail_at: u64, calls: Vec<DrawCall>, frame: Option<FrameParams>, shadows: Option<ShadowParams>, lamps: Option<LampList>, environment: Option<EnvironmentParams>, shadow: Option<(u32, u32)> }
 
 priv fn new_headless(size: Size, fail_at: u64) -> std.sync.Shared<std.sync.Mutex<Headless>> {
-    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, lamps: .None, shadow: .None })
+    std.sync.Shared.new_mutex(Headless { stats: Stats {}, size, fail_at, calls: [], frame: .None, shadows: .None, lamps: .None, environment: .None, shadow: .None })
 }
 
 /// Counts one more resource and names it, or fails if it is the unlucky one.
@@ -109,6 +112,14 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
         let _ = ShadowMap.into_raw(move map)
         release(st)
     }
+    fn create_cube_map(side: Extent, levels: u32, texels: [f32]) -> CubeMap fails { RenderError } {
+        check_cube_map(side, levels, texels)?
+        CubeMap.from_raw(claim(st)?)
+    }
+    fn destroy_cube_map(move map: CubeMap) {
+        let _ = CubeMap.into_raw(move map)
+        release(st)
+    }
     fn window_size() -> Size { st.with_mutex { mut h => h.size } }
     fn begin_frame(clear: math.Vec3) { start_pass(st) }
     fn begin_pass(target: Target, clear: math.Vec3) { start_pass(st) }
@@ -121,6 +132,8 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
     fn set_frame(params: FrameParams) { st.with_mutex { mut h => h.frame = .Some(params.clone()) } }
     fn set_lamps(params: LampList) { st.with_mutex { mut h => h.lamps = .Some(params.clone()) } }
     fn set_shadows(params: ShadowParams, sun: ShadowMap, lamps: ShadowMap) { st.with_mutex { mut h => h.shadows = .Some(params.clone()) } }
+    fn set_environment(params: EnvironmentParams, reflections: CubeMap, returned: Texture) { st.with_mutex { mut h => h.environment = .Some(params.clone()) } }
+    fn draw_background(shader: Shader) { st.with_mutex { mut h => h.stats.backgrounds += 1 } }
     fn draw(mesh: Mesh, shader: Shader, albedo: Texture, normal: Texture, metal_rough: Texture, params: ObjectParams) {
         st.with_mutex { mut h =>
             if h.shadow is .Some(_) { h.stats.shadow_draws += 1 } else { h.stats.draws += 1 }
@@ -153,10 +166,11 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
             h.calls.clear()
         }
     }
-    fn stats() -> Stats { st.with_mutex { mut h => h.stats } }
+    fn stats() -> Stats { st.with_mutex { mut h => h.stats.clone() } }
     fn drawn() -> Vec<DrawCall> { st.with_mutex { mut h => h.calls.clone() } }
     fn frame() -> Option<FrameParams> { st.with_mutex { mut h => h.frame.clone() } }
     fn shadows() -> Option<ShadowParams> { st.with_mutex { mut h => h.shadows.clone() } }
     fn lamps() -> Option<LampList> { st.with_mutex { mut h => h.lamps.clone() } }
+    fn environment() -> Option<EnvironmentParams> { st.with_mutex { mut h => h.environment.clone() } }
     fn resize(size: Size) { st.with_mutex { mut h => h.size = size } }
 }
