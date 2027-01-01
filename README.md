@@ -65,8 +65,10 @@ changes between it and walking:
 | Look around on foot | Mouse |
 | Free the mouse, then quit | Esc, Esc again (a click takes the mouse back) |
 
-The steps lead into the temple, and the path to the water. The demo is made for a graphics card: in a
-window of 1600 x 900, a GeForce RTX 3060 Ti takes 8 to 14 ms for a frame.
+The steps lead into the temple, and the path to the water. The statues are carved in code after those of
+Central Java: the guards of Candi Sewu, the Buddha of Candi Mendut, and crowned bodhisattvas in the niches.
+The demo is made for a graphics card: in a window of 1600 x 900, a GeForce RTX 3060 Ti takes 9 to 15 ms
+for a frame.
 
 In the marbles demo you can take the camera and throw marbles yourself:
 
@@ -85,7 +87,7 @@ SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
 
 `marbles.main` and `temple.main` take `--shot` too. With a number after the file, `temple.main` shows one of
-its views on foot (0 to 6), or the gliding camera after that many seconds.
+its views on foot (0 to 8), or the gliding camera after that many seconds.
 
 ## Use it in a project of your own
 

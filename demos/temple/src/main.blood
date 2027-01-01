@@ -1,6 +1,6 @@
 namespace temple
 
-priv const USAGE: str = "usage: temple [--shot FILE.png [VIEW]]   (run from the workspace root; VIEW is 0 to 6 for one on foot, or seconds into the camera's way)"
+priv const USAGE: str = "usage: temple [--shot FILE.png [VIEW]]   (run from the workspace root; VIEW is 0 to 8 for one on foot, or seconds into the camera's way)"
 
 /// Opens the demo window, or with `--shot FILE` renders one frame to a PNG file.
 pub fn main() -> u8 {

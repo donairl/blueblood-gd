@@ -1,0 +1,156 @@
+/// Tools to carve figures with. A figure is a function that says how far a point is from its surface, and
+/// less than 0 inside. Shapes can then melt into each other, be cut out of each other, and lie on each other.
+namespace temple
+
+/// Both shapes, with the crease between them filled up to about `k`.
+priv fn blend(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - (a - b).abs(), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+
+/// `a` without `b`, with an edge worn round by about `k`.
+priv fn cut(a: f32, b: f32, k: f32) -> f32 { -blend(-a, b, k) }
+
+priv fn ball(p: math.Vec3, at: math.Vec3, half: math.Vec3) -> f32 {
+    let q = p.sub(at)
+    let (near, steep) = (q.div(half).length(), q.div(half.mul(half)).length())
+    if steep < 0.0001 { -std.f32.min(half.x, std.f32.min(half.y, half.z)) } else { near * (near - 1.0) / steep }
+}
+
+priv fn round_ball(p: math.Vec3, at: math.Vec3, radius: f32) -> f32 { p.distance(at) - radius }
+
+/// Round all over, from `a` to `b`, with a radius at each end.
+priv fn limb(p: math.Vec3, a: math.Vec3, b: math.Vec3, from: f32, to: f32) -> f32 {
+    let (q, along) = (p.sub(a), b.sub(a))
+    let t = std.f32.clamp(q.dot(along) / along.dot(along), 0.0, 1.0)
+    q.sub(along.scale(t)).length() - from - (to - from) * t
+}
+
+/// A box with its edges rounded by `round`.
+priv fn block(p: math.Vec3, at: math.Vec3, half: math.Vec3, round: f32) -> f32 {
+    let q = p.sub(at).abs().sub(half).add(grey(round))
+    q.max(math.Vec3.ZERO).length() + std.f32.min(std.f32.max(q.x, std.f32.max(q.y, q.z)), 0.0) - round
+}
+
+/// A cord as thick as `radius` on a surface that is `under` away, where the cord's middle line is `off` away.
+priv fn laid(off: f32, under: f32, radius: f32) -> f32 { std.f32.hypot(off, under) - radius }
+
+/// How far (x, y) is from the line through `points`, and how far along the line that is.
+priv fn strand(x: f32, y: f32, points: [(f32, f32)]) -> (f32, f32) {
+    let (best, along, before) = (1000.0f32, 0.0f32, 0.0f32)
+    for i in 1..points.len() {
+        let (a, b) = (points[i - 1], points[i])
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let long = dx * dx + dy * dy
+        let t = std.f32.clamp(((x - a.0) * dx + (y - a.1) * dy) / long, 0.0, 1.0)
+        let (ox, oy) = (x - a.0 - dx * t, y - a.1 - dy * t)
+        let off = ox * ox + oy * oy
+        let step = long.sqrt()
+        if off < best {
+            best = off
+            along = before + t * step
+        }
+        before += step
+    }
+    (best.sqrt(), along)
+}
+
+/// Curls like snail shells, `size` across, all over a head: how high they are towards `way`, from 0 to 1.
+priv fn curls(way: math.Vec3, size: f32) -> f32 {
+    let high = std.f32.asin(std.f32.clamp(way.y, -1.0, 1.0)) / size
+    let row = high.round()
+    let many = std.f32.max((std.f32.TAU * (row * size).cos() / size).round(), 1.0)
+    let turn = way.x.atan2(way.z) / std.f32.TAU * many + 0.5 * (row * 0.5 - (row * 0.5).floor()) * 2.0
+    let (u, v) = (turn - turn.round(), high - row)
+    let r = 2.0 * std.f32.hypot(u, v)
+    if r >= 1.0 { return 0.0 }
+    (1.0 - r * r).sqrt() * (0.74 + 0.26 * (v.atan2(u) + r * 9.0).cos())
+}
+
+/// How many points of the grid a block has to a side, and how many a small block has.
+priv const BLOCK: u64 = 8
+priv const PIECE: u64 = 4
+
+priv struct Grid { low: math.Vec3, cell: f32, x: u64, y: u64, z: u64, far: Vec<f32> }
+
+priv fn Grid.point(g: Grid, x: u64, y: u64, z: u64) -> math.Vec3 { g.low.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(g.cell)) }
+
+/// Whether a cube of `side` points from (x, y, z) is all inside or all outside, which then is written down.
+priv fn Grid.skip(mut g: Grid, x: u64, y: u64, z: u64, side: u64, figure: math.Vec3 -> f32) -> bool {
+    let half = (side - 1).to_f32() * 0.5
+    let d = figure(g.point(x, y, z).add(grey(half * g.cell)))
+    // Melting shapes are a little nearer than they say.
+    if d.abs() < (half * 1.733 + 1.0) * g.cell * 1.35 { return false }
+    if d < 0.0 { for k in z..z + side { for j in y..y + side { for i in x..x + side { g.far[(k * g.y + j) * g.x + i] = -1.0 } } } }
+    true
+}
+
+/// Which way `figure` goes away from its surface at `p`.
+priv fn outwards(p: math.Vec3, e: f32, figure: math.Vec3 -> f32) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for way in [v3(1.0, -1.0, -1.0), v3(-1.0, -1.0, 1.0), v3(-1.0, 1.0, -1.0), v3(1.0, 1.0, 1.0)] { sum = sum.add(way.scale(figure(p.add(way.scale(e))))) }
+    sum.normalize_or_zero()
+}
+
+/// Adds the surface of `figure`, which is between `low` and `high`, as a net with meshes of `cell`. Pits and
+/// creases are darker.
+priv fn carve(mut m: engine_render.MeshData, low: math.Vec3, high: math.Vec3, cell: f32, figure: math.Vec3 -> f32) {
+    let size = high.sub(low).scale(1.0 / cell / BLOCK.to_f32())
+    let (x, y, z) = (size.x.ceil().to_u64() * BLOCK, size.y.ceil().to_u64() * BLOCK, size.z.ceil().to_u64() * BLOCK)
+    let g = Grid { low, cell, x, y, z, far: Vec.filled(x * y * z, 1.0f32) }
+    for b in 0..(x * y * z / (BLOCK * BLOCK * BLOCK)) {
+        let (bx, by, bz) = (b % (x / BLOCK) * BLOCK, b / (x / BLOCK) % (y / BLOCK) * BLOCK, b / (x / BLOCK) / (y / BLOCK) * BLOCK)
+        if g.skip(bx, by, bz, BLOCK, figure) { continue }
+        for s in 0..8u64 {
+            let (px, py, pz) = (bx + (s & 1) * PIECE, by + (s >> 1 & 1) * PIECE, bz + (s >> 2) * PIECE)
+            if g.skip(px, py, pz, PIECE, figure) { continue }
+            for k in pz..pz + PIECE { for j in py..py + PIECE { for i in px..px + PIECE { g.far[(k * y + j) * x + i] = figure(g.point(i, j, k)) } } }
+        }
+    }
+
+    // A vertex in each cell that the surface goes through.
+    let names: Vec<u32> = Vec.filled(x * y * z, std.u32.MAX)
+    let (right, up, deep) = (1u64, x, x * y)
+    for k in 0..z - 1 {
+        for j in 0..y - 1 {
+            for i in 0..x - 1 {
+                let here = (k * y + j) * x + i
+                let inside = 0u32
+                for c in 0..8u64 { if g.far[here + (c & 1) + (c >> 1 & 1) * up + (c >> 2) * deep] < 0.0 { inside += 1 } }
+                if inside == 0 || inside == 8 { continue }
+                let (sum, many) = (math.Vec3.ZERO, 0.0f32)
+                for c in 0..8u64 {
+                    let from = v3((c & 1).to_f32(), (c >> 1 & 1).to_f32(), (c >> 2).to_f32())
+                    let a = g.far[here + (c & 1) + (c >> 1 & 1) * up + (c >> 2) * deep]
+                    for (bit, step, way) in [(1u64, right, v3(1.0, 0.0, 0.0)), (2u64, up, UP), (4u64, deep, v3(0.0, 0.0, 1.0))] {
+                        if c & bit != 0 { continue }
+                        let b = g.far[here + (c & 1) + (c >> 1 & 1) * up + (c >> 2) * deep + step]
+                        if (a < 0.0) == (b < 0.0) { continue }
+                        sum = sum.add(from).add(way.scale(a / (a - b)))
+                        many += 1.0
+                    }
+                }
+                let p = g.point(i, j, k).add(sum.scale(cell / many))
+                let out = outwards(p, cell * 0.4, figure)
+                p = p.sub(out.scale(std.f32.clamp(figure(p), -cell * 0.5, cell * 0.5)))
+                let open = std.f32.clamp(figure(p.add(out.scale(0.018))) / 0.018, 0.0, 1.0) * 0.55 + std.f32.clamp(figure(p.add(out.scale(0.07))) / 0.07, 0.0, 1.0) * 0.45
+                names[here] = vertex_count(m)
+                m.push_vertex(p, out, grey(0.20 + 0.86 * open), 0.0, 0.0)
+            }
+        }
+    }
+    // Four of them round each edge of the grid that the surface cuts.
+    for k in 1..z - 1 {
+        for j in 1..y - 1 {
+            for i in 1..x - 1 {
+                let here = (k * y + j) * x + i
+                let solid = g.far[here] < 0.0
+                for (step, one, two) in [(right, up, deep), (up, deep, right), (deep, right, up)] {
+                    if solid == (g.far[here + step] < 0.0) { continue }
+                    let (a, b, c, d) = (names[here - one - two], names[here - two], names[here], names[here - one])
+                    for n in (if solid { [a, b, c, a, c, d] } else { [a, c, b, a, d, c] }) { m.indices.push(n) }
+                }
+            }
+        }
+    }
+}

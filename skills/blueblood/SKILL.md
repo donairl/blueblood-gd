@@ -237,6 +237,8 @@ may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact sha
 ## Detailed models
 
 - Bloodshot (https://github.com/anomalyco/bloodshot) is the separate Blood tool for making detailed 3D models from code.
+- Without another tool, `carve` in `demos/temple/src/carving.blood` makes a mesh from a function that says how far a
+  point is from the surface. `statues.blood` beside it has figures made that way. Carving one takes up to a second.
 
 ## What is missing
 

@@ -171,40 +171,6 @@ priv fn push_kala(mut b: Mason, at: math.Vec3, turn: math.Quat, half: math.Vec2)
     push_grid(mut b.m, base, rows, columns)
 }
 
-/// Someone of stone: sitting with crossed legs, or kneeling on guard with a club.
-priv fn push_statue(mut b: Mason, at: math.Vec3, turn: math.Quat, size: f32, guards: bool) {
-    let tint = grey(among(mut b.d, 0.85, 1.05))
-    let parts: Vec<(math.Vec3, math.Vec3, f32)> = [
-        // A cushion, the belly, the chest and the shoulders.
-        (v3(0.0, 0.08, 0.0), v3(0.52, 0.11, 0.42), 0.0), (v3(0.0, 0.42, 0.0), v3(0.25, 0.28, 0.19), 0.0), (v3(0.0, 0.68, 0.0), v3(0.29, 0.22, 0.18), 0.0)
-        (v3(-0.30, 0.78, 0.0), v3(0.11, 0.11, 0.11), 0.0), (v3(0.30, 0.78, 0.0), v3(0.11, 0.11, 0.11), 0.0)
-        // The neck, the head, its ears and a tall crown.
-        (v3(0.0, 0.92, 0.0), v3(0.09, 0.10, 0.09), 0.0), (v3(0.0, 1.10, 0.02), v3(0.155, 0.19, 0.17), 0.0)
-        (v3(-0.16, 1.07, 0.0), v3(0.03, 0.10, 0.05), 0.0), (v3(0.16, 1.07, 0.0), v3(0.03, 0.10, 0.05), 0.0)
-        (v3(0.0, 1.28, 0.0), v3(0.15, 0.08, 0.15), 0.0), (v3(0.0, 1.40, 0.0), v3(0.09, 0.16, 0.09), 0.0)
-        (v3(0.0, 1.07, 0.18), v3(0.03, 0.05, 0.04), 0.0)
-        // The arms.
-        (v3(-0.36, 0.62, 0.03), v3(0.085, 0.20, 0.09), -0.15), (v3(0.36, 0.62, 0.03), v3(0.085, 0.20, 0.09), 0.15)
-    ]
-    if guards {
-        let more: [(math.Vec3, math.Vec3, f32); 7] = [
-            (v3(-0.30, 0.24, 0.16), v3(0.16, 0.17, 0.30), 0.0), (v3(0.30, 0.34, 0.18), v3(0.15, 0.28, 0.20), 0.0), (v3(0.30, 0.12, 0.36), v3(0.13, 0.10, 0.18), 0.0)
-            (v3(0.36, 0.52, 0.24), v3(0.08, 0.08, 0.20), 0.0), (v3(0.36, 0.62, 0.42), v3(0.075, 0.46, 0.075), 0.0), (v3(0.36, 1.04, 0.42), v3(0.12, 0.13, 0.12), 0.0)
-            (v3(-0.30, 0.46, 0.22), v3(0.08, 0.08, 0.19), 0.0)
-        ]
-        for p in more { parts.push(p) }
-    } else {
-        let more: [(math.Vec3, math.Vec3, f32); 6] = [
-            (v3(-0.27, 0.24, 0.16), v3(0.27, 0.10, 0.15), 0.25), (v3(0.27, 0.24, 0.16), v3(0.27, 0.10, 0.15), -0.25), (v3(0.0, 0.27, 0.28), v3(0.26, 0.08, 0.11), 0.0)
-            (v3(-0.20, 0.44, 0.18), v3(0.17, 0.06, 0.07), 0.5), (v3(0.20, 0.44, 0.18), v3(0.17, 0.06, 0.07), -0.5), (v3(0.0, 0.38, 0.26), v3(0.12, 0.05, 0.08), 0.0)
-        ]
-        for p in more { parts.push(p) }
-    }
-    for (place, half, lean) in parts {
-        push_ball(mut b.m, b.at.add(at).add(turn.mul_vec3(place.scale(size))), half.scale(size), turn.mul(math.Quat.from_rotation_z(lean)), 0.10, place.x * 3.0 + place.y * 7.0, tint, 10)
-    }
-}
-
 /// A niche with someone in it, or a door, framed by posts, with Kala above.
 priv fn push_frame(mut b: Mason, side: u32, away: f32, half: f32, low: f32, high: f32) {
     let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
@@ -293,12 +259,11 @@ priv fn temple_mesh() -> engine_render.MeshData {
     lay_stairs(mut b, 0.95, TERRACE, CELL, BODY_FRONT, BODY_FRONT + 1.1)
     push_frame(mut b, 0, BODY_FRONT, DOOR_HALF, CELL, 5.25)
     for side in 1..4u32 {
-        let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
         push_frame(mut b, side, wall.half + wall.out, 0.62, 3.7, 5.35)
-        push_statue(mut b, turn.mul_vec3(v3(0.0, 3.72, wall.half + wall.out - 0.34)), turn, 0.92, false)
     }
-    push_stone(mut b.m, v3(0.0, CELL + 0.2, -0.35), UPRIGHT, v3(0.68, 0.22, 0.5), 0.04, 0.02, grey(0.9), true)
-    push_statue(mut b, v3(0.0, CELL + 0.40, -0.35), math.Quat.IDENTITY, 1.05, false)
+    // An altar, and a stand for each flame.
+    push_stone(mut b.m, v3(0.0, CELL + 0.2, ALTAR), UPRIGHT, v3(0.68, 0.22, 0.52), 0.04, 0.02, grey(0.9), true)
+    for s in [-1.0f32, 1.0f32] { push_turned(mut b.m, v3(FLAME.x * s, CELL - 0.02, FLAME.z), v3(0.85, 1.95, 0.85), STAND, 24, 0, grey(1.0)) }
 
     // The roof: the same temple three times more, each time smaller, and the jewel on top.
     crown_ledge(mut b, wall.grown(0.34), y, 0.40, 0.0)
@@ -328,10 +293,15 @@ priv fn push_shrine(mut b: Mason) {
     push_jewel(mut b, v3(0.0, y - 0.03, 0.0), 0.5)
 }
 
+/// How high the guards kneel, where the altar in the cell is, and where the flame to its right burns.
+priv const GUARD_BASE: f32 = 0.80
+priv const ALTAR: f32 = -0.35
+priv const FLAME: math.Vec3 = math.Vec3 { x: 0.64, y: CELL + 1.03, z: 0.46 }
+priv const STAND: [(f32, f32); 12] = [(0.17, 0.0), (0.17, 0.05), (0.11, 0.08), (0.06, 0.13), (0.05, 0.30), (0.075, 0.36), (0.055, 0.40), (0.13, 0.46), (0.16, 0.53), (0.145, 0.53), (0.09, 0.50), (0.0, 0.49)]
 priv const SHRINES: [(math.Vec2, f32); 2] = [(math.Vec2 { x: -12.2, y: 9.2 }, 99.0), (math.Vec2 { x: 9.6, y: -9.4 }, 2.6)]
 priv const GUARDS: [math.Vec2; 2] = [math.Vec2 { x: -2.9, y: 11.4 }, math.Vec2 { x: 2.9, y: 11.4 }]
 
-/// The shrines, the guards, the path, and what has fallen off over a thousand years.
+/// The shrines, what the guards kneel on, the path, and what has fallen off over a thousand years.
 priv fn relics_mesh() -> engine_render.MeshData {
     let b = Mason { m: empty(), d: Dice { n: 90_000 }, at: math.Vec3.ZERO, lost: 0.03, ruined: 99.0 }
     for (at, ruined) in SHRINES {
@@ -341,11 +311,14 @@ priv fn relics_mesh() -> engine_render.MeshData {
     }
     b.at = math.Vec3.ZERO
     b.ruined = 99.0
+    // What the guards kneel on: a small terrace with mouldings of its own.
+    b.lost = 0.0
     for at in GUARDS {
-        let y = ground(at)
-        push_stone(mut b.m, v3(at.x, y + 0.18, at.y), UPRIGHT, v3(0.72, 0.34, 0.66), 0.05, 0.02, grey(0.9), true)
-        push_statue(mut b, v3(at.x, y + 0.50, at.y), math.Quat.from_rotation_y(-at.x * 0.06), 1.25, true)
+        b.at = v3(at.x, ground(at), at.y)
+        let _ = lay_level(mut b, Plan { half: 0.64, wide: 0.30, out: 0.03 }, GUARD_BASE - 0.91, 0.13, [0.22, 0.14, 0.02, 0.0, 0.0, 0.06, 0.15], [])
+        fill(mut b, v3(-0.68, -0.05, -0.68), v3(0.68, GUARD_BASE - 0.01, 0.68))
     }
+    b.at = math.Vec3.ZERO
     // Flat stones along the path, where they are not lost.
     for line in [PATH.to_vec(), WAY_OUT.to_vec()] {
         for i in 1..line.len() {

@@ -15,7 +15,8 @@ void main() {
     vec3 albedo = texture(u_albedo, x).rgb * share.x + texture(u_albedo, y).rgb * share.y + texture(u_albedo, z).rgb * share.z;
     vec3 data = texture(u_data, x).rgb * share.x + texture(u_data, y).rgb * share.y + texture(u_data, z).rgb * share.z;
     vec2 nx = slopes(x), ny = slopes(y), nz = slopes(z);
-    vec3 normal = flat_normal + 0.7 * (share.x * vec3(0.0, nx.y, nx.x) + share.y * vec3(ny.x, 0.0, ny.y) + share.z * vec3(nz, 0.0));
+    // Where the pictures are smaller, so are the pits in them.
+    vec3 normal = flat_normal + 0.7 * min(1.0, 0.8 / object.emissive.x) * (share.x * vec3(0.0, nx.y, nx.x) + share.y * vec3(ny.x, 0.0, ny.y) + share.z * vec3(nz, 0.0));
 
     // Moss grows on what faces up, near the ground, and in patches and pits.
     float broad = texture(u_data, v_world.xz * 0.06 + v_world.y * vec2(0.031, 0.047)).b;
