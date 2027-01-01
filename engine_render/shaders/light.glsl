@@ -51,3 +51,29 @@ float lit_share(sampler2DArrayShadow maps, int layer, vec3 at) {
             lit += texture(maps, vec4(p.xy + vec2(x, y) * texel, layer, p.z));
     return lit / 9.0;
 }
+
+// A lamp's strength at the end of `to_lamp`, a unit vector, `d2` being its squared distance: by its
+// range and beam, and not yet over `d2`.
+float lamp_strength(Lamp lamp, vec3 to_lamp, float d2) {
+    float reach = d2 / (lamp.range * lamp.range);
+    float cone = clamp(dot(-to_lamp, lamp.direction) * lamp.cone_scale + lamp.cone_offset, 0.0, 1.0);
+    return max(1.0 - reach * reach, 0.0) * cone * cone;
+}
+
+// Whether the sun reaches the point `at` in the air. `sunlight` in `pbr.frag` is for surfaces.
+float sun_reaches(vec3 at) {
+    for (int i = 0; i < shadows.cascades; i++) {
+        vec3 p = (shadows.sun[i] * vec4(at, 1.0)).xyz;
+        if (max(max(abs(p.x), abs(p.y)), abs(p.z)) < 0.995) return texture(u_sun_shadow, vec4(p.xy * 0.5 + 0.5, i, p.z * 0.5 + 0.5));
+    }
+    return 1.0;
+}
+
+// Whether a lamp does, past the things in its maps.
+float lamp_reaches(Lamp lamp, vec3 at) {
+    if (lamp.map < 0 || lamp.map >= shadows.lamp_maps) return 1.0;
+    int map = lamp.map + (lamp.cone_scale == 0.0 ? facing_map(at - lamp.position) : 0);
+    vec4 p = shadows.lamps[map] * vec4(at, 1.0);
+    vec3 q = p.xyz / p.w * 0.5 + 0.5;
+    return texture(u_lamp_shadows, vec4(q.xy, map, q.z));
+}

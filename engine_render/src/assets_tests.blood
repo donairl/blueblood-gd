@@ -18,7 +18,7 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
 }
 
 test "uniform blocks have the layout the shaders declare" {
-    assert std.mem.size_of<FrameParams>() == 112
+    assert std.mem.size_of<FrameParams>() == 144
     assert std.mem.size_of<ObjectParams>() == 96
     assert std.mem.size_of<ShadowParams>() == 1312
     assert std.mem.size_of<LampList>() == 1040
@@ -166,5 +166,33 @@ test "included files are put in once, with their own line numbers" {
         let (again, rest): (Vec<str>, str) = ([], "")
         let missing = try { include("/glsl/main.frag", mut again, mut rest)?; "" } catch { std.sys.IoError { path, .. } => path, _ => ? }
         assert missing == "/glsl/none.glsl"
+    }
+}
+
+test "the first fog reaches the shaders, as thick as it says where its entity is" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let w = engine_ecs.World.new(3)
+        let camera = w.spawn(engine_ecs.Transform {})?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        let hill = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(1.0, 2.0, 3.0) })?
+        let mist = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 0.5, 0.0) })?
+        w.set_parent(mist, .Some(hill))?
+        let fog = engine_ecs.Fog { density: engine_ecs.Reach(0.25), fade: engine_ecs.Distance(3.0), color: RED, forward: engine_ecs.Turn(-0.5) }
+        let scene = engine_core.Scene.new()
+        for there in [false, true, false] {
+            if there { w.set_fog(mist, fog)? }
+            scene.place(w, 1.0)
+            Renderer.begin_frame(math.Vec3.ZERO)
+            let _ = a.draw(w, mut scene, 1.0)
+            let .Some(f) = HeadlessStats.frame() else { assert false; return }
+            if there {
+                assert f.fog_density == 0.25 && f.fog_base == 2.5 && f.fog_fade == 3.0 && f.fog_color == RED && f.fog_forward == -0.5
+                w.despawn(mist)?
+            } else {
+                assert f.fog_density == 0.0
+            }
+        }
     }
 }

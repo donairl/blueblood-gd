@@ -92,7 +92,9 @@ pub fn Gallery.new(mut assets: engine_render.Assets) -> Gallery needs { engine_r
     let aim = math.Vec3.new(0.0, 0.5, 0.0).sub(place).normalize_or_zero()
     let spot = world.spawn(engine_ecs.Transform { translation: place, rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, -1.0), aim) })?
     let beam = engine_ecs.Beam.Spot { inner: engine_ecs.ConeAngle(0.25), outer: engine_ecs.ConeAngle(0.34) }
-    world.set_lamp(spot, engine_ecs.Lamp { color: math.Vec3.new(16.0, 22.0, 34.0), beam, range: engine_ecs.Distance(15.0) })?
+    world.set_lamp(spot, engine_ecs.Lamp { color: math.Vec3.new(48.0, 66.0, 102.0), beam, range: engine_ecs.Distance(15.0) })?
+    let fog = world.spawn(engine_ecs.Transform {})?
+    world.set_fog(fog, engine_ecs.Fog { density: engine_ecs.Reach(0.045), fade: engine_ecs.Distance(4.0), forward: engine_ecs.Turn(0.2) })?
     Gallery { world, crate, carousel, ticks: 0 }
 }
 

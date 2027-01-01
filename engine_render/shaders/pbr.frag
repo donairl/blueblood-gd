@@ -6,6 +6,7 @@
 #include "frame.glsl"
 #include "object.glsl"
 #include "light.glsl"
+#include "fog.glsl"
 
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_color;
@@ -134,12 +135,8 @@ float openness(vec3 flat_normal) {
 
     vec3 across = normalize(abs(flat_normal.y) > 0.9 ? cross(vec3(1.0, 0.0, 0.0), flat_normal) : cross(vec3(0.0, 1.0, 0.0), flat_normal));
     vec3 up = cross(flat_normal, across);
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    ivec2 corner = pixel & 1;
-    int first = corner.x + 2 * corner.y;
-    // Each block turns its rays by its own angle, which makes grain of what would be visible edges
-    // (interleaved gradient noise, Jimenez 2014).
-    float turn = 6.2831853 * fract(52.9829189 * fract(dot(vec2(pixel >> 1), vec2(0.06711056, 0.00583715))));
+    int first = block_corner();
+    float turn = 6.2831853 * block_noise();
     float open = 0.0;
     for (int i = first; i < RAYS; i += 4) {
         // Towards where a diffuse surface gets its light from, on a golden-angle spiral.
@@ -155,10 +152,7 @@ float openness(vec3 flat_normal) {
         }
         open += clear;
     }
-    open /= float(RAYS / 4);
-    open += dFdxFine(open) * (0.5 - float(corner.x));
-    open += dFdyFine(open) * (0.5 - float(corner.y));
-    return open;
+    return block_share(vec3(open / float(RAYS / 4))).x;
 }
 
 // What a white diffuse surface facing `n` reflects of the environment.
@@ -208,12 +202,11 @@ void main() {
         vec3 to_lamp = lamps[i].position - v_world;
         float d2 = max(dot(to_lamp, to_lamp), 1e-4);
         vec3 l = to_lamp / sqrt(d2);
-        float reach = d2 / (lamps[i].range * lamps[i].range);
-        float cone = clamp(dot(-l, lamps[i].direction) * lamps[i].cone_scale + lamps[i].cone_offset, 0.0, 1.0);
-        float strength = max(1.0 - reach * reach, 0.0) / d2 * cone * cone;
+        float strength = lamp_strength(lamps[i], l, d2) / d2;
         if (strength == 0.0 || dot(s.normal, l) <= 0.0) continue;
         color += reflected(s, l) * lamps[i].color * strength * lamplight(lamps[i], flat_normal);
     }
+    color = fogged(color, v_world - frame.eye);
     // The picture cannot hold more than 65504, and bloom would spread an overflow all over it.
     out_color = vec4(min(color, vec3(60000.0)), 1.0);
 }

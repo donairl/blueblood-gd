@@ -163,6 +163,11 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         exposure: view.exposure
         eye: view.lens.eye.translation
         bloom: view.bloom
+        fog_color: view.fog.color
+        fog_density: view.fog.density
+        fog_base: view.fog_base
+        fog_fade: view.fog.fade
+        fog_forward: view.fog.forward
     })
     Renderer.set_lamps(list_lamps(scene.find_lamps(w, view)))
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)

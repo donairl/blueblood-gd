@@ -144,6 +144,13 @@ pub struct FrameParams {
     pub eye: math.Vec3
     /// The share of the light that spreads over the picture.
     pub bloom: f32 = 0.0
+    /// The fog, as in `engine_ecs.Fog`: a density of 0 means there is none.
+    pub fog_color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub fog_density: f32 = 0.0
+    pub fog_base: f32 = 0.0
+    pub fog_fade: f32 = 1.0
+    pub fog_forward: f32 = 0.0
+    pub pad: f32 = 0.0
 }
 
 /// What differs between objects. The layout is the `Object` uniform block's (std140).

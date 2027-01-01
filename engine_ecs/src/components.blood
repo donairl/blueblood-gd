@@ -63,6 +63,22 @@ pub struct Lamp {
     pub shadows: bool = true
 }
 
+/// How a medium turns light: 0 sends it every way alike, towards 1 mostly straight on, and towards -1
+/// mostly back.
+pub type Turn = f32 where self > -1.0 && self < 1.0
+
+/// Fog over the whole world, which shows the beams of lights.
+@derive(Copy, Eq)
+pub struct Fog {
+    /// How much of the light it takes per unit of distance, at its entity's height.
+    pub density: Reach
+    /// Every time this much higher, it is thinner by a factor of e.
+    pub fade: Distance = 10.0
+    /// The share of that light it scatters, in linear RGB. The rest is lost.
+    pub color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub forward: Turn = 0.0
+}
+
 /// Vertical field of view in radians.
 pub type FovY = f32 where self > 0.0 && self < 3.1
 

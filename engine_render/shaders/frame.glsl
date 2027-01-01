@@ -8,4 +8,9 @@ layout(std140, binding = 0) uniform Frame {
     float exposure;
     vec3 eye;
     float bloom; // the share of the light that spreads over the picture
+    vec3 fog_color; // the share of the light it takes that it scatters
+    float fog_density; // how much it takes per unit of distance at a height of fog_base, or 0
+    float fog_base;
+    float fog_fade;
+    float fog_forward; // from -1, all back where it came from, to 1, all straight on
 } frame;

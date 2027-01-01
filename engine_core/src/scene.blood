@@ -14,6 +14,9 @@ pub struct View {
     /// Unit vector towards the light, in world space.
     pub to_light: math.Vec3
     pub light: engine_ecs.Light
+    pub fog: engine_ecs.Fog
+    /// Where the fog is as dense as it says.
+    pub fog_base: f32
 }
 
 /// Most lamps that can light one view.
@@ -126,11 +129,17 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
         bloom: cam.bloom
         to_light: math.Vec3.new(0.0, 1.0, 0.0)
         light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
+        fog: engine_ecs.Fog { density: engine_ecs.Reach(0.0) }
+        fog_base: 0.0
     }
     if w.lights().len() > 0 {
         view.light = w.lights().items()[0]
         let from = s.world_of(w, w.lights().owners()[0]) ?? math.Transform.IDENTITY
         view.to_light = from.z_axis.normalize_or_zero()
+    }
+    if w.fogs().len() > 0 {
+        view.fog = w.fogs().items()[0]
+        view.fog_base = (s.world_of(w, w.fogs().owners()[0]) ?? math.Transform.IDENTITY).translation.y
     }
     .Some(view)
 }
