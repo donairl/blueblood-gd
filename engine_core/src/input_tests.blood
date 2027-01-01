@@ -1,0 +1,146 @@
+namespace engine_core
+
+priv fn down(button: Button) -> InputEvent { .Down { button } }
+
+priv fn up(button: Button) -> InputEvent { .Up { button } }
+
+test "a press is seen in exactly one step, however many steps a frame has" {
+    // Frames of 4 ms, then of 60 ms, with steps of 10 ms.
+    let quick: Vec<Vec<InputEvent>> = [[down(Button.SPACE)].to_vec(), [], [], [], [up(Button.SPACE)].to_vec(), [], []].to_vec()
+    let slow: Vec<Vec<InputEvent>> = [[down(Button.SPACE)].to_vec(), [up(Button.SPACE)].to_vec(), []].to_vec()
+    for (frames, ms) in [(quick, 4i64), (slow, 60i64)] {
+        provide { std.sys.Clock.Test, Input.Script(frames.clone()) } {
+            let game = GameLoop.start(100)
+            let (pressed, released, held, steps) = (0u32, 0u32, 0u32, 0u32)
+            std.sys.Clock.Test.advance(std.time.millis(ms))
+            while game.next() is .Some(frame) {
+                for _ in 0..frame.steps {
+                    game.input.begin_step()
+                    steps += 1
+                    if game.input.pressed(Button.SPACE) { pressed += 1 }
+                    if game.input.released(Button.SPACE) { released += 1 }
+                    if game.input.held(Button.SPACE) { held += 1 }
+                }
+                std.sys.Clock.Test.advance(std.time.millis(ms))
+            }
+            assert pressed == 1 && released == 1 && held >= 1 && held < steps
+        }
+    }
+}
+
+test "a tap between two steps still counts, and two taps count twice" {
+    let c = Controls {}
+    let (a, b) = (Button.MOUSE_LEFT, Button.W)
+    assert take_events(mut c, [down(a), up(a), down(a), up(a), down(b)])
+    c.begin_step()
+    assert c.pressed(a) && c.held(a) && c.released(a) && !c.held(b)
+    c.begin_step()
+    assert c.pressed(a) && c.held(a) && c.released(a) && c.pressed(b) && c.any_pressed() == .Some(a)
+    c.begin_step()
+    assert !c.pressed(a) && !c.held(a) && !c.released(a) && !c.pressed(b) && c.held(b) && c.any_pressed() is .None
+}
+
+test "a key that repeats is one press, and losing the window lets go" {
+    let c = Controls {}
+    let w = Button.W
+    let _ = take_events(mut c, [down(w), down(w)])
+    c.begin_step()
+    assert c.pressed(w)
+    let _ = take_events(mut c, [down(w)])
+    c.begin_step()
+    assert !c.pressed(w) && c.held(w)
+    let _ = take_events(mut c, [InputEvent.Unfocused])
+    c.begin_step()
+    assert c.released(w) && !c.held(w)
+    // Its key going up is no news any more.
+    let _ = take_events(mut c, [up(w)])
+    c.begin_step()
+    assert !c.released(w)
+}
+
+test "the mouse's way is for the frame and the wheel for the step" {
+    let c = Controls {}
+    let _ = take_events(mut c, [InputEvent.Moved { by: math.Vec2.new(3.0, -1.0) }, InputEvent.Scrolled { by: 1.0 }, InputEvent.Moved { by: math.Vec2.new(2.0, 5.0) }])
+    assert c.moved == math.Vec2.new(5.0, 4.0) && c.scrolled == 0.0
+    let _ = take_events(mut c, [InputEvent.Scrolled { by: 2.0 }])
+    assert c.moved == math.Vec2.new(0.0, 0.0)
+    c.begin_step()
+    assert c.scrolled == 3.0
+    c.begin_step()
+    assert c.scrolled == 0.0
+}
+
+test "closing the window always ends the game, and Escape unless the game wants it" {
+    let c = Controls {}
+    assert !take_events(mut c, [down(Button.ESCAPE)]) && !take_events(mut c, [InputEvent.Quit])
+    c.escape_quits = false
+    assert take_events(mut c, [down(Button.ESCAPE)]) && !take_events(mut c, [InputEvent.Quit])
+    c.begin_step()
+    assert c.pressed(Button.ESCAPE)
+}
+
+test "no press is lost or invented, whatever the frames are like" (seed: u64, mut t: std.Tape) {
+    let c = Controls {}
+    let buttons = [Button.A, Button.MOUSE_LEFT]
+    let (truth, pressed, seen) = ([false, false], 0u32, 0u32)
+    for _ in 0..30 {
+        let events: Vec<InputEvent> = []
+        for _ in 0..t.pick(4) {
+            let i = t.pick(2)
+            truth[i] = !truth[i]
+            if truth[i] { pressed += 1 }
+            events.push(if truth[i] { down(buttons[i]) } else { up(buttons[i]) })
+        }
+        let _ = take_events(mut c, events)
+        for _ in 0..t.pick(3) {
+            c.begin_step()
+            for b in buttons { if c.pressed(b) { seen += 1 } }
+        }
+    }
+    for _ in 0..120 {
+        c.begin_step()
+        for b in buttons { if c.pressed(b) { seen += 1 } }
+    }
+    assert seen == pressed
+    for i in 0..2u64 { assert c.held(buttons[i]) == truth[i] }
+}
+
+@derive(Copy, Eq)
+priv enum Action { Left, Right, Jump }
+
+priv fn keys() -> Bindings<Action> {
+    Bindings { all: [
+        Binding { action: Action.Left, button: Button.A }
+        Binding { action: Action.Left, button: Button.LEFT }
+        Binding { action: Action.Right, button: Button.D }
+        Binding { action: Action.Jump, button: Button.SPACE }
+    ].to_vec() }
+}
+
+test "actions follow their buttons" {
+    let (c, k) = (Controls {}, keys())
+    let _ = take_events(mut c, [down(Button.LEFT), down(Button.SPACE)])
+    c.begin_step()
+    assert k.pressed(c, .Left) && k.held(c, .Left) && k.pressed(c, .Jump) && !k.held(c, .Right)
+    assert k.axis(c, .Left, .Right) == -1.0
+    let _ = take_events(mut c, [down(Button.D), up(Button.SPACE)])
+    c.begin_step()
+    assert k.axis(c, .Left, .Right) == 0.0 && k.released(c, .Jump) && !k.pressed(c, .Left)
+    let _ = take_events(mut c, [up(Button.LEFT)])
+    c.begin_step()
+    assert k.axis(c, .Left, .Right) == 1.0
+}
+
+test "a new button replaces the old ones, but never takes another action's or Escape" {
+    let (c, k) = (Controls {}, keys())
+    assert !k.rebind(.Left, Button.SPACE) && !k.rebind(.Left, Button.ESCAPE) && k.all.len() == 4
+    assert k.action_of(Button.SPACE) is .Some(.Jump) && k.action_of(Button.Q) is .None
+    // Its own button, and one that is free.
+    assert k.rebind(.Jump, Button.SPACE) && k.rebind(.Left, Button.Q) && k.all.len() == 3
+    let _ = take_events(mut c, [down(Button.A), down(Button.LEFT)])
+    c.begin_step()
+    assert !k.held(c, .Left)
+    let _ = take_events(mut c, [down(Button.Q)])
+    c.begin_step()
+    assert k.held(c, .Left) && k.action_of(Button.A) is .None
+}

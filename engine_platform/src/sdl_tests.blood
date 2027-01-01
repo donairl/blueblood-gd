@@ -1,0 +1,27 @@
+namespace engine_platform
+
+// The numbers below are where SDL 3's own headers put these fields.
+
+/// An event of this kind with 32 bits `bits` at byte `at`.
+priv fn event_with(kind: u64, parts: [(u64, u64)]) -> Vec<u64> {
+    let e: Vec<u64> = Vec.filled(EVENT_WORDS, 0u64)
+    e[0] = kind
+    for (at, bits) in parts { e[at / 8] = e[at / 8] | bits << (at % 8 * 8) }
+    e
+}
+
+test "SDL's events are read from the right places" {
+    let w = engine_core.Button.W
+    assert read_event(event_with(0x300, [(24u64, 26u64), (36u64, 1u64)])) == .Some(engine_core.InputEvent.Down { button: w })
+    assert read_event(event_with(0x301, [(24u64, 26u64)])) == .Some(engine_core.InputEvent.Up { button: w })
+    // A held key that repeats itself.
+    assert read_event(event_with(0x300, [(24u64, 26u64), (36u64, 1u64), (37u64, 1u64)])) is .None
+    assert read_event(event_with(0x401, [(24u64, 1u64), (25u64, 1u64), (26u64, 2u64)])) == .Some(engine_core.InputEvent.Down { button: engine_core.Button.MOUSE_LEFT })
+    assert read_event(event_with(0x402, [(24u64, 3u64), (26u64, 1u64)])) == .Some(engine_core.InputEvent.Up { button: engine_core.Button.MOUSE_RIGHT })
+    let (x, y) = ((2.5f32).to_bits().to_u64(), (-7.0f32).to_bits().to_u64())
+    assert read_event(event_with(0x400, [(28u64, 9u64), (32u64, 9u64), (36u64, x), (40u64, y)])) == .Some(engine_core.InputEvent.Moved { by: math.Vec2.new(2.5, -7.0) })
+    assert read_event(event_with(0x403, [(24u64, x), (28u64, y)])) == .Some(engine_core.InputEvent.Scrolled { by: -7.0 })
+    assert read_event(event_with(0x20f, [])) is .Some(.Unfocused)
+    assert read_event(event_with(0x100, [])) is .Some(.Quit)
+    assert read_event(event_with(0x404, [])) is .None
+}

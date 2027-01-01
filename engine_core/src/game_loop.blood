@@ -21,24 +21,33 @@ pub struct Frame { pub steps: u32, pub alpha: f32 }
 /// refresh rate:
 ///
 ///     while game.next() is .Some(frame) {
-///         for _ in 0..frame.steps { .. }
+///         for _ in 0..frame.steps {
+///             game.input.begin_step()
+///             ..
+///         }
 ///         draw(frame.alpha)
 ///     }
-pub struct GameLoop { priv step_ns: u64, priv last_ns: u64, priv owed_ns: u64 }
+pub struct GameLoop {
+    /// What the player does.
+    pub input: Controls
+    priv step_ns: u64
+    priv last_ns: u64
+    priv owed_ns: u64
+}
 
 pub fn GameLoop.start(rate: Hz) -> GameLoop needs { std.sys.Clock } {
     let hz = rate.to_u64()
-    GameLoop { step_ns: (1_000_000_000 + hz / 2) / hz, last_ns: std.sys.Clock.now(), owed_ns: 0 }
+    GameLoop { input: Controls {}, step_ns: (1_000_000_000 + hz / 2) / hz, last_ns: std.sys.Clock.now(), owed_ns: 0 }
 }
 
 /// The length of one step.
 pub fn GameLoop.step_ns(g: GameLoop) -> u64 { g.step_ns }
 
-/// The next frame, or `.None` once `Input` asks to quit. Sleeps if the last one was very short.
+/// The next frame, or `.None` once the player closes the window or presses Escape. Sleeps if the last one was very short.
 pub fn GameLoop.next(mut g: GameLoop) -> Option<Frame> needs { Input, std.sys.Clock } {
     let spent = std.sys.Clock.now() - g.last_ns
     if spent < MIN_FRAME_NS { std.sys.Clock.sleep(std.time.nanos(MIN_FRAME_NS - spent)) }
-    if Input.poll().quit { return .None }
+    if !take_events(mut g.input, Input.poll()) { return .None }
     let now = std.sys.Clock.now()
     let owed = g.owed_ns + (now - g.last_ns)
     g.last_ns = now

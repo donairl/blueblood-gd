@@ -1,23 +1,184 @@
 namespace engine_core
 
+/// A key or a mouse button. A key is a place on the keyboard, named after what is printed there on
+/// a US one, so `W`, `A`, `S` and `D` lie together on every keyboard.
 @derive(Copy, Eq, Show)
-pub struct InputState { pub quit: bool = false }
-
-/// Host input, sampled once per frame.
-pub service Input {
-    fn poll() -> InputState;
+pub struct Button {
+    /// For a key its number in the USB keyboard table, and for a mouse button 512 more than its own.
+    /// This is what to write in a settings file.
+    pub code: u16
 }
 
+pub const Button.A: Button = Button { code: 4 }
+pub const Button.B: Button = Button { code: 5 }
+pub const Button.C: Button = Button { code: 6 }
+pub const Button.D: Button = Button { code: 7 }
+pub const Button.E: Button = Button { code: 8 }
+pub const Button.F: Button = Button { code: 9 }
+pub const Button.G: Button = Button { code: 10 }
+pub const Button.H: Button = Button { code: 11 }
+pub const Button.I: Button = Button { code: 12 }
+pub const Button.J: Button = Button { code: 13 }
+pub const Button.K: Button = Button { code: 14 }
+pub const Button.L: Button = Button { code: 15 }
+pub const Button.M: Button = Button { code: 16 }
+pub const Button.N: Button = Button { code: 17 }
+pub const Button.O: Button = Button { code: 18 }
+pub const Button.P: Button = Button { code: 19 }
+pub const Button.Q: Button = Button { code: 20 }
+pub const Button.R: Button = Button { code: 21 }
+pub const Button.S: Button = Button { code: 22 }
+pub const Button.T: Button = Button { code: 23 }
+pub const Button.U: Button = Button { code: 24 }
+pub const Button.V: Button = Button { code: 25 }
+pub const Button.W: Button = Button { code: 26 }
+pub const Button.X: Button = Button { code: 27 }
+pub const Button.Y: Button = Button { code: 28 }
+pub const Button.Z: Button = Button { code: 29 }
+pub const Button.ONE: Button = Button { code: 30 }
+pub const Button.TWO: Button = Button { code: 31 }
+pub const Button.THREE: Button = Button { code: 32 }
+pub const Button.FOUR: Button = Button { code: 33 }
+pub const Button.FIVE: Button = Button { code: 34 }
+pub const Button.ENTER: Button = Button { code: 40 }
+pub const Button.ESCAPE: Button = Button { code: 41 }
+pub const Button.TAB: Button = Button { code: 43 }
+pub const Button.SPACE: Button = Button { code: 44 }
+pub const Button.RIGHT: Button = Button { code: 79 }
+pub const Button.LEFT: Button = Button { code: 80 }
+pub const Button.DOWN: Button = Button { code: 81 }
+pub const Button.UP: Button = Button { code: 82 }
+pub const Button.CTRL: Button = Button { code: 224 }
+pub const Button.SHIFT: Button = Button { code: 225 }
+pub const Button.ALT: Button = Button { code: 226 }
+pub const Button.MOUSE_LEFT: Button = Button { code: 513 }
+pub const Button.MOUSE_MIDDLE: Button = Button { code: 514 }
+pub const Button.MOUSE_RIGHT: Button = Button { code: 515 }
+
+/// One thing the player did.
+@derive(Copy, Eq)
+pub enum InputEvent {
+    Down { button: Button }
+    Up { button: Button }
+    /// The mouse moved this far, to the right and down.
+    Moved { by: math.Vec2 }
+    /// The wheel turned this many notches away from the player.
+    Scrolled { by: f32 }
+    /// Another window has the keyboard now, so this one will not hear of keys that go up.
+    Unfocused
+    /// The window was closed.
+    Quit
+}
+
+/// The player. `GameLoop` asks once per frame and keeps the answer in its `input`.
+pub service Input {
+    /// What happened since the last call, oldest first.
+    fn poll() -> Vec<InputEvent>;
+    /// Hides the cursor and keeps it in the window, so the mouse can turn a camera without end, or
+    /// gives it back. Returns false if the system refuses.
+    fn lock_mouse(locked: bool) -> bool;
+}
+
+/// What the player holds, and has just pressed or let go.
+///
+/// Buttons belong to the fixed step: call `begin_step` before each, and every press is seen in
+/// exactly one step, whatever the frame rate. The mouse's way belongs to the frame, as a camera that
+/// waits for a step feels late.
+pub struct Controls {
+    /// How far the mouse moved since the last frame, to the right and down.
+    pub moved: math.Vec2 = math.Vec2 {}
+    /// How many notches the wheel turned since the last step, away from the player.
+    pub scrolled: f32 = 0.0
+    /// Whether Escape ends the game. Turn it off while Escape has to do something else.
+    pub escape_quits: bool = true
+    /// What no step has seen yet.
+    priv waiting: Vec<InputEvent> = []
+    priv down: Vec<Button> = []
+    priv pressed: Vec<Button> = []
+    priv released: Vec<Button> = []
+}
+
+/// Takes in one frame's events. Returns false if the player wants to leave.
+priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
+    c.moved = math.Vec2 {}
+    for e in events {
+        match e {
+            .Quit => { return false }
+            .Moved { by } => { c.moved = c.moved.add(by) }
+            _ => {
+                if c.escape_quits && e == (InputEvent.Down { button: Button.ESCAPE }) { return false }
+                c.waiting.push(e)
+            }
+        }
+    }
+    true
+}
+
+/// Starts a fixed step: what the player did since the last one is now to be read.
+pub fn Controls.begin_step(mut c: Controls) {
+    c.pressed.clear()
+    c.released.clear()
+    c.scrolled = 0.0
+    let later: Vec<InputEvent> = []
+    for e in std.mem.take(mut c.waiting) {
+        // A second press of a button waits for the next step, and so does all that follows it.
+        let again = if e is .Down { button } { c.pressed.contains(button) && !c.down.contains(button) } else { false }
+        if again || !later.is_empty() {
+            later.push(e)
+            continue
+        }
+        match e {
+            // A key that stays down may report itself again.
+            .Down { button } => {
+                if !c.down.contains(button) {
+                    c.down.push(button)
+                    c.pressed.push(button)
+                }
+            }
+            .Up { button } => {
+                if c.down.contains(button) { c.released.push(button) }
+                c.down.retain { b => b != button }
+            }
+            .Unfocused => { c.released.append_move(std.mem.take(mut c.down)) }
+            .Scrolled { by } => { c.scrolled += by }
+            .Moved { .. } | .Quit => {}
+        }
+    }
+    c.waiting = move later
+}
+
+/// Whether `b` is down in this step. One that went down and up again between two steps counts once.
+pub fn Controls.held(c: Controls, b: Button) -> bool { c.down.contains(b) || c.pressed.contains(b) }
+
+/// Whether `b` went down in this step.
+pub fn Controls.pressed(c: Controls, b: Button) -> bool { c.pressed.contains(b) }
+
+/// Whether `b` was let go in this step.
+pub fn Controls.released(c: Controls, b: Button) -> bool { c.released.contains(b) }
+
+/// Any button that went down in this step, for a screen that asks for a new one.
+pub fn Controls.any_pressed(c: Controls) -> Option<Button> { c.pressed.get_cloned(0) }
+
 priv fn new_counter() -> std.sync.Shared<std.sync.Mutex<u64>> { std.sync.Shared.new_mutex(0u64) }
+
+priv fn count(polls: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
+    polls.with_mutex { mut p =>
+        p += 1
+        p
+    }
+}
 
 /// Test input: asks to quit on poll number `frames + 1`, so a loop draws exactly `frames` frames.
 pub layer Input.QuitAfter(frames: u64): Input {
     let polls: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
-    fn poll() -> InputState {
-        let n = polls.with_mutex { mut p =>
-            p += 1
-            p
-        }
-        InputState { quit: n > frames }
-    }
+    fn poll() -> Vec<InputEvent> { if count(polls) > frames { [InputEvent.Quit].to_vec() } else { [] } }
+    fn lock_mouse(locked: bool) -> bool { true }
+}
+
+/// Test input: a player who does `frames[0]` in the first frame, `frames[1]` in the second, and so
+/// on, and then quits.
+pub layer Input.Script(frames: Vec<Vec<InputEvent>>): Input {
+    let polls: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
+    fn poll() -> Vec<InputEvent> { frames.get(count(polls) - 1) ?? [InputEvent.Quit].to_vec() }
+    fn lock_mouse(locked: bool) -> bool { true }
 }

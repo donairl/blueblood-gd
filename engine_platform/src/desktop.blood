@@ -10,7 +10,8 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
     let common: Common = create_common()?
     defer destroy_common(common)
 
-    fn poll() -> engine_core.InputState { poll_input() }
+    fn poll() -> Vec<engine_core.InputEvent> { poll_input() }
+    fn lock_mouse(locked: bool) -> bool { Sdl.set_relative_mouse_mode(win.ptr, locked) }
 
     fn create_mesh(vertices: [f32], indices: [u32]) -> engine_render.Mesh fails { engine_render.RenderError } {
         upload_mesh(vertices, indices)?

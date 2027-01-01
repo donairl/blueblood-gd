@@ -30,12 +30,13 @@ test "each frame is twelve shadow passes, one offscreen pass and one to the wind
 
 /// Input that resizes the window before every frame, then quits.
 priv layer Resizing(frames: u64): engine_core.Input needs { engine_render.HeadlessStats } {
-    fn poll() -> engine_core.InputState {
+    fn poll() -> Vec<engine_core.InputEvent> {
         let done = engine_render.HeadlessStats.stats().presents
         let side = engine_render.Extent((100 + done).to_u32())
         engine_render.HeadlessStats.resize(engine_render.Size { width: side, height: side })
-        engine_core.InputState { quit: done >= frames }
+        if done >= frames { [engine_core.InputEvent.Quit].to_vec() } else { [] }
     }
+    fn lock_mouse(locked: bool) -> bool { true }
 }
 
 test "resizing replaces the target without leaking, even when that fails" {

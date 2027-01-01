@@ -20,6 +20,7 @@ pub extern service Sdl {
     fn destroy_window(w: WindowPtr) = "SDL_DestroyWindow"
     fn window_size_in_pixels(w: WindowPtr, mut width: i32, mut height: i32) -> bool = "SDL_GetWindowSizeInPixels"
     fn poll_event(@ptr mut event: [u64]) -> bool = "SDL_PollEvent"
+    fn set_relative_mouse_mode(w: WindowPtr, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
     fn gl_set_attribute(attr: i32, value: i32) -> bool = "SDL_GL_SetAttribute"
     fn gl_create_context(w: WindowPtr) -> Option<ContextPtr> = "SDL_GL_CreateContext"
     fn gl_destroy_context(c: ContextPtr) -> bool = "SDL_GL_DestroyContext"
@@ -41,8 +42,13 @@ priv const GL_PROFILE_CORE: i32 = 1
 /// `sizeof(SDL_Event)` is 128 bytes, 8-aligned.
 priv const EVENT_WORDS: u64 = 16
 priv const EVENT_QUIT: u32 = 0x100
+priv const EVENT_FOCUS_LOST: u32 = 0x20f
 priv const EVENT_KEY_DOWN: u32 = 0x300
-priv const SCANCODE_ESCAPE: u32 = 41
+priv const EVENT_KEY_UP: u32 = 0x301
+priv const EVENT_MOUSE_MOTION: u32 = 0x400
+priv const EVENT_MOUSE_DOWN: u32 = 0x401
+priv const EVENT_MOUSE_UP: u32 = 0x402
+priv const EVENT_MOUSE_WHEEL: u32 = 0x403
 
 priv fn sdl_error(what: str) -> engine_render.RenderError needs { Sdl } {
     let detail = Sdl.get_error().to_str() ?? "no detail"
@@ -95,15 +101,36 @@ priv fn framebuffer_size(win: Window) -> engine_render.Size needs { Sdl } {
     }
 }
 
-/// Drains the event queue. Closing the window, Escape and SIGINT/SIGTERM all ask to quit.
-priv fn poll_input() -> engine_core.InputState needs { Sdl } {
+/// Empties the event queue. SIGINT and SIGTERM ask to quit, as closing the window does.
+priv fn poll_input() -> Vec<engine_core.InputEvent> needs { Sdl } {
     let event: Vec<u64> = Vec.filled(EVENT_WORDS, 0u64)
-    let quit = false
-    while Sdl.poll_event(mut event) {
-        let kind = (event[0] & 0xffff_ffff).to_u32()
-        // SDL_KeyboardEvent: u32 type, u32, u64, u32 windowID, u32 which, u32 scancode at byte 24.
-        let scancode = (event[3] & 0xffff_ffff).to_u32()
-        if kind == EVENT_QUIT || (kind == EVENT_KEY_DOWN && scancode == SCANCODE_ESCAPE) { quit = true }
+    let seen: Vec<engine_core.InputEvent> = []
+    while Sdl.poll_event(mut event) { if read_event(event) is .Some(e) { seen.push(e) } }
+    seen
+}
+
+/// Bits `at` and up of word `i`, and 32 of them. All events start with u32 type, u32, u64 time,
+/// u32 window and u32 device, and what is their own follows from word 3.
+priv fn half(event: [u64], i: u64, at: u64) -> u32 { (event[i] >> at & 0xffff_ffff).to_u32() }
+
+priv fn read_event(event: [u64]) -> Option<engine_core.InputEvent> {
+    match half(event, 0, 0) {
+        EVENT_QUIT => .Some(.Quit)
+        EVENT_FOCUS_LOST => .Some(.Unfocused)
+        // u32 scancode, u32 key, u16 modifiers, u16 raw, bool down, bool repeat.
+        EVENT_KEY_DOWN | EVENT_KEY_UP => {
+            let button = engine_core.Button { code: (half(event, 3, 0) & 511).to_u16() }
+            if event[4] >> 40 & 0xff != 0 { .None } else if event[4] >> 32 & 0xff != 0 { .Some(.Down { button }) } else { .Some(.Up { button }) }
+        }
+        // u32 buttons, f32 x, f32 y, f32 dx, f32 dy.
+        EVENT_MOUSE_MOTION => .Some(.Moved { by: math.Vec2.new(std.f32.from_bits(half(event, 4, 32)), std.f32.from_bits(half(event, 5, 0))) })
+        // u8 button, bool down.
+        EVENT_MOUSE_DOWN | EVENT_MOUSE_UP => {
+            let button = engine_core.Button { code: 512 + (event[3] & 0xff).to_u16() }
+            if event[3] >> 8 & 0xff != 0 { .Some(.Down { button }) } else { .Some(.Up { button }) }
+        }
+        // f32 x, f32 y.
+        EVENT_MOUSE_WHEEL => .Some(.Scrolled { by: std.f32.from_bits(half(event, 3, 32)) })
+        _ => .None
     }
-    engine_core.InputState { quit }
 }

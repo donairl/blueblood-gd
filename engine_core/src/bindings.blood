@@ -1,0 +1,48 @@
+namespace engine_core
+
+/// A button that does `action`.
+@derive(Copy)
+pub struct Binding<A> { pub action: A, pub button: Button }
+
+/// Which buttons do what. `A` is the game's own list of what a player can do:
+///
+///     enum Action { Left, Right, Jump }
+///     if keys.pressed(input, .Jump) { .. }
+///
+/// An action can have several buttons.
+pub struct Bindings<A> { pub all: Vec<Binding<A>> }
+
+/// Whether a button of `action` is down in this step.
+pub fn Bindings.held<A: std.Eq>(b: Bindings<A>, input: Controls, action: A) -> bool {
+    b.all.any { x => x.action == action && input.held(x.button) }
+}
+
+/// Whether a button of `action` went down in this step.
+pub fn Bindings.pressed<A: std.Eq>(b: Bindings<A>, input: Controls, action: A) -> bool {
+    b.all.any { x => x.action == action && input.pressed(x.button) }
+}
+
+/// Whether a button of `action` was let go in this step.
+pub fn Bindings.released<A: std.Eq>(b: Bindings<A>, input: Controls, action: A) -> bool {
+    b.all.any { x => x.action == action && input.released(x.button) }
+}
+
+/// 1 while `more` is held, -1 while `less` is, and 0 with both or neither.
+pub fn Bindings.axis<A: std.Eq>(b: Bindings<A>, input: Controls, less: A, more: A) -> f32 {
+    (if b.held(input, more) { 1.0 } else { 0.0 }) - (if b.held(input, less) { 1.0 } else { 0.0 })
+}
+
+/// What `button` does.
+pub fn Bindings.action_of<A: std.Clone>(b: Bindings<A>, button: Button) -> Option<A> {
+    for x in b.all { if x.button == button { return .Some(x.action.clone()) } }
+    .None
+}
+
+/// Makes `button` the only one that does `action`. Returns false and changes nothing if it already
+/// does something else (`action_of` tells what), or if it is Escape, which stays the way out.
+pub fn Bindings.rebind<A: std.Eq + std.Clone>(mut b: Bindings<A>, action: A, button: Button) -> bool {
+    if button == Button.ESCAPE || b.all.any({ x => x.button == button && x.action != action }) { return false }
+    b.all.retain { x => x.action != action }
+    b.all.push(Binding { action: action.clone(), button })
+    true
+}
