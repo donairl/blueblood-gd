@@ -47,9 +47,10 @@ runs one package's tests.
 | `engine_math` | Frustums, shadow views, batch transforms | `math` |
 | `engine_ecs` | `World`, `Entity`, `Transform` and the components | `math` |
 | `engine_core` | `GameLoop`, `Input`, `Scene` | the two above |
-| `engine_physics` | `Physics`, `Body`, `Shape`, events, ray casts, `Cloth` | `engine_ecs` |
-| `engine_render` | `Stage`, `Assets`, `Material`, meshes, GLSL in `shaders/` | no OpenGL calls |
-| `engine_platform` | SDL3 and OpenGL | the only package with `ffi` |
+| `engine_physics` | `Physics`, `Body`, `Shape`, joints, events, ray casts, `Cloth` | `engine_ecs` |
+| `engine_audio` | `Sound`, `Mixer`, the `Speaker` service | `math` |
+| `engine_render` | `Stage`, `Assets`, `Material`, `Words`, meshes, GLSL in `shaders/` | no OpenGL calls |
+| `engine_platform` | SDL3 (window, `Speakers`, gamepads) and OpenGL | the only package with `ffi` |
 
 Keep foreign calls in `engine_platform`. Something new that the GPU has to do is a function of the `Renderer`
 service in `engine_render/src/render.blood`, and it needs both backends: `engine_platform/src/desktop.blood`
@@ -105,6 +106,30 @@ pub fn step(mut w: engine_ecs.World, mut p: engine_physics.Physics, door: engine
 - Collect first and despawn after, as above: `w` and `p` cannot change while you read from them. Despawning is
   enough, and the physics forgets the body in the next step.
 - Game rules go in the fixed step. Using the frame's own time makes the game depend on the frame rate.
+- A body that has lain within 5 mm for half a second goes to sleep, if all it touches has too. It wakes when
+  something moving touches it, when what it lies on moves or goes, and on `push`, `set_speed`, `set_body` and a
+  new `gravity`. `p.is_asleep(e)` asks, `p.wake(e)` wakes, `p.sleeping = false` turns it all off. A sleeper's
+  speed is 0, so do not wait for a speed to fall under some limit: ask `is_asleep`.
+
+Joints hold two bodies together, or one body to a place in the world with `.None`. Places are in the world, as
+the bodies stand when the joint is made:
+
+```blood
+pub fn hang_lamp(mut p: engine_physics.Physics, lamp: engine_ecs.Entity, door: engine_ecs.Entity, post: engine_ecs.Entity, hook: math.Vec3, edge: math.Vec3) fails { engine_physics.PhysicsError } {
+    // Swings freely about the hook.
+    let _ = p.add_joint(p.pin(lamp, .None, hook)?)?
+    // Turns about the line through `edge` that goes up, and nothing else.
+    let _ = p.add_joint(p.hinge(door, .Some(post), edge, math.Vec3.new(0.0, 1.0, 0.0))?)?
+    // Pulls two places to the distance they have now, swinging 3 times a second, with half the damping that stops it.
+    let _ = p.add_joint(p.spring(lamp, .Some(door), hook, edge, 3.0, 0.5)?)?
+}
+```
+
+- `add_joint` gives a `JointHandle` for `p.remove_joint(handle)` and `p.joint(handle)`. A joint goes when one of
+  its bodies does.
+- What a joint holds together does not collide, unless the `Joint` from `pin`, `hinge` or `spring` gets
+  `collide: true` before `add_joint`. A spring has its own length in `kind`: change it there for another.
+- Joined bodies sleep and wake together. There are no limits on how far a hinge turns, and no motors.
 
 Cloth is a grid of points in the world's own space. The physics moves them, and a mesh shows them:
 
@@ -123,8 +148,12 @@ pub fn hang_curtain(mut w: engine_ecs.World, mut assets: engine_render.Assets, l
   `data.bend_sheet(points, c.columns())` and `assets.update_mesh(mesh, data.vertices)` show it: see `show` in
   `demos/cloth/src/scene.blood`. Leave its entity's transform alone.
 - `c.pin(column, row, place)` holds and moves a point, `c.unpin` lets go.
-- Bodies push it, but it does not push them, and it passes through itself and through `Shape.Mesh`. Only its points
-  collide, so keep them closer together than the smallest body.
+- Bodies push it, and it passes through `Shape.Mesh` and through other cloths. Only its points collide, so keep
+  them closer together than the smallest body.
+- `c.push_back(mut physics)` after `c.step` makes bodies feel it: a blanket weighs on what it lies on, and a
+  curtain slows a ball. Without that call it leaves bodies alone, which is right for flags and cheap.
+- `Weave { keeps_apart: true, .. }` keeps its folds off each other, for blankets that fall into a heap. Hanging
+  cloth does not need it.
 - In a release build, a step takes about 1.6 ms for each 1000 points.
   Several cloths can step at the same time with `std.tasks.par_for_chunks_mut`, as `demos/cloth` does.
 
@@ -205,11 +234,39 @@ once with `burst: .Some(now_ns)`, as `engine_render.Splashes` does. They only mo
 `stage.draw` gets a clock that runs: `steps * step_ns`, plus `alpha` of a step. The `0` in `demos/starter` stands
 still.
 
+Text: call `stage.load_font(engine_render.FONT)?` once, then before every `stage.draw` write what is to show, as
+`draw` empties it: `stage.words.text(.TopLeft, math.Vec2.new(3.0, 3.0), 4.0, white, "Score: $n")`. Sizes and
+distances are hundredths of the window's height, and the place is how far in from that corner (from `.Middle`,
+`.Top` and so on: to the right and down). `words.panel(..)` puts a plain panel behind, and `text_width` measures.
+Only ASCII: anything else shows as `?`. Tests have to write a PNG at the font's path into `MemFs`.
+
+Sound: the package needs `Dep { name: "engine_audio" }`, and the program `engine_platform.Speakers` in its
+`provide`, after `Sdl`. Keep one `engine_audio.Mixer`; `mixer.add(sound)` gives a handle, `mixer.play(handle,
+Playing { volume: 0.5 })` plays it, `play_at(handle, place, ..)` at a place in the world, and `mixer.pump()` once
+in every frame sends it to the speakers: without `pump` nothing is heard. `mixer.hear_from(place, rotation)` with
+the camera's makes the listener. Sounds are `Sound.load("x.wav")?` or made with `tone`, `noise`, `ring_out`, `dull`
+(`Pitch(440.0)`, `Span(0.2)`: the arguments are checked types). Sounds that begin in physics steps should each get
+a different small `after`, or sixty of them a second hum. In tests provide `engine_audio.Speaker.Silent`, or
+`.Recorder` to look at what was played. `demos/marbles/src/sounds.blood` is the example.
+
+A gamepad needs no setting up: bind `engine_core.Button.PAD_SOUTH` and the like to actions as keys are, read
+sticks with `input.stick(.Left)` (x to the right, y away from the player, never longer than 1), or both at once
+with `bindings.way(input, .Left, .Right, .Back, .Ahead, .Left)`. Triggers are buttons too: `PAD_RIGHT_TRIGGER`.
+
+A screenshot of a world that stands still: draw `engine_render.SETTLED` pictures before `capture_png`, as the
+demos do with `--shot`. Surfaces gather what shades them over several pictures, and the first few are grainy.
+
+Where nearly everything that casts a shadow stands still, `stage.shadows_in_turn(true)` draws two of the sun's
+four shadow maps in each picture instead of all: in `demos/temple` that took a quarter off the time of a picture.
+Shadows of things that move then follow them a little late further from the camera.
+
 A shader of your own: `stage.assets.load_shader(vert, frag)`, with `surface.vert` and a fragment shader that
 includes `surface.glsl` for the lights and shadows. `demos/marbles/shaders/glass.frag` is an example.
 `frame.time` is in seconds, for what moves by itself. A vertex shader that moves things does not move their
 shadows, which are drawn with `surface.vert`: `demos/temple/shaders/sway.vert` keeps the movement small. Shaders
 may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact shadows, 32) before the include.
+A shader that calls `openness` has to write `open_kept` as the alpha of its colour: the next picture reads it
+there, and without it the contact shadows are grainy.
 
 ## Blood, where it differs from what you expect
 
@@ -268,7 +325,9 @@ may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact sha
 
 ## What is missing
 
-There is no gamepad input, sound, text, skeletal animation or joints, models do not move by themselves, and
-resting bodies never sleep. Say so, rather than calling something that is not there.
+There is no skeletal animation, and models do not move by themselves. Joints have no limits and no motors, and
+nothing breaks them. Cloth does not tear. Sound is WAV only, without music streamed from a file or effects such as echo. Text is one font of
+ASCII letters, without buttons, lists or other widgets. Gamepads do not rumble. Say so, rather than calling
+something that is not there.
 
 Reflections show only what is on the screen. Transparent surfaces are not sorted or blended.

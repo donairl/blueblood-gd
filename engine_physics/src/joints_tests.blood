@@ -1,0 +1,165 @@
+namespace engine_physics
+
+priv fn weight(radius: f32, mass: f32) -> Body { Body { shape: Shape.Sphere { radius: Length(radius) }, mass: Mass(mass), spin_damping: Damping(0.0) } }
+
+test "a weight on a pin swings at its length, as fast as it should at the bottom" {
+    let y = yard()
+    let pivot = math.Vec3.new(0.0, 5.0, 0.0)
+    let bob = y.put(weight(0.1, 2.0), still(1.0, 5.0, 0.0))?
+    let _ = y.physics.add_joint(y.physics.pin(bob, .None, pivot)?)?
+    let (fastest, lowest) = (0.0f32, 5.0f32)
+    for _ in 0..240u32 {
+        y.run(1)?
+        let at = y.place(bob)?
+        assert (at.distance(pivot) - 1.0).abs() < 0.01 && at.z.abs() < 0.001
+        fastest = std.f32.max(fastest, y.speed(bob).velocity.length())
+        lowest = std.f32.min(lowest, at.y)
+    }
+    // It falls a metre: the root of 2 g, less a little that the steps take.
+    assert fastest > 4.2 && fastest < 4.45 && lowest < 4.01
+    // And comes back nearly as high on the other side.
+    let highest = 0.0f32
+    for _ in 0..120u32 {
+        y.run(1)?
+        highest = std.f32.max(highest, y.place(bob)?.y)
+    }
+    assert highest > 4.85 && highest < 5.01
+}
+
+/// How far apart the two places are that a joint holds together.
+priv fn gap(y: Yard, held: JointHandle) -> f32 fails { engine_ecs.EcsError } {
+    let .Some(j) = y.physics.joint(held) else { return std.f32.INFINITY }
+    let a = y.world.transform(j.a)?
+    let first = a.translation.add(a.rotation.mul_vec3(j.at_a))
+    let .Some(other) = j.b else { return first.distance(j.at_b) }
+    let b = y.world.transform(other)?
+    first.distance(b.translation.add(b.rotation.mul_vec3(j.at_b)))
+}
+
+test "a chain hangs from its first link, holds together, and comes to rest" {
+    let y = yard()
+    let links: Vec<engine_ecs.Entity> = []
+    let pins: Vec<JointHandle> = []
+    // Six rods of half a metre, laid out sideways from where the chain hangs.
+    for i in 0..6u32 { links.push(y.put(Body { shape: pill(0.2, 0.05), mass: Mass(1.0), damping: Damping(0.5) }, Pose { place: math.Vec3.new(0.25 + i.to_f32() * 0.5, 8.0, 0.0), turn: math.Quat.from_rotation_z(1.5707964) })?) }
+    pins.push(y.physics.add_joint(y.physics.pin(links[0], .None, math.Vec3.new(0.0, 8.0, 0.0))?)?)
+    for i in 1..6u64 { pins.push(y.physics.add_joint(y.physics.pin(links[i], .Some(links[i - 1]), math.Vec3.new(i.to_f32() * 0.5, 8.0, 0.0))?)?) }
+    let widest = 0.0f32
+    for _ in 0..1500u32 {
+        y.run(1)?
+        for pin in pins { widest = std.f32.max(widest, gap(y, pin)?) }
+    }
+    // While it whips about, its joints open by no more than a centimetre.
+    assert widest < 0.01
+    // Then it hangs straight down, and still.
+    for i in 0..6u64 {
+        let at = y.place(links[i])?
+        assert at.x.abs() < 0.05 && at.z.abs() < 0.01 && (at.y - (7.75 - i.to_f32() * 0.5)).abs() < 0.02
+        assert gap(y, pins[i])? < 0.003
+    }
+    assert all_asleep(y, links)
+}
+
+test "a door turns about its hinge and nothing else" {
+    let y = yard()
+    let door = y.put(Body { shape: block(0.5, 1.0, 0.05), mass: Mass(20.0) }, still(0.5, 1.0, 0.0))?
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    let _ = y.physics.add_joint(y.physics.hinge(door, .None, math.Vec3.new(0.0, 1.0, 0.0), up)?)?
+    // It does not sag while nothing pushes it.
+    y.run(60)?
+    assert y.place(door)?.distance(math.Vec3.new(0.5, 1.0, 0.0)) < 0.005
+    // Pushed at its far edge, off the middle, so that it would also tip.
+    y.physics.push(door, math.Vec3.new(0.0, 0.0, 40.0), math.Vec3.new(1.0, 1.8, 0.0))?
+    let swung = 0.0f32
+    for _ in 0..90u32 {
+        y.run(1)?
+        let t = y.world.transform(door)?
+        // Its hinge edge stays, it stays upright, and its middle goes round at half a metre.
+        assert t.rotation.mul_vec3(up).dot(up) > 0.9995
+        assert t.translation.add(t.rotation.mul_vec3(math.Vec3.new(-0.5, 0.0, 0.0))).distance(math.Vec3.new(0.0, 1.0, 0.0)) < 0.01
+        swung = std.f32.max(swung, t.translation.z)
+    }
+    assert swung > 0.3
+    assert y.speed(door).spin.y.abs() > 0.5 && y.speed(door).spin.x.abs() < 0.05 && y.speed(door).spin.z.abs() < 0.05
+}
+
+test "a spring holds a weight where it should, and swings as often as it is told" {
+    // Two swings a second: the weight hangs g over the square of that, in radians, lower.
+    let y = yard()
+    let bob = y.put(weight(0.1, 3.0), still(0.0, 4.0, 0.0))?
+    let _ = y.physics.add_joint(y.physics.spring(bob, .None, y.place(bob)?, math.Vec3.new(0.0, 5.0, 0.0), 2.0, 0.05)?)?
+    let (crossings, below, rest) = (0u32, false, 4.0 - 9.81 / (std.f32.TAU * 2.0 * std.f32.TAU * 2.0))
+    for _ in 0..180u32 {
+        y.run(1)?
+        let now = y.place(bob)?.y < rest
+        if now != below { crossings += 1 }
+        below = now
+    }
+    // Three seconds of two swings: twelve times through the middle, give or take the ends.
+    assert crossings >= 11 && crossings <= 13
+    // With more damping it comes to rest there.
+    let z = yard()
+    let other = z.put(weight(0.1, 3.0), still(0.0, 4.0, 0.0))?
+    let _ = z.physics.add_joint(z.physics.spring(other, .None, z.place(other)?, math.Vec3.new(0.0, 5.0, 0.0), 2.0, 1.0)?)?
+    z.run(240)?
+    assert (z.place(other)?.y - rest).abs() < 0.006 && z.speed(other).velocity.length() < 0.02
+}
+
+test "two that a joint holds keep their momentum between them" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let one = y.put(weight(0.2, 1.0), still(-0.5, 0.0, 0.0))?
+    let two = y.put(weight(0.2, 3.0), still(0.5, 0.0, 0.0))?
+    let _ = y.physics.add_joint(y.physics.pin(one, .Some(two), math.Vec3.ZERO)?)?
+    y.physics.set_speed(one, Speed { velocity: math.Vec3.new(0.0, 4.0, 1.0) })?
+    for _ in 0..240u32 {
+        y.run(1)?
+        let sum = y.speed(one).velocity.add(y.speed(two).velocity.scale(3.0))
+        assert sum.distance(math.Vec3.new(0.0, 4.0, 1.0)) < 0.01
+        assert (y.place(one)?.distance(y.place(two)?) - 1.0).abs() < 0.01
+    }
+    // They go round each other, so the first is not where a free one would be.
+    assert y.place(one)?.distance(math.Vec3.new(-0.5, 16.0, 4.0)) > 1.0
+}
+
+test "what a joint holds together does not collide, unless it is to, and is let go again" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    // Two balls that overlap by half.
+    let one = y.put(weight(0.5, 1.0), still(0.0, 0.0, 0.0))?
+    let two = y.put(weight(0.5, 1.0), still(0.5, 0.0, 0.0))?
+    let joint = y.physics.pin(one, .Some(two), math.Vec3.new(0.25, 0.0, 0.0))?
+    let held = y.physics.add_joint(joint)?
+    y.run(60)?
+    assert (y.place(one)?.distance(y.place(two)?) - 0.5).abs() < 0.001 && y.physics.events().len() == 0
+    assert y.physics.joint(held) is .Some(_)
+    // Let go, they push each other out.
+    y.physics.remove_joint(held)
+    assert y.physics.joint(held) is .None
+    y.run(60)?
+    assert y.place(one)?.distance(y.place(two)?) > 0.95
+
+    // One that is gone takes its joints along, and a joint needs bodies.
+    let again = y.physics.add_joint(y.physics.pin(one, .Some(two), math.Vec3.ZERO)?)?
+    y.world.despawn(two)?
+    y.run(1)?
+    assert y.physics.joint(again) is .None
+    let nobody = y.world.spawn(engine_ecs.Transform {})?
+    let refused = try { let _ = y.physics.pin(one, .Some(nobody), math.Vec3.ZERO)?; false } catch { PhysicsError.NoBody => true, _ => ? }
+    assert refused
+}
+
+test "a sleeper wakes with what it is joined to" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let one = y.put(Body { shape: block(0.5, 0.5, 0.5), mass: Mass(5.0) }, still(0.0, 0.5, 0.0))?
+    let two = y.put(Body { shape: block(0.5, 0.5, 0.5), mass: Mass(5.0) }, still(2.0, 0.5, 0.0))?
+    let _ = y.physics.add_joint(y.physics.pin(one, .Some(two), math.Vec3.new(1.0, 0.5, 0.0))?)?
+    y.run(120)?
+    assert y.physics.is_asleep(one) && y.physics.is_asleep(two)
+    y.physics.push(one, math.Vec3.new(0.0, 0.0, 30.0), y.place(one)?)?
+    y.run(20)?
+    // The second is dragged along.
+    assert !y.physics.is_asleep(two) && y.place(two)?.z > 0.02
+    assert (y.place(one)?.distance(y.place(two)?) - 2.0).abs() < 0.05
+}

@@ -19,7 +19,7 @@ and opens its window with SDL3.
   - PBR materials (glTF's metallic-roughness model) with normal maps
   - Sun shadows in four cascades, plus spot and point lights with shadows
   - Image-based lighting from a sky, and reflections of whatever else is in view
-  - Ambient occlusion, bloom, fog with light beams, and particles that stream or burst, glowing or see-through
+  - Ambient occlusion gathered over several pictures, bloom, fog with light beams, and particles that stream or burst, glowing or see-through
   - Shaders of your own, which can use the engine's lights and shadows and a clock, for wind and water
   - HDR with ACES tone mapping, camera exposure and 4× MSAA
   - Models from binary glTF files (`.glb`), with their materials and textures, without movement
@@ -29,13 +29,22 @@ and opens its window with SDL3.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
   not depend on the frame rate. Pictures come no more often than the screen shows them, also where vsync
   does not work.
-- **Input**: keyboard and mouse, through named actions whose buttons can be changed. Every press counts
-  exactly once at any frame rate, and the mouse can be locked to turn a camera.
+- **Input**: keyboard, mouse and gamepads, through named actions whose buttons can be changed. Every press
+  counts exactly once at any frame rate, and the mouse can be locked to turn a camera. Sticks have a dead
+  middle, and triggers count as buttons too.
+- **Sound**: many sounds at once, each with its volume, side and speed, looping or not, and softer and to one
+  side when it has a place in the world. Sounds are WAV files, or made in code from waves and noise.
+- **Text**: words and plain panels over the picture, fastened to a corner, an edge or the middle of the window,
+  sharp at any size. The font has the letters of ASCII only.
 - **Physics**: spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide, roll and
   bounce. Fast things do not pass through thin walls. There are ray casts, overlap queries, collision
-  layers, triggers, and events for when things begin and stop touching.
+  layers, triggers, and events for when things begin and stop touching. Bodies that lie still go to
+  sleep and cost almost nothing until something touches them: a heap of 1000 balls steps four times as
+  fast.
+- **Joints**: pins, hinges and springs, between two bodies or a body and the world, for chains, doors,
+  pendulums and things that hang.
 - **Cloth**: flags, curtains and blankets that hang, fold, blow in the wind and lie on spheres, boxes,
-  capsules and planes. It does not push bodies, and folds pass through each other.
+  capsules and planes. It can weigh on the bodies under it, and keep its folds off each other.
 
 ![The cloth demo: a red and white flag, a pirates' flag, silk curtains and a batik blanket over a golden ball, on a terrace by the sea at sunset](docs/cloth.png)
 
@@ -85,7 +94,8 @@ The statues are carved in code, after photographs of those of Central Java: the 
 [Candi Mendut](https://commons.wikimedia.org/wiki/File:Buddha_Mendut.jpg), though he sits with crossed legs as at
 Borobudur. Crowned bodhisattvas sit in the niches outside. They are free versions, not copies.
 
-In the marbles demo you can take the camera and throw marbles yourself:
+In the marbles demo you can take the camera and throw marbles yourself, and hear them: glass on stone, splashes
+and the sea are all made in code. `--hear FILE.wav` writes the first twelve seconds of that to a file.
 
 | Do this | With |
 |---|---|
@@ -94,6 +104,7 @@ In the marbles demo you can take the camera and throw marbles yourself:
 | Move | W A S D or the arrow keys, faster with Shift |
 | Go up, down | E or Space, Q or Ctrl |
 | Give the mouse back, then quit | Esc, Esc again |
+| The same with a gamepad | Left stick moves, right stick looks, right trigger or A throws, the shoulders go down and up, left trigger is faster |
 
 In the cloth demo the camera goes all the way round a terrace by the sea, once in 45 seconds, past two flags, two
 silk curtains and a batik blanket. Light comes through the cloth, and the five pieces are worked out side by side on
@@ -135,9 +146,10 @@ into a game.
 | `engine_math` | Frustums, bounding spheres, shadow views and SIMD batch transforms, on top of Blood's `math` |
 | `engine_ecs` | Entities, components, parents and children |
 | `engine_core` | Fixed-step game loop, input, and gathering what a camera sees |
-| `engine_physics` | Rigid body physics: shapes, contacts, a solver, queries and events. Cloth |
-| `engine_render` | Meshes, materials, textures, shaders and the drawing passes, without any OpenGL calls |
-| `engine_platform` | The SDL3 window and the OpenGL 4.5 backend |
+| `engine_physics` | Rigid body physics: shapes, contacts, a solver, sleeping, joints, queries and events. Cloth |
+| `engine_audio` | Sounds and the mixer that plays them together, without any calls to the system |
+| `engine_render` | Meshes, materials, textures, shaders, text and the drawing passes, without any OpenGL calls |
+| `engine_platform` | The SDL3 window, speakers and gamepads, and the OpenGL 4.5 backend |
 | `demos/*` | Programs that use the engine |
 
 A few rules hold throughout:

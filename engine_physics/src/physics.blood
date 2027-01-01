@@ -35,7 +35,16 @@ pub struct Body {
 
 /// Where a body was at the end of the last step, and how it moved.
 @derive(Copy)
-priv struct State { pose: Pose, speed: Speed }
+priv struct State {
+    pose: Pose
+    speed: Speed
+    /// For how many seconds it has stayed near `anchor`, and whether it sleeps: see `Physics.sleeping`.
+    rest: f32 = 0.0
+    asleep: bool = false
+    /// Whether it left `anchor` in the last step: then it really moves, and wakes the sleepers it touches.
+    left: bool = false
+    anchor: Pose = Pose { place: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, turn: math.Quat.IDENTITY }
+}
 
 /// Everything that can collide in one world.
 ///
@@ -46,6 +55,11 @@ priv struct State { pose: Pose, speed: Speed }
 pub struct Physics {
     /// In metres per second, per second.
     pub gravity: math.Vec3
+    /// Whether what lies still falls asleep: a body that has hardly moved for half a second, as have those it
+    /// touches, stays where it is, and costs next to nothing, until something wakes it. That is a moving body
+    /// that touches one, `push`, `set_speed`, `set_body` or `wake`, the game moving one of them, something
+    /// they may lie on moving or going away, or another `gravity`.
+    pub sleeping: bool = true
     priv bodies: engine_ecs.Column<Body>
     /// In the same order as `bodies`.
     priv states: engine_ecs.Column<State>
@@ -60,10 +74,25 @@ pub struct Physics {
     /// What touches what.
     priv met: std.Map<PairKey, Meeting>
     priv events: Vec<Event>
+    /// Where something changed since the last step, which wakes what sleeps there. `all` is for everywhere.
+    priv stirred: Vec<math.Aabb>
+    priv stirred_all: bool
+    /// What `gravity` was in the last step.
+    priv fell: math.Vec3
+    priv links: Vec<Link>
+    priv joint_ids: u64
 }
 
+/// A body that stays within this many metres, and within a hundredth of a turn of a radian, of where it was
+/// lies still, whatever its speed says: the speeds of what lies in a pile tremble.
+priv const STAYS: f32 = 0.005
+/// After this many seconds of that, a body may sleep.
+priv const SLEEP_AFTER: f32 = 0.5
+
+priv fn stays(pose: Pose, anchor: Pose) -> bool { pose.place.sub(anchor.place).length() < STAYS && pose.turn.dot(anchor.turn).abs() > 0.99995 }
+
 pub fn Physics.new() -> Physics {
-    Physics { gravity: math.Vec3.new(0.0, -9.81, 0.0), bodies: engine_ecs.Column.new(), states: engine_ecs.Column.new(), solids: [], contacts: [], known: std.Map.new(), tree: Bvh.new(), who: [], planes: [], met: std.Map.new(), events: [] }
+    Physics { gravity: math.Vec3.new(0.0, -9.81, 0.0), bodies: engine_ecs.Column.new(), states: engine_ecs.Column.new(), solids: [], contacts: [], known: std.Map.new(), tree: Bvh.new(), who: [], planes: [], met: std.Map.new(), events: [], stirred: [], stirred_all: false, fell: math.Vec3.new(0.0, -9.81, 0.0), links: [], joint_ids: 0 }
 }
 
 /// Makes a shape out of triangles: three indices each, whose corners go round counter-clockwise as
@@ -80,13 +109,31 @@ pub fn Physics.set_body(mut p: Physics, w: engine_ecs.World, e: engine_ecs.Entit
     if body.mass > 0.0 && body.shape.rounded() is .None { fail PhysicsError.Massless }
     if body.shape is .Mesh { mesh } { if mesh.index.to_u64() >= p.solids.len() { fail PhysicsError.BadMesh { what: "it belongs to another Physics" } } }
     let speed = p.speed(e) ?? Speed {}
+    p.stir(e)
     p.bodies.set(e, body)
     p.states.set(e, State { pose, speed })
+    p.stir(e)
 }
 
 pub fn Physics.remove_body(mut p: Physics, e: engine_ecs.Entity) {
+    p.stir(e)
     p.bodies.remove(e)
     p.states.remove(e)
+}
+
+/// Whether `e` sleeps: see `sleeping`.
+pub fn Physics.is_asleep(p: Physics, e: engine_ecs.Entity) -> bool { p.states.index_of(e) is .Some(i) && p.states.items()[i].asleep }
+
+/// Wakes `e`, if it sleeps.
+pub fn Physics.wake(mut p: Physics, e: engine_ecs.Entity) {
+    if p.states.index_of(e) is .Some(i) { p.states.set(e, State { rest: 0.0, asleep: false, ..p.states.items()[i] }) }
+}
+
+/// Wakes, in the next step, what sleeps where `e`'s body is.
+priv fn Physics.stir(mut p: Physics, e: engine_ecs.Entity) {
+    let .Some(i) = p.bodies.index_of(e) else { return }
+    let shape = p.bodies.items()[i].shape
+    if shape == Shape.Plane { p.stirred_all = true } else { p.stirred.push(bounds_of(p, shape, p.states.items()[i].pose)) }
 }
 
 pub fn Physics.body(p: Physics, e: engine_ecs.Entity) -> Option<Body> {
@@ -103,7 +150,7 @@ pub fn Physics.speed(p: Physics, e: engine_ecs.Entity) -> Option<Speed> {
 /// Sets how `e` moves from the next step on. That means nothing for what the game moves.
 pub fn Physics.set_speed(mut p: Physics, e: engine_ecs.Entity, speed: Speed) fails { PhysicsError } {
     let .Some(i) = p.states.index_of(e) else { fail PhysicsError.NoBody }
-    p.states.set(e, State { speed, ..p.states.items()[i] })
+    p.states.set(e, State { speed, rest: 0.0, asleep: false, ..p.states.items()[i] })
 }
 
 /// Hits `e` at `place` in the world. `impulse` is in newton seconds: what gets a kilogram to a metre per
@@ -112,7 +159,7 @@ pub fn Physics.push(mut p: Physics, e: engine_ecs.Entity, impulse: math.Vec3, pl
     let .Some(i) = p.states.index_of(e) else { fail PhysicsError.NoBody }
     let (body, s) = (p.bodies.items()[i], p.states.items()[i])
     let (shift, own) = eases(body)
-    p.states.set(e, State { speed: pushed(s.speed, Ease { shift, turn: about_world(own, s.pose.turn) }, place.sub(s.pose.place), impulse), pose: s.pose })
+    p.states.set(e, State { speed: pushed(s.speed, Ease { shift, turn: about_world(own, s.pose.turn) }, place.sub(s.pose.place), impulse), pose: s.pose, rest: 0.0, asleep: false })
 }
 
 /// How easily a body is moved, and turned about each of its own axes.
@@ -154,26 +201,67 @@ priv const SAME_TOUCH: f32 = 0.02
 
 /// Moves everything `seconds` on. Call it at each fixed step, after `World.begin_step`, and always with
 /// the same length of time.
-// ponytail: nothing ever falls asleep, so piles cost the same at rest. Add it when thousands lie around.
 pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails { engine_ecs.EcsError } {
     let gone: Vec<engine_ecs.Entity> = []
     for e in p.bodies.owners() { if !w.contains(e) { gone.push(e) } }
     for e in gone { p.remove_body(e) }
 
-    let movers: Vec<Mover> = []
+    // Where the game has put everything, and what that stirs: something that sleeps may lie on it.
     let targets: Vec<Pose> = []
+    let frees: Vec<bool> = []
     for i in 0..p.bodies.len() {
         let (e, body, state) = (p.bodies.owners()[i], p.bodies.items()[i], p.states.items()[i])
         let target = world_pose(w, e)?
         let free = body.mass > 0.0 && w.parent(e) is .None
-        let (shift, own_ease) = if free { eases(body) } else { (0.0f32, math.Vec3.ZERO) }
-        // What the game moves, it has moved already. Here it takes the whole step to get there.
-        let (pose, speed) = if free { (target, state.speed) } else { (state.pose, speed_between(state.pose, target, seconds)) }
-        movers.push(Mover { pose, speed, ease: Ease { shift, turn: about_world(own_ease, pose.turn) }, own_ease, before: pose.turn, damping: body.damping, spin_damping: body.spin_damping, moved: math.Vec3.ZERO, turned: math.Vec3.ZERO })
+        if !free && !same_pose(target, state.pose) {
+            if body.shape == Shape.Plane { p.stirred_all = true } else {
+                p.stirred.push(bounds_of(p, body.shape, state.pose))
+                p.stirred.push(bounds_of(p, body.shape, target))
+            }
+        }
         targets.push(target)
+        frees.push(free)
     }
-    let contacts = p.find_contacts(movers, seconds)
-    solve(mut movers, mut contacts, p.gravity, seconds)
+    if p.gravity != p.fell || !p.sleeping { p.stirred_all = true }
+    p.fell = p.gravity
+    let stirred = std.mem.take(mut p.stirred)
+    let everywhere = std.mem.replace(mut p.stirred_all, false)
+
+    let movers: Vec<Mover> = []
+    let asleep: Vec<bool> = []
+    let lively: Vec<bool> = []
+    for i in 0..p.bodies.len() {
+        let (body, state, target) = (p.bodies.items()[i], p.states.items()[i], targets[i])
+        let sleeps = frees[i] && state.asleep && !everywhere && same_pose(target, state.pose) && !p.is_stirred(body.shape, state.pose, stirred)
+        // What the game moves, it has moved already. Here it takes the whole step to get there.
+        let mover = if sleeps {
+            Mover { sleeps: true, ..still_mover(state.pose) }
+        } else if frees[i] {
+            free_mover(body, target, state.speed)
+        } else {
+            Mover { speed: speed_between(state.pose, target, seconds), ..still_mover(state.pose) }
+        }
+        movers.push(mover)
+        asleep.push(sleeps)
+        // One that has just been woken is as good as moving: what lay under it may be gone.
+        lively.push(frees[i] && !sleeps && (state.asleep || state.left))
+    }
+    // Two that a joint holds together wake together.
+    place_links(mut p)
+    let again = p.links.len() > 0
+    while again {
+        again = false
+        for l in p.links {
+            if l.b == WORLD || !frees[l.a] || !frees[l.b] || asleep[l.a] == asleep[l.b] { continue }
+            let i = if asleep[l.a] { l.a } else { l.b }
+            asleep[i] = false
+            movers[i] = free_mover(p.bodies.items()[i], movers[i].pose, Speed {})
+            again = true
+        }
+    }
+    let contacts = p.find_contacts(mut movers, mut asleep, lively, seconds)
+    let links = std.mem.take(mut p.links)
+    solve(mut movers, mut contacts, mut links, p.gravity, seconds)
     for i in 0..contacts.len() {
         let (a, b, part) = (contacts[i].a, contacts[i].b, contacts[i].key.part)
         p.stop_short(mut movers, a, b, 0)
@@ -182,14 +270,40 @@ pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails
 
     let meetings: Vec<Meeting> = []
     for i in 0..contacts.len() { if p.meeting(contacts[i], movers) is .Some(m) { meetings.push(m) } }
+    // What sleeps does not look for what it touches, and goes on touching it.
+    for m in p.met.values_view() {
+        if m.trigger { continue }
+        let (.Some(a), .Some(b)) = (p.bodies.index_of(m.a), p.bodies.index_of(m.b)) else { continue }
+        if (asleep[a] || asleep[b]) && movers[a].ease.shift == 0.0 && movers[b].ease.shift == 0.0 { meetings.push(m) }
+    }
+    // Where each ends up, and for how long it has been near where it was.
+    let ends: Vec<Pose> = []
+    let anchors: Vec<Pose> = []
+    let rests: Vec<f32> = []
+    let lefts: Vec<bool> = []
+    for i in 0..movers.len() {
+        let state = p.states.items()[i]
+        let free = movers[i].ease.shift > 0.0
+        let pose = if free { Pose { place: movers[i].pose.place.add(movers[i].moved), turn: movers[i].pose.turn } } else { targets[i] }
+        let near = p.sleeping && (asleep[i] || free && stays(pose, state.anchor))
+        ends.push(pose)
+        lefts.push(free && !near)
+        anchors.push(if near { state.anchor } else { pose })
+        // One that wakes begins anew.
+        let before = if state.asleep && !asleep[i] { 0.0 } else { state.rest }
+        rests.push(if near { before + (if free { seconds } else { 0.0 }) } else { 0.0 })
+    }
+    let may = may_sleep(movers, contacts, links, rests)
+    p.links = move links
     p.known.clear()
     for i in 0..contacts.len() { let _ = p.known.ensure(contacts[i].key, i.to_u32()) }
     p.contacts = move contacts
     for i in 0..movers.len() {
         let e = p.bodies.owners()[i]
         let free = movers[i].ease.shift > 0.0
-        let pose = if free { Pose { place: movers[i].pose.place.add(movers[i].moved), turn: movers[i].pose.turn } } else { targets[i] }
-        p.states.set(e, State { pose, speed: movers[i].speed })
+        let pose = ends[i]
+        let sleeps = asleep[i] || may[i]
+        p.states.set(e, State { pose, speed: if sleeps { Speed {} } else { movers[i].speed }, rest: rests[i], asleep: sleeps, left: lefts[i], anchor: anchors[i] })
         if free { w.set_transform(e, engine_ecs.Transform { translation: pose.place, rotation: pose.turn, scale: w.transform(e)?.scale })? }
     }
     let boxes: Vec<math.Aabb> = []
@@ -200,6 +314,55 @@ pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails
     p.tree.refit(boxes)
     find_visitors(p, mut meetings)
     report(mut p, meetings)
+}
+
+/// Whether two poses are the same but for what numbers lose on their way through the world.
+priv fn same_pose(a: Pose, b: Pose) -> bool { a.place.sub(b.place).length() < 1.0e-5 && a.turn.dot(b.turn).abs() > 0.999_999_9 }
+
+/// A body that something moves itself, or that stays where it is.
+priv fn still_mover(pose: Pose) -> Mover {
+    Mover { pose, speed: Speed {}, ease: Ease { shift: 0.0, turn: about_world(math.Vec3.ZERO, pose.turn) }, own_ease: math.Vec3.ZERO, before: pose.turn, damping: 0.0, spin_damping: 0.0, moved: math.Vec3.ZERO, turned: math.Vec3.ZERO }
+}
+
+/// A body that falls and is pushed around.
+priv fn free_mover(body: Body, pose: Pose, speed: Speed) -> Mover {
+    let (shift, own_ease) = eases(body)
+    Mover { pose, speed, ease: Ease { shift, turn: about_world(own_ease, pose.turn) }, own_ease, before: pose.turn, damping: body.damping, spin_damping: body.spin_damping, moved: math.Vec3.ZERO, turned: math.Vec3.ZERO }
+}
+
+/// Whether a body is near one of the places where something changed.
+priv fn Physics.is_stirred(p: Physics, shape: Shape, pose: Pose, stirred: [math.Aabb]) -> bool {
+    if stirred.len() == 0 || shape == Shape.Plane { return false }
+    let own = bounds_of(p, shape, pose)
+    let box = math.Aabb.new(own.min.sub(math.Vec3.splat(2.0 * NEAR)), own.max.add(math.Vec3.splat(2.0 * NEAR)))
+    for s in stirred { if box.intersects(s) { return true } }
+    false
+}
+
+/// Which bodies may fall asleep now: those that have lain still for long enough, as have all they touch.
+/// Otherwise one would stand like a wall in the way of a neighbour that is still settling.
+// ponytail: not the whole pile together, which in a large heap never lies still all at once. So a sleeper can
+// be two bodies away from one that still moves, and wakes when that reaches it.
+priv fn may_sleep(movers: [Mover], contacts: [Contact], links: [Link], rests: [f32]) -> Vec<bool> {
+    let may: Vec<bool> = []
+    for i in 0..movers.len() { may.push(movers[i].ease.shift > 0.0 && rests[i] >= SLEEP_AFTER) }
+    for c in contacts {
+        if movers[c.a].ease.shift == 0.0 || movers[c.b].ease.shift == 0.0 { continue }
+        if rests[c.a] < SLEEP_AFTER { may[c.b] = false }
+        if rests[c.b] < SLEEP_AFTER { may[c.a] = false }
+    }
+    // What a joint holds together sleeps together, or not at all.
+    let again = links.len() > 0
+    while again {
+        again = false
+        for l in links {
+            if l.b == WORLD || movers[l.a].ease.shift == 0.0 || movers[l.b].ease.shift == 0.0 || may[l.a] == may[l.b] { continue }
+            may[l.a] = false
+            may[l.b] = false
+            again = true
+        }
+    }
+    may
 }
 
 /// What to say of a contact, if its bodies touch.
@@ -256,7 +419,7 @@ priv fn Physics.stop_short(p: Physics, mut movers: Vec<Mover>, a: u64, b: u64, p
 }
 
 /// Everything that touches or may do so within the step, with what the last step knew about it.
-priv fn Physics.find_contacts(mut p: Physics, movers: [Mover], seconds: f32) -> Vec<Contact> {
+priv fn Physics.find_contacts(mut p: Physics, mut movers: Vec<Mover>, mut asleep: Vec<bool>, lively: [bool], seconds: f32) -> Vec<Contact> {
     // By place in the tree: which mover it is. Planes have no end, so they are kept apart.
     let (who, planes): (Vec<u64>, Vec<u64>) = ([], [])
     let boxes: Vec<math.Aabb> = []
@@ -283,35 +446,55 @@ priv fn Physics.find_contacts(mut p: Physics, movers: [Mover], seconds: f32) -> 
     let contacts: Vec<Contact> = []
     let (near, facets): (Vec<u32>, Vec<u32>) = ([], [])
     let parts: Vec<(u32, Manifold)> = []
-    for n in 0..who.len() {
-        let i = who[n]
-        let body = p.bodies.items()[i]
-        if movers[i].ease.shift == 0.0 || body.trigger { continue }
-        let .Some(shape) = p.bodies.items()[i].shape.rounded() else { continue }
-        let pose = movers[i].pose
-        for j in planes {
-            if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
-            let plane = movers[j].pose
-            let m = collide_plane(shape, pose.turn, plane.place.sub(pose.place), plane.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), rooms[i])
-            if m is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
-        }
-        near.clear()
-        p.tree.near(boxes[n], mut near)
-        for k in near {
-            let j = who[k.to_u64()]
-            // Of two that both look, only the first needs to find the other.
-            if j == i || (j < i && movers[j].ease.shift > 0.0) { continue }
-            if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
-            let (other, at, room) = (p.bodies.items()[j].shape, movers[j].pose, rooms[i] + rooms[j])
-            if other is .Mesh { mesh } {
-                parts.clear()
-                collide_solid(shape, pose, p.solids[mesh.index.to_u64()], at, room, mut facets, mut parts)
-                for (part, found) in parts { contacts.push(p.contact(movers, i, j, part, found)) }
-                continue
+    // First all that are awake look for what they touch, then those that they woke.
+    let looked: Vec<bool> = Vec.filled(movers.len(), false)
+    let turn: Vec<u64> = []
+    for n in 0..who.len() { if movers[who[n]].ease.shift > 0.0 { turn.push(n) } }
+    while turn.len() > 0 {
+        let woken: Vec<u64> = []
+        for n in turn {
+            let i = who[n]
+            let body = p.bodies.items()[i]
+            if body.trigger { continue }
+            let .Some(shape) = p.bodies.items()[i].shape.rounded() else { continue }
+            let pose = movers[i].pose
+            for j in planes {
+                if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
+                let plane = movers[j].pose
+                let m = collide_plane(shape, pose.turn, plane.place.sub(pose.place), plane.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), rooms[i])
+                if m is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
             }
-            let .Some(round) = other.rounded() else { continue }
-            if collide(shape, pose, round, at, room) is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
+            near.clear()
+            p.tree.near(boxes[n], mut near)
+            for k in near {
+                let j = who[k.to_u64()]
+                // Of two that both look, only the first needs to find the other.
+                // So has one that looked before this one woke.
+                if j == i || looked[j] || (j < i && movers[j].ease.shift > 0.0) { continue }
+                if p.bodies.items()[j].trigger || !body.minds(p.bodies.items()[j]) { continue }
+                if p.links.len() > 0 && linked(p, i, j) { continue }
+                let (other, at, room) = (p.bodies.items()[j].shape, movers[j].pose, rooms[i] + rooms[j])
+                if other is .Mesh { mesh } {
+                    parts.clear()
+                    collide_solid(shape, pose, p.solids[mesh.index.to_u64()], at, room, mut facets, mut parts)
+                    for (part, found) in parts { contacts.push(p.contact(movers, i, j, part, found)) }
+                    continue
+                }
+                let .Some(round) = other.rounded() else { continue }
+                if collide(shape, pose, round, at, room) is .Some(found) {
+                    contacts.push(p.contact(movers, i, j, 0, found))
+                    // What moves wakes what it touches.
+                    if asleep[j] && lively[i] && !woken.contains(k.to_u64()) { woken.push(k.to_u64()) }
+                }
+            }
         }
+        for n in turn { looked[who[n]] = true }
+        for n in woken {
+            let j = who[n]
+            asleep[j] = false
+            movers[j] = free_mover(p.bodies.items()[j], movers[j].pose, Speed {})
+        }
+        turn = move woken
     }
     contacts
 }

@@ -1,0 +1,196 @@
+namespace engine_physics
+
+priv fn crate() -> Body { Body { shape: block(0.5, 0.5, 0.5), mass: Mass(10.0) } }
+
+/// A floor with three crates on each other, after four seconds.
+priv fn stack(mut y: Yard) -> Vec<engine_ecs.Entity> fails { engine_ecs.EcsError, PhysicsError } {
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let crates: Vec<engine_ecs.Entity> = []
+    for i in 0u32..3u32 { crates.push(y.put(crate(), still(0.0, 0.5 + i.to_f32(), 0.0))?) }
+    y.run(240)?
+    crates
+}
+
+priv fn all_asleep(y: Yard, bodies: [engine_ecs.Entity]) -> bool {
+    for e in bodies { if !y.physics.is_asleep(e) { return false } }
+    true
+}
+
+test "what lies still falls asleep together, and then does not move at all" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let crates: Vec<engine_ecs.Entity> = []
+    for i in 0u32..3u32 { crates.push(y.put(crate(), still(0.0, 0.5 + i.to_f32(), 0.0))?) }
+    // Not while they settle, and not one before the others.
+    y.run(20)?
+    for e in crates { assert !y.physics.is_asleep(e) }
+    let some = false
+    for _ in 0..220u32 {
+        y.run(1)?
+        some = some || all_asleep(y, crates)
+    }
+    assert some && all_asleep(y, crates)
+    let places: Vec<math.Vec3> = []
+    for e in crates { places.push(y.place(e)?) }
+    y.run(300)?
+    for i in 0..3u64 {
+        assert y.place(crates[i])? == places[i] && y.speed(crates[i]).velocity == math.Vec3.ZERO
+        assert (places[i].y - 0.5 - i.to_f32()).abs() < 0.01
+    }
+    // The floor never sleeps, and neither does what has no body.
+    assert !y.physics.is_asleep(y.world.spawn(engine_ecs.Transform {})?)
+}
+
+test "a pile with something still moving on it stays awake" {
+    let y = yard()
+    let crates = stack(mut y)?
+    assert all_asleep(y, crates)
+    // A ball that rolls across the top crate, slowly, but not too slowly to count.
+    let ball = y.put(Body { shape: Shape.Sphere { radius: Length(0.1) }, mass: Mass(1.0) }, still(-0.4, 3.11, 0.0))?
+    y.physics.set_speed(ball, Speed { velocity: math.Vec3.new(0.3, 0.0, 0.0), spin: math.Vec3.new(0.0, 0.0, -3.0) })?
+    y.run(60)?
+    assert !y.physics.is_asleep(ball) && !y.physics.is_asleep(crates[2])
+}
+
+test "what hits a sleeper wakes it and pushes it as if it had been awake" {
+    let fast = Speed { velocity: math.Vec3.new(6.0, 0.0, 0.0) }
+    let ends: Vec<math.Vec3> = []
+    for sleeping in [true, false] {
+        let y = yard()
+        y.physics.sleeping = sleeping
+        let _ = y.put(Body { shape: Shape.Plane, static_friction: Friction(0.0), dynamic_friction: Friction(0.0) }, still(0.0, 0.0, 0.0))?
+        let one = y.put(Body { static_friction: Friction(0.0), dynamic_friction: Friction(0.0), ..crate() }, still(0.0, 0.5, 0.0))?
+        y.run(120)?
+        assert y.physics.is_asleep(one) == sleeping
+        let ball = y.put(Body { shape: Shape.Sphere { radius: Length(0.3) }, mass: Mass(10.0) }, still(-2.0, 0.5, 0.0))?
+        y.physics.set_speed(ball, fast)?
+        y.run(40)?
+        assert !y.physics.is_asleep(one) && y.speed(one).velocity.x > 2.0
+        ends.push(y.place(one)?)
+    }
+    assert ends[0].sub(ends[1]).length() < 0.02
+}
+
+test "a sleeper wakes when the game pushes, moves or changes it, and when it is told to" {
+    let y = yard()
+    let crates = stack(mut y)?
+    assert all_asleep(y, crates)
+    y.physics.push(crates[2], math.Vec3.new(0.0, 30.0, 0.0), y.place(crates[2])?)?
+    y.run(1)?
+    assert !y.physics.is_asleep(crates[2]) && y.speed(crates[2]).velocity.y > 1.0
+    y.run(240)?
+    assert all_asleep(y, crates)
+
+    y.physics.set_speed(crates[2], Speed { velocity: math.Vec3.new(0.0, 2.0, 0.0) })?
+    assert !y.physics.is_asleep(crates[2])
+    y.run(240)?
+    assert all_asleep(y, crates)
+
+    // Lifted by the game, it falls back. The ones below are woken when it lands.
+    y.world.set_transform(crates[2], engine_ecs.Transform { translation: math.Vec3.new(0.0, 4.0, 0.0) })?
+    y.run(10)?
+    assert !y.physics.is_asleep(crates[2]) && y.place(crates[2])?.y < 4.0 && y.physics.is_asleep(crates[0])
+    y.run(240)?
+    assert all_asleep(y, crates) && (y.place(crates[2])?.y - 2.5).abs() < 0.02
+
+    y.physics.wake(crates[0])
+    assert !y.physics.is_asleep(crates[0])
+    y.run(240)?
+    assert all_asleep(y, crates)
+    y.physics.set_body(y.world, crates[1], Body { mass: Mass(20.0), ..crate() })?
+    assert !y.physics.is_asleep(crates[1])
+}
+
+test "sleepers fall when what they lie on goes away, moves, or when down is elsewhere" {
+    // The crate under them is taken away.
+    let y = yard()
+    let crates = stack(mut y)?
+    y.physics.remove_body(crates[0])
+    y.world.despawn(crates[0])?
+    y.run(60)?
+    assert (y.place(crates[1])?.y - 0.5).abs() < 0.05 && (y.place(crates[2])?.y - 1.5).abs() < 0.05
+
+    // A table that the game moves away from under one.
+    let t = yard()
+    let _ = t.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let table = t.put(Body { shape: block(1.0, 0.1, 1.0) }, still(0.0, 2.0, 0.0))?
+    let one = t.put(crate(), still(0.0, 2.6, 0.0))?
+    t.run(120)?
+    assert t.physics.is_asleep(one)
+    t.world.set_transform(table, engine_ecs.Transform { translation: math.Vec3.new(30.0, 2.0, 0.0) })?
+    t.run(90)?
+    assert (t.place(one)?.y - 0.5).abs() < 0.05
+
+    // The floor itself.
+    let f = yard()
+    let floor = f.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let on_it = f.put(crate(), still(0.0, 0.5, 0.0))?
+    f.run(120)?
+    assert f.physics.is_asleep(on_it)
+    f.world.set_transform(floor, engine_ecs.Transform { translation: math.Vec3.new(0.0, -3.0, 0.0) })?
+    f.run(120)?
+    assert (f.place(on_it)?.y + 2.5).abs() < 0.05
+
+    let g = yard()
+    let sleepers = stack(mut g)?
+    g.physics.gravity = math.Vec3.new(0.0, 9.81, 0.0)
+    g.run(30)?
+    assert g.place(sleepers[2])?.y > 3.0 && g.place(sleepers[0])?.y > 0.8
+}
+
+test "falling asleep and waking is no news" {
+    let y = yard()
+    let crates = stack(mut y)?
+    assert all_asleep(y, crates)
+    for _ in 0..30u32 {
+        y.run(1)?
+        assert y.physics.events().len() == 0
+    }
+    y.physics.wake(crates[1])
+    for _ in 0..30u32 {
+        y.run(1)?
+        assert y.physics.events().len() == 0
+    }
+    // But that it is lifted off is.
+    y.world.set_transform(crates[2], engine_ecs.Transform { translation: math.Vec3.new(0.0, 9.0, 0.0) })?
+    y.run(1)?
+    let exits = 0u32
+    for e in y.physics.events() { if e is .Exit { .. } { exits += 1 } }
+    assert exits == 1
+}
+
+test "nothing sleeps when that is not wanted" {
+    let y = yard()
+    y.physics.sleeping = false
+    let crates = stack(mut y)?
+    for e in crates { assert !y.physics.is_asleep(e) }
+    // And what slept wakes when it is turned off.
+    let z = yard()
+    let others = stack(mut z)?
+    assert all_asleep(z, others)
+    z.physics.sleeping = false
+    z.run(1)?
+    for e in others { assert !z.physics.is_asleep(e) }
+}
+
+test "nearly all of a heap of balls falls asleep, and none leaves the tray" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    for (x, turn) in [(1.0f32, 1.5707964f32), (-1.0f32, -1.5707964f32)] { let _ = y.put(FLOOR, Pose { place: math.Vec3.new(x, 0.0, 0.0), turn: math.Quat.from_rotation_z(turn) })? }
+    for (z, turn) in [(1.0f32, -1.5707964f32), (-1.0f32, 1.5707964f32)] { let _ = y.put(FLOOR, Pose { place: math.Vec3.new(0.0, 0.0, z), turn: math.Quat.from_rotation_x(turn) })? }
+    let balls: Vec<engine_ecs.Entity> = []
+    for i in 0..100u32 {
+        let (a, b, c) = ((i % 4).to_f32(), (i / 4 % 4).to_f32(), (i / 16).to_f32())
+        balls.push(y.put(Body { shape: Shape.Sphere { radius: Length(0.2) }, mass: Mass(1.0) }, still(a * 0.45 - 0.68 + c * 0.01, 0.5 + c * 0.5, b * 0.45 - 0.68 + c * 0.013))?)
+    }
+    y.run(1800)?
+    // Nearly all: a ball or two may go on wandering about in its hollow, and keeps those it touches awake.
+    let asleep = 0u32
+    for e in balls { if y.physics.is_asleep(e) { asleep += 1 } }
+    assert asleep >= 90
+    for e in balls {
+        let at = y.place(e)?
+        // In the tray, and not in the floor.
+        assert at.y > 0.19 && at.y < 3.0 && at.x.abs() < 0.81 && at.z.abs() < 0.81
+    }
+}

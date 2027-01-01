@@ -36,6 +36,10 @@ pub struct Weave {
     /// As in `Body`.
     pub layer: u32 = 1
     pub mask: u32 = 0xffff_ffff
+    /// Whether its folds keep off each other, and do not pass through. Points that are not neighbours then
+    /// stay most of the way between two neighbours apart, so folds lie thicker than the cloth is. It costs
+    /// about as much again as the rest of the cloth.
+    pub keeps_apart: bool = false
 }
 
 /// Keeps two points at a distance.
@@ -44,14 +48,17 @@ priv struct Tie { a: u64, b: u64, rest: f32, give: f32 }
 
 /// A body near the cloth, as the last step of the physics left it.
 @derive(Copy)
-priv struct Obstacle { shape: Option<Rounded>, pose: Pose, speed: Speed, friction: f32 }
+priv struct Obstacle { shape: Option<Rounded>, pose: Pose, speed: Speed, friction: f32, who: engine_ecs.Entity }
+
+/// What the cloth did to a body in a step: a push through its middle, and a turn about it.
+@derive(Copy)
+priv struct Shove { who: engine_ecs.Entity, push: math.Vec3, turn: math.Vec3 }
 
 /// One piece of cloth, in the world's own space.
 ///
 ///     physics.step(mut world, seconds)?
 ///     cloth.step(physics, wind, seconds)
-// ponytail: bodies push it, but it does not push back, and it passes through itself and through mesh
-// shapes. Collide its points with each other, by a grid of cells, when folds have to pile up.
+// ponytail: it passes through mesh bodies, and through other cloths.
 pub struct Cloth {
     priv weave: Weave
     priv places: Vec<math.Vec3>
@@ -66,6 +73,10 @@ pub struct Cloth {
     /// By point: the nearest pin, and how far from it the threads let it get. Made anew after pins change.
     priv tethers: Vec<Option<(u64, f32)>>
     priv tethered: bool
+    /// What it did to the bodies it touched in the last step, for `push_back`.
+    priv shoves: Vec<Shove>
+    /// Points that may come too near each other within this step.
+    priv close: Vec<(u32, u32)>
 }
 
 /// Parts of a step. More make the cloth stiffer.
@@ -79,7 +90,7 @@ priv const AIR: f32 = 1.2
 pub fn Cloth.new(weave: Weave, place: math.Vec3, turn: math.Quat) -> Cloth {
     let (columns, rows) = (weave.columns.to_u64(), weave.rows.to_u64())
     let (dx, dy) = (weave.width / (columns - 1).to_f32(), weave.height / (rows - 1).to_f32())
-    let c = Cloth { weave, places: [], before: [], speeds: [], pins: [], ease: [], ties: [], tethers: [], tethered: false }
+    let c = Cloth { weave, places: [], before: [], speeds: [], pins: [], ease: [], ties: [], tethers: [], tethered: false, shoves: [], close: [] }
     for r in 0..rows {
         for i in 0..columns {
             let flat = math.Vec3.new(i.to_f32() * dx - 0.5 * weave.width, 0.5 * weave.height - r.to_f32() * dy, 0.0)
@@ -154,6 +165,10 @@ pub fn Cloth.step(mut c: Cloth, p: Physics, wind: math.Vec3, seconds: f32) {
     for i in 0..c.places.len() { c.before[i] = c.places[i] }
     if !c.tethered { c.tether() }
     let obstacles = c.find_obstacles(p, seconds)
+    c.shoves.clear()
+    for o in obstacles { c.shoves.push(Shove { who: o.who, push: math.Vec3.ZERO, turn: math.Vec3.ZERO }) }
+    let apart = c.own_room()
+    if c.weave.keeps_apart { c.find_close(apart, seconds) }
     let part = seconds / CLOTH_PARTS.to_f32()
     let slower = 1.0 / (1.0 + c.weave.damping * part)
     let pushes: Vec<math.Vec3> = []
@@ -174,7 +189,8 @@ pub fn Cloth.step(mut c: Cloth, p: Physics, wind: math.Vec3, seconds: f32) {
         for i in 0..c.ties.len() { c.hold(c.ties[i], part) }
         c.hold_to_pins()
         for i in 0..c.ties.len() { c.hold(c.ties[c.ties.len() - 1 - i], part) }
-        for o in obstacles { c.keep_out(o, old, (1.0 - done) * seconds, part) }
+        for k in 0..c.close.len() { c.keep_apart(c.close[k], apart) }
+        for k in 0..obstacles.len() { c.keep_out(obstacles[k], k, old, (1.0 - done) * seconds, part) }
         for i in 0..c.places.len() { c.speeds[i] = c.places[i].sub(old[i]).scale(1.0 / part) }
     }
 }
@@ -263,14 +279,14 @@ priv fn Cloth.find_obstacles(c: Cloth, p: Physics, seconds: f32) -> Vec<Obstacle
         let .Some(i) = p.bodies.index_of(e) else { continue }
         let (body, state) = (p.bodies.items()[i], p.states.items()[i])
         if body.trigger || body.layer & c.weave.mask == 0 || c.weave.layer & body.mask == 0 || body.shape is .Mesh { .. } { continue }
-        out.push(Obstacle { shape: body.shape.rounded(), pose: state.pose, speed: state.speed, friction: std.f32.sqrt(body.dynamic_friction * c.weave.friction) })
+        out.push(Obstacle { shape: body.shape.rounded(), pose: state.pose, speed: state.speed, friction: std.f32.sqrt(body.dynamic_friction * c.weave.friction), who: e })
     }
     out
 }
 
 /// Pushes points out of a body, as it was `ago` seconds before the end of the step, and rubs them against it.
 // ponytail: looks where the points are, not how they came there. Sweep them if thin things cut through.
-priv fn Cloth.keep_out(mut c: Cloth, o: Obstacle, old: [math.Vec3], ago: f32, part: f32) {
+priv fn Cloth.keep_out(mut c: Cloth, o: Obstacle, which: u64, old: [math.Vec3], ago: f32, part: f32) {
     let pose = Pose { place: o.pose.place.sub(o.speed.velocity.scale(ago)), turn: o.pose.turn }
     let up = pose.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0))
     for i in 0..c.places.len() {
@@ -287,7 +303,101 @@ priv fn Cloth.keep_out(mut c: Cloth, o: Obstacle, old: [math.Vec3], ago: f32, pa
         let far = along.length()
         let held = if far > 0.0 { std.f32.min(o.friction * deep / far, 1.0) } else { 0.0 }
         c.places[i] = out.sub(along.scale(held))
+        // What moved the point pushes the body the other way, as hard.
+        let push = at.sub(c.places[i]).scale(1.0 / (part * c.ease[i]))
+        let shove = c.shoves[which]
+        c.shoves[which] = Shove { push: shove.push.add(push), turn: shove.turn.add(at.sub(o.pose.place).cross(push)), ..shove }
     }
+}
+
+/// Pushes less than this change of a sleeping body's speed, in metres per second, do not wake it: a
+/// cloth that lies on it.
+priv const LIGHT_PUSH: f32 = 0.05
+
+/// Gives the bodies the pushes that the cloth got from them in its last step: a blanket weighs on what it
+/// lies on, and a curtain slows what runs into it. Call it after `step`, and before the next step of the
+/// physics. Without it the cloth feels bodies, and they do not feel it.
+pub fn Cloth.push_back(mut c: Cloth, mut p: Physics) {
+    for s in std.mem.take(mut c.shoves) {
+        let .Some(i) = p.states.index_of(s.who) else { continue }
+        let (body, state) = (p.bodies.items()[i], p.states.items()[i])
+        if body.mass == 0.0 || s.push == math.Vec3.ZERO && s.turn == math.Vec3.ZERO { continue }
+        let (shift, own_ease) = eases(body)
+        let gain = Speed { velocity: s.push.scale(shift), spin: about_world(own_ease, state.pose.turn).mul_vec3(s.turn) }
+        if state.asleep && gain.velocity.length() < LIGHT_PUSH { continue }
+        let speed = Speed { velocity: state.speed.velocity.add(gain.velocity), spin: state.speed.spin.add(gain.spin) }
+        p.states.set(s.who, State { speed, asleep: false, rest: if state.asleep { 0.0 } else { state.rest }, ..state })
+    }
+}
+
+/// How near points that are not neighbours may come to each other.
+priv fn Cloth.own_room(c: Cloth) -> f32 {
+    let (columns, rows) = (c.weave.columns.to_f32(), c.weave.rows.to_f32())
+    0.7 * std.f32.min(c.weave.width / (columns - 1.0), c.weave.height / (rows - 1.0))
+}
+
+/// Finds the pairs of points that are not neighbours in the weave, and near enough to meet within the step.
+priv fn Cloth.find_close(mut c: Cloth, apart: f32, seconds: f32) {
+    c.close.clear()
+    let (box, fastest) = (math.Aabb.EMPTY, 0.0f32)
+    for i in 0..c.places.len() {
+        box = box.expand(c.places[i])
+        fastest = std.f32.max(fastest, c.speeds[i].length())
+    }
+    // Two may come towards each other.
+    let reach = apart + 2.0 * std.f32.min(fastest * seconds, apart)
+    // A grid of boxes as large as that, or larger if there would be too many.
+    let size = box.max.sub(box.min)
+    let cell = std.f32.max(reach, std.f32.max(size.x, std.f32.max(size.y, size.z)) / 64.0)
+    let (nx, ny, nz) = ((size.x / cell).to_u64() + 1, (size.y / cell).to_u64() + 1, (size.z / cell).to_u64() + 1)
+    let cells: Vec<u64> = []
+    let starts: Vec<u32> = Vec.filled(nx * ny * nz + 1, 0u32)
+    for i in 0..c.places.len() {
+        let at = c.places[i].sub(box.min).scale(1.0 / cell)
+        let k = std.num.min(at.x.to_u64(), nx - 1) + nx * (std.num.min(at.y.to_u64(), ny - 1) + ny * std.num.min(at.z.to_u64(), nz - 1))
+        cells.push(k)
+        starts[k + 1] += 1
+    }
+    for k in 0..nx * ny * nz { starts[k + 1] += starts[k] }
+    let sorted: Vec<u32> = Vec.filled(c.places.len(), 0u32)
+    let next: Vec<u32> = starts.clone()
+    for i in 0..c.places.len() {
+        sorted[next[cells[i]].to_u64()] = i.to_u32()
+        next[cells[i]] += 1
+    }
+    let columns = c.weave.columns.to_u64()
+    let (dx, dy) = (c.weave.width / (columns - 1).to_f32(), c.weave.height / (c.weave.rows.to_u64() - 1).to_f32())
+    for i in 0..c.places.len() {
+        let k = cells[i]
+        let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
+        for oz in z.saturating_sub(1)..std.num.min(z + 2, nz) {
+            for oy in y.saturating_sub(1)..std.num.min(y + 2, ny) {
+                for ox in x.saturating_sub(1)..std.num.min(x + 2, nx) {
+                    let other = ox + nx * (oy + ny * oz)
+                    for n in starts[other]..starts[other + 1] {
+                        let j = sorted[n.to_u64()].to_u64()
+                        if j <= i || c.places[i].distance(c.places[j]) > reach { continue }
+                        // Neighbours are held apart by the threads, which may be shorter than this.
+                        let (across, down) = ((i % columns).to_f32() - (j % columns).to_f32(), (i / columns).to_f32() - (j / columns).to_f32())
+                        if std.f32.sqrt(across * across * dx * dx + down * down * dy * dy) < 2.2 * apart { continue }
+                        c.close.push((i.to_u32(), j.to_u32()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Moves two points apart that are nearer than `apart`, each by its share.
+priv fn Cloth.keep_apart(mut c: Cloth, pair: (u32, u32), apart: f32) {
+    let (i, j) = (pair.0.to_u64(), pair.1.to_u64())
+    let (ei, ej) = (if c.pins[i] is .Some(_) { 0.0f32 } else { c.ease[i] }, if c.pins[j] is .Some(_) { 0.0f32 } else { c.ease[j] })
+    let between = c.places[j].sub(c.places[i])
+    let far = between.length()
+    if far >= apart || far < 1.0e-6 || ei + ej == 0.0 { return }
+    let out = between.scale((apart - far) / (far * (ei + ej)))
+    c.places[i] = c.places[i].sub(out.scale(ei))
+    c.places[j] = c.places[j].add(out.scale(ej))
 }
 
 /// The shortest way for a point to get `room` from the surface: which way, and how far. That is 0 or less

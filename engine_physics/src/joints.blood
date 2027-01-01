@@ -1,0 +1,292 @@
+/// Joints: bodies that hold on to each other, or to a place in the world.
+namespace engine_physics
+
+/// How a joint holds.
+@derive(Copy)
+pub enum JointKind {
+    /// The two places stay together, and the bodies turn about them as they like: a ball in a socket, a
+    /// link of a chain.
+    Pin
+    /// As a pin, and they turn only about one axis: a door, a wheel, a lid. Each body has the axis as it
+    /// is turned itself.
+    Hinge { axis_a: math.Vec3, axis_b: math.Vec3 }
+    /// The two places are pulled to `length` apart, as by a spring that swings `hertz` times a second.
+    /// `damping` is 1 for one that comes to rest without swinging, and less for one that swings on.
+    Spring { length: f32, hertz: f32, damping: f32 }
+}
+
+/// What holds two bodies together. Make one with `Physics.pin`, `hinge` or `spring`, which work out the
+/// places from where the bodies are.
+@derive(Copy)
+pub struct Joint {
+    pub a: engine_ecs.Entity
+    /// Or none, for a place in the world.
+    pub b: Option<engine_ecs.Entity>
+    /// Where it holds each body: from the body's middle, as the body is turned itself. For the world, the
+    /// place in it.
+    pub at_a: math.Vec3
+    pub at_b: math.Vec3
+    pub kind: JointKind
+    /// Whether the two still collide with each other. Mostly they are made to overlap.
+    pub collide: bool = false
+}
+
+/// A joint that a `Physics` has.
+@derive(Copy, Eq, Show)
+pub struct JointHandle { priv id: u64 }
+
+/// No body: the world.
+priv const WORLD: u64 = std.u64.MAX
+
+/// A joint while steps are solved.
+@derive(Copy)
+priv struct Link {
+    id: u64
+    joint: Joint
+    /// Which movers, in this step.
+    a: u64 = 0
+    b: u64 = WORLD
+    /// From each body's middle to its place, in the world, and how far the places were apart when the step
+    /// began: from a's to b's.
+    arm_a: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    arm_b: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    apart: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What a pull between the places has to move, as a matrix, and what was pulled.
+    mass: math.Mat3 = math.Mat3.IDENTITY
+    pull: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// A hinge: two ways across its axis, how far b's axis was bent towards each, what a twist about
+    /// each has to turn, and what was twisted.
+    across: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    bent: [f32; 2] = [0.0; 2]
+    turn_mass: [f32; 2] = [0.0; 2]
+    twist: [f32; 2] = [0.0; 2]
+    /// A spring: which way it goes, how much longer it was than it wants to be, and what it has to move.
+    along: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    longer: f32 = 0.0
+    along_mass: f32 = 0.0
+}
+
+/// A body of a link, or the world, which nothing moves.
+priv fn side(movers: [Mover], i: u64) -> (Speed, Ease, math.Vec3, math.Vec3) {
+    if i == WORLD { return (Speed {}, Ease { shift: 0.0, turn: math.Mat3.from_cols(math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO) }, math.Vec3.ZERO, math.Vec3.ZERO) }
+    (movers[i].speed, movers[i].ease, movers[i].moved, movers[i].turned)
+}
+
+/// A way across `axis`.
+priv fn across_of(axis: math.Vec3) -> math.Vec3 {
+    let other = if axis.y.abs() > 0.9 { math.Vec3.new(1.0, 0.0, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+    axis.cross(other).normalize_or_zero()
+}
+
+/// How much the place at `arm` gives way to a push along each axis: the speed it gets from it.
+priv fn gives(ease: Ease, arm: math.Vec3, push: math.Vec3) -> math.Vec3 { push.scale(ease.shift).add(ease.turn.mul_vec3(arm.cross(push)).cross(arm)) }
+
+/// What a pull between two places has to move, whichever way it goes.
+priv fn mass_between(ea: Ease, arm_a: math.Vec3, eb: Ease, arm_b: math.Vec3) -> math.Mat3 {
+    let axes = [math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0), math.Vec3.new(0.0, 0.0, 1.0)]
+    let given = math.Mat3.from_cols(
+        gives(ea, arm_a, axes[0]).add(gives(eb, arm_b, axes[0])),
+        gives(ea, arm_a, axes[1]).add(gives(eb, arm_b, axes[1])),
+        gives(ea, arm_a, axes[2]).add(gives(eb, arm_b, axes[2])),
+    )
+    // Nothing gives way when both are held, and then nothing is pulled.
+    given.try_inverse() ?? math.Mat3.from_cols(math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO)
+}
+
+/// Works out what the step begins with.
+pub fn Link.prepare(mut l: Link, movers: [Mover]) {
+    let (_, ea, _, _) = side(movers, l.a)
+    let (_, eb, _, _) = side(movers, l.b)
+    let (pa, ta) = (movers[l.a].pose.place, movers[l.a].pose.turn)
+    let (pb, tb) = if l.b == WORLD { (l.joint.at_b, math.Quat.IDENTITY) } else { (movers[l.b].pose.place, movers[l.b].pose.turn) }
+    l.arm_a = ta.mul_vec3(l.joint.at_a)
+    l.arm_b = if l.b == WORLD { math.Vec3.ZERO } else { tb.mul_vec3(l.joint.at_b) }
+    l.apart = pb.add(l.arm_b).sub(pa.add(l.arm_a))
+    l.mass = mass_between(ea, l.arm_a, eb, l.arm_b)
+    match l.joint.kind {
+        .Pin => {}
+        .Hinge { axis_a, axis_b } => {
+            let (one, two) = (ta.mul_vec3(axis_a).normalize_or_zero(), tb.mul_vec3(axis_b).normalize_or_zero())
+            let first = across_of(one)
+            l.across = [first, one.cross(first)]
+            let bend = one.cross(two)
+            for k in 0..2u64 {
+                let t = l.across[k]
+                let gives_way = t.dot(ea.turn.mul_vec3(t).add(eb.turn.mul_vec3(t)))
+                l.bent[k] = bend.dot(t)
+                l.turn_mass[k] = if gives_way > 0.0 { 1.0 / gives_way } else { 0.0 }
+            }
+        }
+        .Spring { length, .. } => {
+            let far = l.apart.length()
+            l.along = if far > 1.0e-6 { l.apart.scale(1.0 / far) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+            l.longer = far - length
+            let (sa, sb) = (l.arm_a.cross(l.along), l.arm_b.cross(l.along))
+            let gives_way = ea.shift + eb.shift + sa.dot(ea.turn.mul_vec3(sa)) + sb.dot(eb.turn.mul_vec3(sb))
+            l.along_mass = if gives_way > 0.0 { 1.0 / gives_way } else { 0.0 }
+        }
+    }
+}
+
+priv fn put_back(mut movers: Vec<Mover>, i: u64, s: Speed) { if i != WORLD { movers[i].speed = s } }
+
+/// Pulls as hard as the last part of a step did.
+pub fn Link.resume(l: Link, mut movers: Vec<Mover>) {
+    let (a, ea, _, _) = side(movers, l.a)
+    let (b, eb, _, _) = side(movers, l.b)
+    let pull = if l.joint.kind is .Spring { .. } { l.along.scale(l.pull.x) } else { l.pull }
+    a = pushed(a, ea, l.arm_a, pull.neg())
+    b = pushed(b, eb, l.arm_b, pull)
+    if l.joint.kind is .Hinge { .. } {
+        let turn = l.across[0].scale(l.twist[0]).add(l.across[1].scale(l.twist[1]))
+        a.spin = a.spin.sub(ea.turn.mul_vec3(turn))
+        b.spin = b.spin.add(eb.turn.mul_vec3(turn))
+    }
+    put_back(mut movers, l.a, a)
+    put_back(mut movers, l.b, b)
+}
+
+/// A vector no longer than `most`.
+priv fn at_most(v: math.Vec3, most: f32) -> math.Vec3 {
+    let long = v.length()
+    if long > most { v.scale(most / long) } else { v }
+}
+
+/// Changes both bodies' speeds so that the joint holds. With `soft` it also pulls back what has come
+/// apart, as a contact pushes out what overlaps. Springs only pull with it.
+pub fn Link.hold(mut l: Link, mut movers: Vec<Mover>, h: f32, soft: Option<Softness>) {
+    let (a, ea, _, _) = side(movers, l.a)
+    let (b, eb, _, _) = side(movers, l.b)
+    // Where the places are by now. Unlike a contact, a joint is far from the middle of what swings on it,
+    // and a body that turns takes its place along in a curve.
+    let (pa, ta) = (movers[l.a].pose.place.add(movers[l.a].moved), movers[l.a].pose.turn)
+    let (pb, tb) = if l.b == WORLD { (l.joint.at_b, math.Quat.IDENTITY) } else { (movers[l.b].pose.place.add(movers[l.b].moved), movers[l.b].pose.turn) }
+    l.arm_a = ta.mul_vec3(l.joint.at_a)
+    l.arm_b = if l.b == WORLD { math.Vec3.ZERO } else { tb.mul_vec3(l.joint.at_b) }
+    let apart = pb.add(l.arm_b).sub(pa.add(l.arm_a))
+    let parting = b.at(l.arm_b).sub(a.at(l.arm_a))
+    if l.joint.kind is .Spring { length, hertz, damping } {
+        let .Some(_) = soft else { return }
+        let s = soft_as(std.f32.min(hertz, 0.25 / h), damping, h)
+        let far = apart.length()
+        if far > 1.0e-6 { l.along = apart.scale(1.0 / far) }
+        let (sa, sb) = (l.arm_a.cross(l.along), l.arm_b.cross(l.along))
+        let gives_way = ea.shift + eb.shift + sa.dot(ea.turn.mul_vec3(sa)) + sb.dot(eb.turn.mul_vec3(sb))
+        l.along_mass = if gives_way > 0.0 { 1.0 / gives_way } else { 0.0 }
+        let longer = far - length
+        let more = -l.along_mass * s.push * (parting.dot(l.along) + s.rate * longer) - s.release * l.pull.x
+        l.pull = math.Vec3.new(l.pull.x + more, 0.0, 0.0)
+        a = pushed(a, ea, l.arm_a, l.along.scale(-more))
+        b = pushed(b, eb, l.arm_b, l.along.scale(more))
+        put_back(mut movers, l.a, a)
+        put_back(mut movers, l.b, b)
+        return
+    }
+    // A small thing on a long arm is moved far more easily across the arm than along it, so this has to
+    // follow the arm as it turns within the step.
+    l.mass = mass_between(ea, l.arm_a, eb, l.arm_b)
+    let more = if soft is .Some(s) {
+        l.mass.mul_vec3(parting.add(at_most(apart.scale(s.rate), MOST_PUSH))).scale(-s.push).sub(l.pull.scale(s.release))
+    } else {
+        l.mass.mul_vec3(parting).neg()
+    }
+    l.pull = l.pull.add(more)
+    a = pushed(a, ea, l.arm_a, more.neg())
+    b = pushed(b, eb, l.arm_b, more)
+    if l.joint.kind is .Hinge { axis_a, axis_b } {
+        let bend = ta.mul_vec3(axis_a).normalize_or_zero().cross(tb.mul_vec3(axis_b).normalize_or_zero())
+        for k in 0..2u64 {
+            let t = l.across[k]
+            let bent = bend.dot(t)
+            let bending = b.spin.sub(a.spin).dot(t)
+            let twist = if soft is .Some(s) { -l.turn_mass[k] * s.push * (bending + s.rate * bent) - s.release * l.twist[k] } else { -l.turn_mass[k] * bending }
+            l.twist[k] += twist
+            a.spin = a.spin.sub(ea.turn.mul_vec3(t.scale(twist)))
+            b.spin = b.spin.add(eb.turn.mul_vec3(t.scale(twist)))
+        }
+    }
+    put_back(mut movers, l.a, a)
+    put_back(mut movers, l.b, b)
+}
+
+priv fn Physics.pose_of(p: Physics, e: engine_ecs.Entity) -> Pose fails { PhysicsError } {
+    let .Some(i) = p.states.index_of(e) else { fail PhysicsError.NoBody }
+    p.states.items()[i].pose
+}
+
+/// `place` in the world, as the body at `pose` has it.
+priv fn own(pose: Pose, place: math.Vec3) -> math.Vec3 { pose.turn.conjugate().mul_vec3(place.sub(pose.place)) }
+
+/// A joint that holds `a` to `b`, or to the world, at `place` in the world, where they are now. The bodies
+/// turn about it as they like. Give it to `add_joint`.
+pub fn Physics.pin(p: Physics, a: engine_ecs.Entity, b: Option<engine_ecs.Entity>, place: math.Vec3) -> Joint fails { PhysicsError } {
+    let at_b = if b is .Some(e) { own(p.pose_of(e)?, place) } else { place }
+    Joint { a, b, at_a: own(p.pose_of(a)?, place), at_b, kind: .Pin }
+}
+
+/// A joint as `pin` makes it, about which the bodies turn only around `axis`: a direction in the world,
+/// as they are now.
+pub fn Physics.hinge(p: Physics, a: engine_ecs.Entity, b: Option<engine_ecs.Entity>, place: math.Vec3, axis: math.Vec3) -> Joint fails { PhysicsError } {
+    let pin = p.pin(a, b, place)?
+    let axis_b = if b is .Some(e) { p.pose_of(e)?.turn.conjugate().mul_vec3(axis) } else { axis }
+    Joint { kind: .Hinge { axis_a: p.pose_of(a)?.turn.conjugate().mul_vec3(axis), axis_b }, ..pin }
+}
+
+/// A spring from `place_a` on `a` to `place_b` on `b`, or in the world, both places in the world, as they
+/// are now. It wants to stay as long as it is.
+pub fn Physics.spring(p: Physics, a: engine_ecs.Entity, b: Option<engine_ecs.Entity>, place_a: math.Vec3, place_b: math.Vec3, hertz: f32, damping: f32) -> Joint fails { PhysicsError } {
+    let at_b = if b is .Some(e) { own(p.pose_of(e)?, place_b) } else { place_b }
+    Joint { a, b, at_a: own(p.pose_of(a)?, place_a), at_b, kind: .Spring { length: place_a.distance(place_b), hertz: std.f32.max(hertz, 0.01), damping: std.f32.max(damping, 0.0) } }
+}
+
+/// Holds two bodies together from the next step on, until `remove_joint`, or until one of them is gone.
+/// Fails `NoBody` if one of them has none.
+pub fn Physics.add_joint(mut p: Physics, joint: Joint) -> JointHandle fails { PhysicsError } {
+    let _ = p.pose_of(joint.a)?
+    if joint.b is .Some(e) { let _ = p.pose_of(e)? }
+    p.joint_ids += 1
+    p.links.push(Link { id: p.joint_ids, joint })
+    p.wake(joint.a)
+    if joint.b is .Some(e) { p.wake(e) }
+    JointHandle { id: p.joint_ids }
+}
+
+pub fn Physics.remove_joint(mut p: Physics, handle: JointHandle) {
+    for i in 0..p.links.len() {
+        if p.links[i].id != handle.id { continue }
+        let joint = p.links[i].joint
+        let _ = p.links.remove(i) ?? Link { id: 0, joint }
+        p.wake(joint.a)
+        if joint.b is .Some(e) { p.wake(e) }
+        return
+    }
+}
+
+/// The joint, if it is still there.
+pub fn Physics.joint(p: Physics, handle: JointHandle) -> Option<Joint> {
+    for l in p.links { if l.id == handle.id { return .Some(l.joint) } }
+    .None
+}
+
+/// Finds each joint's bodies for this step, and lets go of those whose bodies are gone.
+priv fn place_links(mut p: Physics) {
+    let kept: Vec<Link> = []
+    for old in p.links {
+        let l = old
+        let .Some(a) = p.bodies.index_of(l.joint.a) else { continue }
+        l.a = a
+        l.b = WORLD
+        if l.joint.b is .Some(e) {
+            let .Some(b) = p.bodies.index_of(e) else { continue }
+            l.b = b
+        }
+        kept.push(l)
+    }
+    p.links = move kept
+}
+
+/// Whether a joint keeps these two from colliding.
+priv fn linked(p: Physics, i: u64, j: u64) -> bool {
+    for l in p.links { if !l.joint.collide && (l.a == i && l.b == j || l.a == j && l.b == i) { return true } }
+    false
+}

@@ -177,3 +177,79 @@ test "a body that moves takes the cloth along, and does not pass through it" {
     }
     assert (c.points()[220].x - 2.0).abs() < 0.2
 }
+
+/// How low a crate on a spring hangs after a towel has fallen on it, if the towel pushes back or not.
+priv fn weighed(pushes: bool) -> f32 fails { engine_ecs.EcsError, PhysicsError } {
+    let y = yard()
+    let crate = y.put(Body { shape: block(0.4, 0.1, 0.4), mass: Mass(1.0), damping: Damping(2.0), spin_damping: Damping(5.0) }, still(0.0, 2.0, 0.0))?
+    let _ = y.physics.add_joint(y.physics.spring(crate, .None, y.place(crate)?, math.Vec3.new(0.0, 3.0, 0.0), 2.0, 1.0)?)?
+    let c = flat(towel(), 2.3)
+    for _ in 0..360u32 {
+        y.run(1)?
+        c.step(y.physics, STILL_AIR, TICK)
+        if pushes { c.push_back(mut y.physics) }
+    }
+    // The towel is still on it.
+    let on = 0u32
+    for at in c.points() { if at.y > y.place(crate)?.y - 1.5 { on += 1 } }
+    assert on == 441 && math.Vec3.new(y.place(crate)?.x, 0.0, y.place(crate)?.z).length() < 0.05
+    y.place(crate)?.y
+}
+
+test "a cloth weighs on what it lies on, as much as it weighs" {
+    // The spring swings twice a second, so a kilogram hangs g over the square of that, in radians, lower.
+    let per_newton = 1.0 / (std.f32.TAU * 2.0 * std.f32.TAU * 2.0)
+    let (alone, under) = (weighed(false)?, weighed(true)?)
+    assert (2.0 - alone - 9.81 * per_newton).abs() < 0.005
+    // The towel is 0.2 kg on each of its four square metres.
+    let more = alone - under
+    assert (more - 0.8 * 9.81 * per_newton).abs() < 0.012
+}
+
+test "a cloth that lies on a sleeper lets it sleep, and one that falls on something light wakes it" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let heavy = y.put(Body { shape: block(0.4, 0.4, 0.4), mass: Mass(50.0) }, still(0.0, 0.4, 0.0))?
+    let light = y.put(Body { shape: block(0.2, 0.2, 0.2), mass: Mass(0.2) }, still(5.0, 0.2, 0.0))?
+    y.run(90)?
+    assert y.physics.is_asleep(heavy) && y.physics.is_asleep(light)
+    let (one, two) = (flat(towel(), 1.2), Cloth.new(towel(), math.Vec3.new(5.0, 0.8, 0.0), math.Quat.from_rotation_x(-0.5 * std.f32.PI)))
+    let woke = false
+    for _ in 0..120u32 {
+        y.run(1)?
+        one.step(y.physics, STILL_AIR, TICK)
+        one.push_back(mut y.physics)
+        two.step(y.physics, STILL_AIR, TICK)
+        two.push_back(mut y.physics)
+        assert y.physics.is_asleep(heavy)
+        woke = woke || !y.physics.is_asleep(light)
+    }
+    assert woke
+}
+
+/// The nearest that two points of a cloth are that are not neighbours in it, as a share of what
+/// `keeps_apart` holds them to, after it has fallen edge first onto the floor and into a heap.
+priv fn nearest_in_heap(keeps_apart: bool) -> f32 fails { engine_ecs.EcsError, PhysicsError } {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let c = Cloth.new(Weave { keeps_apart, ..towel() }, math.Vec3.new(0.0, 1.3, 0.0), math.Quat.from_rotation_x(0.2))
+    y.drape(mut c, STILL_AIR, 240)?
+    // Seven tenths of the tenth of a metre between its threads.
+    let (nearest, apart) = (std.f32.INFINITY, 0.07f32)
+    for i in 0..441u64 {
+        for j in i + 1..441u64 {
+            let (across, down) = ((i % 21).to_f32() - (j % 21).to_f32(), (i / 21).to_f32() - (j / 21).to_f32())
+            if across * across + down * down < 6.0 { continue }
+            nearest = std.f32.min(nearest, c.places[i].distance(c.places[j]))
+        }
+    }
+    // It lies in a heap: nothing of it is higher than a third of its own height.
+    for at in c.points() { assert at.y < 0.7 && at.y > 0.0 }
+    assert longest(c) < 0.1
+    nearest / apart
+}
+
+test "folds keep off each other where that is asked for, and pass through each other where not" {
+    assert nearest_in_heap(false)? < 0.3
+    assert nearest_in_heap(true)? > 0.85
+}

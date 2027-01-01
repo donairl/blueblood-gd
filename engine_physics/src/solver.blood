@@ -36,6 +36,8 @@ priv struct Mover {
     /// How far it has moved and turned in this step.
     moved: math.Vec3
     turned: math.Vec3
+    /// Whether it only stands still because it sleeps: then others lie on it as softly as before.
+    sleeps: bool = false
 }
 
 /// A touch while a step is solved.
@@ -116,30 +118,43 @@ priv const BOUNCE_ROUNDS: u32 = 8
 /// Surfaces that slide over each other slower than this hold as if they did not.
 priv const STILL: f32 = 0.05
 
-priv fn softness(hertz: f32, h: f32) -> Softness {
+/// A pull at one end of a chain has to get to the other within a part of a step, and gets one link
+/// further in each round.
+priv const JOINT_ROUNDS: u32 = 4
+
+priv fn softness(hertz: f32, h: f32) -> Softness { soft_as(hertz, CONTACT_DAMPING, h) }
+
+/// For something that swings `hertz` times a second, and comes to rest without swinging on if `damping`
+/// is 1 or more.
+priv fn soft_as(hertz: f32, damping: f32, h: f32) -> Softness {
     let omega = std.f32.TAU * hertz
-    let a = 2.0 * CONTACT_DAMPING + h * omega
+    let a = 2.0 * damping + h * omega
     let b = h * omega * a
     Softness { rate: omega / a, push: b / (1.0 + b), release: 1.0 / (1.0 + b) }
 }
 
 /// Moves everything `seconds` on, such that nothing goes further into what it touches.
-priv fn solve(mut movers: Vec<Mover>, mut contacts: Vec<Contact>, gravity: math.Vec3, seconds: f32) {
+priv fn solve(mut movers: Vec<Mover>, mut contacts: Vec<Contact>, mut links: Vec<Link>, gravity: math.Vec3, seconds: f32) {
     let h = seconds / PARTS.to_f32()
     let hertz = std.f32.min(CONTACT_HERTZ, 0.25 / h)
     // What does not give way needs a firmer push from the other.
     let (soft, firm) = (softness(hertz, h), softness(2.0 * hertz, h))
     for i in 0..contacts.len() { contacts[i].prepare(movers) }
+    for i in 0..links.len() { links[i].prepare(movers) }
     for _ in 0..PARTS {
         for i in 0..movers.len() { movers[i].accelerate(gravity, h) }
         for i in 0..contacts.len() { contacts[i].resume(mut movers) }
+        for i in 0..links.len() { links[i].resume(mut movers) }
         for i in 0..contacts.len() {
-            let fixed = movers[contacts[i].a].ease.shift == 0.0 || movers[contacts[i].b].ease.shift == 0.0
+            let (a, b) = (movers[contacts[i].a], movers[contacts[i].b])
+            let fixed = a.ease.shift == 0.0 && !a.sleeps || b.ease.shift == 0.0 && !b.sleeps
             contacts[i].resist(mut movers, h, .Some(if fixed { firm } else { soft }))
         }
+        for _ in 0..JOINT_ROUNDS { for i in 0..links.len() { links[i].hold(mut movers, h, .Some(firm)) } }
         for i in 0..movers.len() { movers[i].advance(h) }
         // Once more without the springs, to take out the speed they gave.
         for i in 0..contacts.len() { contacts[i].resist(mut movers, h, .None) }
+        for _ in 0..JOINT_ROUNDS { for i in 0..links.len() { links[i].hold(mut movers, h, .None) } }
     }
     // Corners that land together only come off together after a few rounds.
     for _ in 0..BOUNCE_ROUNDS { for i in 0..contacts.len() { contacts[i].bounce(mut movers) } }
