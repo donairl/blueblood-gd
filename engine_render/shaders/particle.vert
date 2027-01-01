@@ -76,6 +76,6 @@ void main() {
     v_color = particles.color * (particles.glows != 0 ? vec3(1.0) : scattered(at));
     v_away = at - frame.eye;
     float shown = mix(1.0, smoothstep(0.0, 0.1, age), particles.apart); // a burst is there at once
-    v_cover = shown * (1.0 - age * age) * (size * size) / (drawn * drawn);
+    v_cover = particles.opacity * shown * (1.0 - age * age) * (size * size) / (drawn * drawn);
     gl_Position = middle + vec4(v_at * drawn * zoom, 0.0, 0.0);
 }

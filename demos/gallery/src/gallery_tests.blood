@@ -37,6 +37,7 @@ priv layer Resizing(frames: u64): engine_core.Input needs { engine_render.Headle
         if done >= frames { [engine_core.InputEvent.Quit].to_vec() } else { [] }
     }
     fn lock_mouse(locked: bool) -> bool { true }
+    fn cursor() -> math.Vec2 { math.Vec2 {} }
 }
 
 test "resizing replaces the target without leaking, even when that fails" {

@@ -77,6 +77,9 @@ pub service Input {
     /// Hides the cursor and keeps it in the window, so the mouse can turn a camera without end, or
     /// gives it back. Returns false if the system refuses.
     fn lock_mouse(locked: bool) -> bool;
+    /// Where the cursor is, as shares of the window from its top left corner. It means nothing while the
+    /// mouse is locked.
+    fn cursor() -> math.Vec2;
 }
 
 /// What the player holds, and has just pressed or let go.
@@ -181,6 +184,7 @@ pub layer Input.QuitAfter(frames: u64): Input {
     let polls: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
     fn poll() -> Vec<InputEvent> { if count(polls) > frames { [InputEvent.Quit].to_vec() } else { [] } }
     fn lock_mouse(locked: bool) -> bool { true }
+    fn cursor() -> math.Vec2 { math.Vec2 {} }
 }
 
 /// Test input: a player who does `frames[0]` in the first frame, `frames[1]` in the second, and so
@@ -189,4 +193,5 @@ pub layer Input.Script(frames: Vec<Vec<InputEvent>>): Input {
     let polls: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
     fn poll() -> Vec<InputEvent> { frames.get(count(polls) - 1) ?? [InputEvent.Quit].to_vec() }
     fn lock_mouse(locked: bool) -> bool { true }
+    fn cursor() -> math.Vec2 { math.Vec2 {} }
 }

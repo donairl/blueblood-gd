@@ -164,6 +164,8 @@ pub fn Assets.draw_mirrored(a: Assets, w: engine_ecs.World, mut scene: engine_co
     draw_view(a, w, mut scene, aspect, .Some(last_view_proj))
 }
 
+priv const HOUR_NS: u64 = 3_600_000_000_000
+
 priv fn draw_view(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32, last: Option<math.Mat4>) -> u64 needs { Renderer } {
     let .Some(view) = scene.view(w, aspect) else { return 0 }
     Renderer.set_frame(FrameParams {
@@ -181,6 +183,7 @@ priv fn draw_view(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, 
         fog_forward: view.fog.forward
         mirror: if last is .Some(_) { view.mirror } else { 0.0 }
         last_view_proj: last ?? math.Mat4.IDENTITY
+        time: (scene.now_ns % HOUR_NS).to_f32() * 1.0e-9
     })
     Renderer.set_lamps(list_lamps(scene.find_lamps(w, view)))
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)
@@ -275,6 +278,7 @@ pub fn Assets.draw_particles(a: Assets, w: engine_ecs.World, scene: engine_core.
             count: p.count.to_i32()
             glows: if p.glows { 1 } else { 0 }
             apart: if p.burst.is_some() { 0.0 } else { 1.0 }
+            opacity: p.opacity
         })
     }
 }

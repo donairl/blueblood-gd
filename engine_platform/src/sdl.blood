@@ -19,6 +19,8 @@ pub extern service Sdl {
     fn create_window(title: std.ffi.CStr, w: i32, h: i32, flags: u64) -> Option<WindowPtr> = "SDL_CreateWindow"
     fn destroy_window(w: WindowPtr) = "SDL_DestroyWindow"
     fn window_size_in_pixels(w: WindowPtr, mut width: i32, mut height: i32) -> bool = "SDL_GetWindowSizeInPixels"
+    fn window_size(w: WindowPtr, mut width: i32, mut height: i32) -> bool = "SDL_GetWindowSize"
+    fn mouse_state(mut x: f32, mut y: f32) -> u32 = "SDL_GetMouseState"
     fn poll_event(@ptr mut event: [u64]) -> bool = "SDL_PollEvent"
     fn set_relative_mouse_mode(w: WindowPtr, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
     fn gl_set_attribute(attr: i32, value: i32) -> bool = "SDL_GL_SetAttribute"
@@ -99,6 +101,14 @@ priv fn framebuffer_size(win: Window) -> engine_render.Size needs { Sdl } {
         width: engine_render.Extent(std.num.clamp(w, 1, 16384).to_u32())
         height: engine_render.Extent(std.num.clamp(h, 1, 16384).to_u32())
     }
+}
+
+/// The mouse is told in the window's own units, which need not be pixels.
+priv fn cursor_share(win: Window) -> math.Vec2 needs { Sdl } {
+    let (w, h, x, y) = (1i32, 1i32, 0.0f32, 0.0f32)
+    let _ = Sdl.window_size(win.ptr, mut w, mut h)
+    let _ = Sdl.mouse_state(mut x, mut y)
+    math.Vec2.new(x / std.num.max(w, 1).to_f32(), y / std.num.max(h, 1).to_f32())
 }
 
 /// Empties the event queue. SIGINT and SIGTERM ask to quit, as closing the window does.

@@ -154,6 +154,9 @@ pub struct FrameParams {
     pub mirror: f32 = 0.0
     /// What `view_proj` was in that picture.
     pub last_view_proj: math.Mat4 = math.Mat4.IDENTITY
+    /// In seconds. It starts again every hour, before 32 bits get too coarse for it.
+    pub time: f32 = 0.0
+    pub pad: [f32; 3] = [0.0; 3]
 }
 
 /// What differs between objects. The layout is the `Object` uniform block's (std140).
@@ -222,7 +225,9 @@ pub struct ParticleParams {
     /// The share of a life between the first and the last to leave: 1 if they keep coming, or 0 for a
     /// burst.
     pub apart: f32
-    pub pad: [i32; 3] = [0; 3]
+    /// How much of what is behind it the middle of each hides.
+    pub opacity: f32
+    pub pad: [i32; 2] = [0; 2]
 }
 
 /// One lamp, as shaders see it.

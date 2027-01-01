@@ -28,6 +28,7 @@ priv layer Hands(script: Vec<Vec<engine_core.InputEvent>>): engine_core.Input, L
         locks.with_mutex { mut l => l.push(locked) }
         true
     }
+    fn cursor() -> math.Vec2 { math.Vec2 {} }
     fn seen() -> Vec<bool> { locks.with_mutex { mut l => l.clone() } }
 }
 
@@ -59,7 +60,7 @@ priv fn play(script: Vec<Vec<engine_core.InputEvent>>, steps: u64, frame_ns: u64
         }
         let newest = m.marbles[m.marbles.len() - 1]
         let speed = m.physics.speed(newest) ?? engine_physics.Speed {}
-        Played { eye: m.world.transform(m.camera)?, thrown: m.player.thrown, steps: m.ticks, frames, locks: Locks.seen(), splashes: m.splashes.all.len(), last: (speed.velocity, m.world.transform(newest)?.translation) }
+        Played { eye: m.world.transform(m.camera)?, thrown: m.player.thrown, steps: m.ticks, frames, locks: Locks.seen(), splashes: m.splashes.all().len(), last: (speed.velocity, m.world.transform(newest)?.translation) }
     }
 }
 

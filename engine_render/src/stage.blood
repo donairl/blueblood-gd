@@ -53,7 +53,7 @@ pub fn Stage.destroy(move s: Stage) needs { Renderer } {
 }
 
 /// Draws the shadows, then the world in linear HDR, then shows that in the window, as big as that is
-/// now. `now_ns` is for the particles: see `Assets.draw_particles`. Returns how many meshes were in view.
+/// now. `now_ns` is for the particles, see `Assets.draw_particles`, and for `frame.time` in shaders. Returns how many meshes were in view.
 /// Call `Renderer.present` after it.
 pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) -> u64 needs { Renderer } fails { RenderError } {
     let size = Renderer.window_size()
@@ -65,6 +65,7 @@ pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) ->
     }
     let aspect = size.aspect()
     s.scene.place(w, alpha)
+    s.scene.now_ns = now_ns
     s.shadows.draw(s.assets, w, mut s.scene, aspect)
     Renderer.begin_pass(s.target, math.Vec3.ZERO)
     let drawn = if s.last is .Some(last) { s.assets.draw_mirrored(w, mut s.scene, aspect, s.target, last) } else { s.assets.draw(w, mut s.scene, aspect) }

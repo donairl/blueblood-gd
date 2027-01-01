@@ -35,7 +35,7 @@ pub struct Marbles {
     priv looks: Vec<engine_ecs.MaterialHandle>
     /// Oldest first.
     priv marbles: Vec<engine_ecs.Entity>
-    priv splashes: Splashes
+    priv splashes: engine_render.Splashes
     priv ticks: u64
 }
 
@@ -104,7 +104,7 @@ pub fn Marbles.new(mut assets: engine_render.Assets, shader: engine_render.Shade
     let pool = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER, 0.0) })?
     world.set_mesh(pool, assets.add_mesh(sheet)?, water)?
     physics.set_body(world, pool, engine_physics.Body { shape: engine_physics.Shape.Plane, trigger: true })?
-    let splashes = Splashes { all: [], rings: assets.add_mesh(ripple_rings())?, water }
+    let splashes = engine_render.Splashes.new(assets.add_mesh(engine_render.ripple_rings())?, water)
     let depths = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, WATER - 0.4, 0.0) })?
     physics.set_body(world, depths, engine_physics.Body { shape: engine_physics.Shape.Plane, trigger: true })?
 
@@ -174,12 +174,12 @@ pub fn Marbles.step(mut m: Marbles, step_ns: u64) fails { engine_ecs.EcsError, e
         if a == m.depths { gone.push(b) }
     }
     let now_ns = m.ticks * step_ns
-    move_splashes(mut m.splashes, mut m.world, now_ns)?
+    m.splashes.step(mut m.world, now_ns)?
     for e in wet {
         let .Some(speed) = m.physics.speed(e) else { continue }
         let t = m.world.transform(e)?
         let place = math.Vec3.new(t.translation.x, WATER, t.translation.z)
-        add_splash(mut m.splashes, mut m.world, place, t.scale.x * 0.5, std.f32.max(-speed.velocity.y, 0.0), now_ns)?
+        m.splashes.add(mut m.world, place, t.scale.x * 0.5, std.f32.max(-speed.velocity.y, 0.0), now_ns)?
     }
     for e in gone {
         m.forget(e)

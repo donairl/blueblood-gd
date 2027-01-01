@@ -18,7 +18,7 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
 }
 
 test "uniform blocks have the layout the shaders declare" {
-    assert std.mem.size_of<FrameParams>() == 208
+    assert std.mem.size_of<FrameParams>() == 224
     assert std.mem.size_of<ObjectParams>() == 96
     assert std.mem.size_of<ShadowParams>() == 1312
     assert std.mem.size_of<LampList>() == 1040
@@ -211,6 +211,7 @@ test "each cloud of particles is drawn where its entity is, as old as the clock 
         let p = engine_ecs.Particles {
             count: engine_ecs.ParticleCount(7), life: engine_ecs.Seconds(2.0), spread: RED, velocity: BLUE, scatter: engine_ecs.Reach(0.5)
             rise: -9.5, drag: engine_ecs.Reach(0.25), size: engine_ecs.Distance(0.125), color: math.Vec3.splat(3.0), glows: true
+            opacity: engine_ecs.Share(0.5)
         }
         w.set_particles(smoke, p)?
         w.set_particles(hill, engine_ecs.Particles { glows: false, ..p })?
@@ -225,7 +226,7 @@ test "each cloud of particles is drawn where its entity is, as old as the clock 
             assert clouds[0].glows == 1 && clouds[1].glows == 0
             assert clouds[0].model == math.Mat4.from_translation(math.Vec3.new(1.0, 2.5, 3.0))
             for c in clouds {
-                assert c.generation == generation && c.phase == 0.25 && c.apart == 1.0 && c.pixel == 2.0 / WINDOW.height.to_f32()
+                assert c.generation == generation && c.phase == 0.25 && c.apart == 1.0 && c.opacity == 0.5 && c.pixel == 2.0 / WINDOW.height.to_f32()
                 assert c.count == 7 && c.life == 2.0 && c.spread == RED && c.velocity == BLUE && c.scatter == 0.5
                 assert c.rise == -9.5 && c.drag == 0.25 && c.size == 0.125 && c.color == math.Vec3.splat(3.0)
             }

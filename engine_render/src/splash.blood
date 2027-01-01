@@ -1,21 +1,31 @@
-namespace marbles
+namespace engine_render
 
 /// How long the ripples of a splash last, in seconds.
 priv const RIPPLES_LAST: f32 = 1.5
 
 /// Most splashes at once. Each one more takes the oldest away.
-priv const MANY_SPLASHES: u64 = 48
+pub const MANY_SPLASHES: u64 = 48
 
 /// Where something fell into the water: the drops that it threw up, and the ripples that run from there.
 @derive(Copy)
-priv struct Splash { drops: engine_ecs.Entity, ripples: engine_ecs.Entity, place: math.Vec3, strength: f32, from_ns: u64 }
+pub struct Splash { pub drops: engine_ecs.Entity, pub ripples: engine_ecs.Entity, pub place: math.Vec3, pub strength: f32, pub from_ns: u64 }
 
-/// Oldest first.
-priv struct Splashes { all: Vec<Splash>, rings: engine_ecs.MeshHandle, water: engine_ecs.MaterialHandle }
+/// The splashes that are still to be seen in a world, which has room for two entities for each.
+pub struct Splashes {
+    /// Oldest first.
+    priv all: Vec<Splash>
+    priv rings: engine_ecs.MeshHandle
+    priv water: engine_ecs.MaterialHandle
+}
+
+/// `rings` is the mesh from `ripple_rings`, and `water` what the ripples are of.
+pub fn Splashes.new(rings: engine_ecs.MeshHandle, water: engine_ecs.MaterialHandle) -> Splashes { Splashes { all: [], rings, water } }
+
+pub fn Splashes.all(s: Splashes) -> [Splash] { s.all }
 
 /// Makes the splash of a ball with this `radius` that met the water at `place`, falling at `speed`.
 /// `now_ns` is on the clock that the world is drawn by.
-priv fn add_splash(mut s: Splashes, mut w: engine_ecs.World, place: math.Vec3, radius: f32, speed: f32, now_ns: u64) fails { engine_ecs.EcsError } {
+pub fn Splashes.add(mut s: Splashes, mut w: engine_ecs.World, place: math.Vec3, radius: f32, speed: f32, now_ns: u64) fails { engine_ecs.EcsError } {
     if s.all.len() >= MANY_SPLASHES { remove_oldest(mut s, mut w)? }
     // About 1 for a middling marble from halfway up the stairs.
     let strength = std.f32.clamp(radius / 0.115 * speed / 6.0, 0.3, 2.0)
@@ -33,8 +43,8 @@ priv fn add_splash(mut s: Splashes, mut w: engine_ecs.World, place: math.Vec3, r
     s.all.push(Splash { drops, ripples, place, strength, from_ns: now_ns })
 }
 
-/// Spreads the ripples, and takes away the splashes that are over.
-priv fn move_splashes(mut s: Splashes, mut w: engine_ecs.World, now_ns: u64) fails { engine_ecs.EcsError } {
+/// Spreads the ripples, and takes away the splashes that are over. Once per fixed step.
+pub fn Splashes.step(mut s: Splashes, mut w: engine_ecs.World, now_ns: u64) fails { engine_ecs.EcsError } {
     while s.all.len() > 0 && age_of(s.all[0], now_ns) >= RIPPLES_LAST { remove_oldest(mut s, mut w)? }
     for one in s.all { w.set_transform(one.ripples, ripples_at(one.place, one.strength, age_of(one, now_ns)))? }
 }
@@ -56,9 +66,9 @@ priv fn ripples_at(place: math.Vec3, strength: f32, age: f32) -> engine_ecs.Tran
 }
 
 /// Two round waves, one in the other, with a radius and a height of 1.
-priv fn ripple_rings() -> engine_render.MeshData {
+pub fn ripple_rings() -> MeshData {
     let (around, across) = (64u32, 24u32)
-    let m = empty()
+    let m = MeshData { vertices: [], indices: [] }
     for r in 0..=across {
         let t = r.to_f32() / across.to_f32()
         let out = 0.25 + 0.75 * t
