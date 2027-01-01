@@ -4,6 +4,8 @@ A small, modular 3D game engine prototype written in [Blood](https://github.com/
 compiled language with compile-time ownership checks and no garbage collector. It draws with OpenGL 4.5
 and opens its window with SDL3.
 
+![The temple demo: an overgrown Javanese temple beside a waterfall in three tiers and a turquoise lagoon, in low sun](docs/temple.png)
+
 ![The gallery demo: a crate and six balls on a tiled floor, under a glowing lamp with sparks](docs/gallery.png)
 
 ![The marbles demo: hundreds of glass marbles bouncing down a tiled marble staircase by the sea](docs/marbles.png)
@@ -42,14 +44,29 @@ and opens its window with SDL3.
 Run these from the project folder, because the demos load their shaders and textures from there:
 
 ```sh
-blood run gallery.main             # the first picture: materials, lights, shadows, fog
-blood run marbles.main             # the second: up to 800 marbles falling down stairs
+blood run --release temple.main    # the first picture: a temple in the rainforest, to look at or walk in
+blood run gallery.main             # the second: materials, lights, shadows, fog
+blood run marbles.main             # the third: up to 800 marbles falling down stairs
 blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run --release marbles.main   # any of them, optimised
 ```
 
 Press Esc or close the window to quit.
+
+In the temple demo a camera glides round the clearing until you click the button at the bottom, which
+changes between it and walking:
+
+| Do this | With |
+|---|---|
+| Change between the gliding camera and walking | Click the button, or Tab |
+| Turn the gliding camera, go closer or further | Drag with the left button, the wheel |
+| Walk | W A S D or the arrow keys, faster with Shift |
+| Look around on foot | Mouse |
+| Free the mouse, then quit | Esc, Esc again (a click takes the mouse back) |
+
+The steps lead into the temple, and the path to the water. The demo is made for a graphics card: in a
+window of 1600 x 900, a GeForce RTX 3060 Ti takes 8 to 15 ms for a frame.
 
 In the marbles demo you can take the camera and throw marbles yourself:
 
@@ -67,7 +84,8 @@ To save one frame as a PNG instead of opening a window:
 SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
 ```
 
-`marbles.main` takes `--shot` too.
+`marbles.main` and `temple.main` take `--shot` too. With a number after the file, `temple.main` shows one of
+its views on foot (0 to 6), or the gliding camera after that many seconds.
 
 ## Use it in a project of your own
 

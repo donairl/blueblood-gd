@@ -18,7 +18,7 @@ void main() {
 
     // Steep ground takes its picture from the side, or that would be stretched.
     float steep = smoothstep(0.85, 0.60, flat_normal.y);
-    vec2 side = vec2(v_world.x + v_world.z, -v_world.y) * 0.30;
+    vec2 side = vec2(abs(flat_normal.x) > abs(flat_normal.z) ? v_world.z : v_world.x, -v_world.y) * 0.30;
     albedo = mix(albedo, texture(u_albedo, side).rgb * vec3(0.75, 0.66, 0.55), steep);
     data = mix(data, texture(u_data, side).rgb, steep);
 

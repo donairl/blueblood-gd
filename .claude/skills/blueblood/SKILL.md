@@ -13,7 +13,8 @@ In a game that has the engine as a submodule, the paths below are inside that su
 ## Work in this order
 
 1. Read the nearest example: `demos/starter` (the least a game needs), `demos/gallery` (textures, lamps, fog,
-   particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies). To start a game, follow `docs/new-project.md`.
+   particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies), `demos/temple` (walking with
+   collisions, a button on the screen, wind and water in shaders, many plants from a few meshes). To start a game, follow `docs/new-project.md`.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -32,7 +33,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
    SDL_VIDEODRIVER=offscreen blood run marbles.main -- --shot /tmp/shot.png
    ```
 
-   `cube`, `gallery` and `marbles` take `--shot`. `starter` does not.
+   `cube`, `gallery`, `marbles` and `temple` take `--shot`. `starter` does not.
 
 Run programs from the folder with `workspace.blood`: shaders and textures are found from there. Run
 `blood check` alone after an edit, before starting several `blood` commands at once. `blood test 'marbles.*'`
@@ -177,12 +178,15 @@ pub fn ground_below(p: engine_physics.Physics, place: math.Vec3, mask: u32) -> O
 Ray casts and overlaps see things where the last `step` left them, so they find nothing before the first one.
 
 Particles come from an entity with `w.set_particles(e, engine_ecs.Particles { .. })`. They stream, or all leave
-once with `burst: .Some(now_ns)`, as the splashes in `demos/marbles/src/splash.blood` do. They only move if
+once with `burst: .Some(now_ns)`, as `engine_render.Splashes` does. They only move if
 `stage.draw` gets a clock that runs: `steps * step_ns`, plus `alpha` of a step. The `0` in `demos/starter` stands
 still.
 
 A shader of your own: `stage.assets.load_shader(vert, frag)`, with `surface.vert` and a fragment shader that
 includes `surface.glsl` for the lights and shadows. `demos/marbles/shaders/glass.frag` is an example.
+`frame.time` is in seconds, for what moves by itself. A vertex shader that moves things does not move their
+shadows, which are drawn with `surface.vert`: `demos/temple/shaders/sway.vert` keeps the movement small. Shaders
+may `#define SUN_STEPS` (shafts of light in fog, 4) and `OPEN_RAYS` (contact shadows, 32) before the include.
 
 ## Blood, where it differs from what you expect
 
@@ -232,7 +236,7 @@ includes `surface.glsl` for the lights and shadows. `demos/marbles/shaders/glass
 
 ## What is missing
 
-There is no gamepad input, cursor position, sound, text, model files, skeletal animation or joints, and resting
+There is no gamepad input, sound, text, model files, skeletal animation or joints, and resting
 bodies never sleep. Say so, rather than calling something that is not there.
 
 Reflections show only what is on the screen. Transparent surfaces are not sorted or blended.

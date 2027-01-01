@@ -90,6 +90,7 @@ Other agents can be told to read that file.
 | Give a surface a shader of its own | `stage.assets.load_shader(..)`, as `demos/marbles` does for glass |
 
 [`demos/gallery`](../demos/gallery/src/scene.blood) shows textures, lamps, fog and particles, and
+[`demos/temple`](../demos/temple/src/scene.blood) a large scene that one can walk in.
 [`demos/marbles`](../demos/marbles/src/scene.blood) shows triangle meshes, triggers, taking things away, a shader of its own and
 a camera the player flies.
 

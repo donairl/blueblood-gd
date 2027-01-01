@@ -13,7 +13,7 @@ void main() {
     float sun = sunlight(facing < 0.0 ? -normal : normal);
     // What comes through has lost its blue, and some more on a second way through.
     vec3 through = albedo * vec3(1.15, 1.25, 0.35) * max(-facing, 0.0) * 0.85;
-    vec3 color = reflected_around(s) * open * open + (reflected(s, frame.to_light) + through) * frame.light_color * sun * mix(0.5, 1.0, open);
+    vec3 color = reflected_around(s) * open + (reflected(s, frame.to_light) + through) * frame.light_color * sun * mix(0.5, 1.0, open);
     for (int i = 0; i < lamp_count; i++) {
         vec3 to_lamp = lamps[i].position - v_world;
         float d2 = max(dot(to_lamp, to_lamp), 1e-4);

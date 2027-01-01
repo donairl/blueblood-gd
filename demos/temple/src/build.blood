@@ -214,7 +214,7 @@ priv fn push_turned(mut m: engine_render.MeshData, foot: math.Vec3, size: math.V
 
 /// How a leaf looks: `swing` is how far its tip moves in the wind, in metres, and `open` how much sky it sees.
 @derive(Copy)
-priv struct Leaf { wide: f32, droop: f32, tint: math.Vec3, stem: f32, swing: f32, open: f32 }
+priv struct Leaf { wide: f32, droop: f32, tint: math.Vec3, stem: f32, swing: f32, open: f32, coarse: bool = false }
 
 /// A small leaf from `base` along `along`, lying flat to `up`. `round` bends its light towards the outside
 /// of the bush it is on, which makes many leaves look like one.
@@ -223,14 +223,18 @@ priv fn push_leaf(mut m: engine_render.MeshData, base: math.Vec3, along: math.Ve
     let side = along.cross(up).normalize_or_zero()
     let face = side.cross(along).normalize_or_zero()
     let normal = face.add(round).normalize_or_zero()
-    let middle = base.add(along.scale(0.45)).sub(v3(0.0, leaf.droop * 0.3, 0.0))
-    let lift = face.scale(leaf.wide * 0.12)
-    let half = side.scale(leaf.wide * 0.5)
+    // Widest in its first half, and folded along its middle. What is seen from afar has one pair of corners.
+    let pairs: Vec<(f32, f32)> = if leaf.coarse { [(0.45f32, 0.5f32)].to_vec() } else { [(0.24f32, 0.40f32), (0.60f32, 0.42f32)].to_vec() }
     m.push_vertex(base, normal, leaf.tint.scale(0.85), leaf.stem, leaf.open)
-    m.push_vertex(middle.sub(half).add(lift), normal.sub(side.scale(0.25)).normalize_or_zero(), leaf.tint, leaf.swing * 0.6 + leaf.stem * 0.4, leaf.open)
-    m.push_vertex(middle.add(half).add(lift), normal.add(side.scale(0.25)).normalize_or_zero(), leaf.tint, leaf.swing * 0.6 + leaf.stem * 0.4, leaf.open)
+    for (t, half) in pairs {
+        let middle = base.add(along.scale(t)).sub(v3(0.0, leaf.droop * t * t, 0.0)).add(face.scale(leaf.wide * 0.12))
+        for s in [-1.0f32, 1.0f32] {
+            let out = side.scale(s)
+            m.push_vertex(middle.add(out.scale(leaf.wide * half)), normal.add(out.scale(0.25)).normalize_or_zero(), leaf.tint, leaf.stem + (leaf.swing - leaf.stem) * t, leaf.open)
+        }
+    }
     m.push_vertex(base.add(along).sub(v3(0.0, leaf.droop, 0.0)), normal, leaf.tint.scale(1.1), leaf.swing, leaf.open)
-    push_triangles(mut m, vertex, [0, 2, 1, 1, 2, 3])
+    push_triangles(mut m, vertex, if leaf.coarse { [0u32, 2, 1, 1, 2, 3].to_vec() } else { [0u32, 2, 1, 1, 2, 3, 3, 2, 4, 3, 4, 5].to_vec() })
     push_backs(mut m, vertex, index)
 }
 
@@ -264,7 +268,7 @@ priv fn push_frond(mut m: engine_render.MeshData, base: math.Vec3, along: math.V
         let way = along.sub(v3(0.0, 2.0 * leaf.droop * t, 0.0)).normalize_or_zero()
         let size = long * (std.f32.PI * (0.10 + 0.86 * t)).sin().max(0.12) * among(mut d, 0.85, 1.1)
         let swing = leaf.stem + (leaf.swing - leaf.stem) * t * t
-        let one = Leaf { droop: size * 0.30, stem: swing, swing: swing * 1.2 + size * 0.03, tint: leaf.tint.scale(among(mut d, 0.85, 1.12)), ..leaf }
+        let one = Leaf { coarse: true, droop: size * 0.30, stem: swing, swing: swing * 1.2 + size * 0.03, tint: leaf.tint.scale(among(mut d, 0.85, 1.12)), ..leaf }
         for s in [-1.0f32, 1.0f32] {
             push_leaf(mut m, place, side.scale(s * size).add(way.scale(size * 0.55)), side.cross(way), UP.scale(0.4), one)
         }

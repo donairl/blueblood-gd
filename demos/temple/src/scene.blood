@@ -8,9 +8,9 @@ priv const SHADERS: str = "demos/temple/shaders"
 
 /// Late in the afternoon, with the sun low over the forest to the left.
 priv const EVENING: engine_render.Sky = engine_render.Sky {
-    zenith: math.Vec3 { x: 0.34, y: 0.50, z: 0.78 }
-    horizon: math.Vec3 { x: 2.30, y: 1.55, z: 0.86 }
-    ground: math.Vec3 { x: 0.10, y: 0.11, z: 0.05 }
+    zenith: math.Vec3 { x: 0.52, y: 0.72, z: 1.02 }
+    horizon: math.Vec3 { x: 3.00, y: 2.15, z: 1.30 }
+    ground: math.Vec3 { x: 0.34, y: 0.36, z: 0.17 }
 }
 priv const TO_SUN: math.Vec3 = math.Vec3 { x: -0.74, y: 0.58, z: 0.16 }
 
@@ -179,7 +179,8 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
     }
     for (at, size) in sow(mut world, palms, mut d, 26, 17.0, 32.0, 0.9, 1.0, true)? { posts.push(Post { at, radius: 0.3 * size }) }
     let _ = sow(mut world, broads, mut d, 95, 13.0, 34.0, 2.0, 1.0, false)?
-    let _ = sow(mut world, shrubs, mut d, 230, 23.0, 52.0, 2.2, 1.15, true)?
+    let _ = sow(mut world, shrubs, mut d, 230, 23.0, 48.0, 2.2, 1.15, true)?
+    let _ = sow(mut world, shrubs, mut d, 150, 42.0, 62.0, 2.2, 2.3, true)?
     let _ = sow(mut world, ferns, mut d, 260, 5.0, 33.0, 0.3, 1.1, false)?
     let _ = sow(mut world, grasses, mut d, 560, 3.0, 28.0, 0.05, 1.1, false)?
     // Along the water, and on it.
@@ -212,7 +213,7 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
     let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(v3(0.0, 0.0, 1.0), TO_SUN.normalize_or_zero()) })?
     world.set_light(sun, engine_ecs.Light { color: v3(9.5, 5.6, 2.5), shadow_distance: engine_ecs.Distance(70.0) })?
     let mist = world.spawn(engine_ecs.Transform { translation: v3(0.0, 0.0, 0.0) })?
-    world.set_fog(mist, engine_ecs.Fog { density: engine_ecs.Reach(0.0085), fade: engine_ecs.Distance(11.0), color: v3(0.90, 0.97, 1.0), forward: engine_ecs.Turn(0.55) })?
+    world.set_fog(mist, engine_ecs.Fog { density: engine_ecs.Reach(0.0070), fade: engine_ecs.Distance(11.0), color: v3(0.90, 0.97, 1.0), forward: engine_ecs.Turn(0.55) })?
     // A flame for whoever sits in the temple.
     let flame = world.spawn(engine_ecs.Transform { translation: v3(0.0, CELL + 0.55, 0.50) })?
     world.set_lamp(flame, engine_ecs.Lamp { color: v3(5.0, 2.3, 0.7), beam: .Point, range: engine_ecs.Distance(7.0), shadows: false })?
@@ -224,7 +225,7 @@ pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_ren
 
     let camera = world.spawn(engine_ecs.Transform {})?
     world.set_camera(camera, engine_ecs.Camera {
-        fov_y: engine_ecs.FovY(0.95), near: engine_ecs.Distance(0.1), far: engine_ecs.Distance(170.0), exposure: engine_ecs.Exposure(0.72)
+        fov_y: engine_ecs.FovY(0.95), near: engine_ecs.Distance(0.1), far: engine_ecs.Distance(170.0), exposure: engine_ecs.Exposure(0.78)
         occlusion: engine_ecs.Reach(0.55), bloom: engine_ecs.Share(0.07), mirror: engine_ecs.Reach(16.0)
     })?
     let visitor = Visitor { keys: default_keys(), height: ground(START) }
