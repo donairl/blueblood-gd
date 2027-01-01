@@ -3,6 +3,10 @@
 // Metallic-roughness surfaces lit by a sun, lamps and everything around them, with glTF's texture
 // conventions and lamp falloff.
 
+#include "frame.glsl"
+#include "object.glsl"
+#include "light.glsl"
+
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_color;
 layout(location = 2) in vec2 v_uv;
@@ -12,57 +16,8 @@ layout(binding = 0) uniform sampler2D u_albedo;
 layout(binding = 1) uniform sampler2D u_normal;      // tangent space, +Y towards the picture's top
 layout(binding = 2) uniform sampler2D u_metal_rough; // G: roughness, B: metallic
 
-layout(binding = 3) uniform sampler2DArrayShadow u_sun_shadow;
-layout(binding = 4) uniform sampler2DArrayShadow u_lamp_shadows;
-layout(binding = 5) uniform samplerCube u_reflections; // one level per step of roughness
 layout(binding = 6) uniform sampler2D u_returned; // how much of them, by viewing angle and roughness
 layout(binding = 7) uniform sampler2DArrayShadow u_view; // the depth of what the camera sees
-
-layout(std140, binding = 0) uniform Frame {
-    mat4 view_proj;
-    vec3 to_light; // unit, surface -> light, world space
-    float ambient;
-    vec3 light_color; // what a white surface facing the light reflects
-    float exposure;
-    vec3 eye;
-} frame;
-
-layout(std140, binding = 1) uniform Object {
-    mat4 model;
-    vec3 tint;
-    float metallic;
-    vec3 emissive;
-    float roughness;
-} object;
-
-layout(std140, binding = 2) uniform Shadows {
-    mat4 sun[4];     // world space to each map, nearest first
-    vec4 sun_texels; // the size of a texel of each in the world
-    int cascades;    // how many of them to use
-    int lamp_maps;   // how many of these are drawn
-    float occlusion; // how far away things dim the light from all around, or 0
-    mat4 lamps[16];  // world space to each lamp map
-} shadows;
-
-struct Lamp {
-    vec3 position;
-    float range;
-    vec3 color; // what a white surface facing it from a distance of 1 reflects
-    float cone_scale; // 0 for a point lamp
-    vec3 direction; // unit, along the beam
-    float cone_offset;
-    int map; // the first of its maps, or -1: a point lamp has six
-};
-
-layout(std140, binding = 3) uniform Lamps {
-    Lamp lamps[16];
-    int lamp_count;
-};
-
-layout(std140, binding = 4) uniform Environment {
-    vec4 diffuse[9]; // what a white diffuse surface reflects, by its normal
-    int levels;      // of u_reflections: 0 for no environment
-} environment;
 
 layout(location = 0) out vec4 out_color; // linear HDR
 
@@ -84,17 +39,6 @@ vec3 mapped_normal() {
     float longest = max(dot(along_u, along_u), dot(along_v, along_v));
     if (longest == 0.0) return n; // the mesh has no usable UVs here
     return normalize((along_u * m.x - along_v * m.y) * inversesqrt(longest) + n * m.z);
-}
-
-// The lit share of the 3 x 3 texels around `at`, which spans -1 to 1 in the map.
-float lit_share(sampler2DArrayShadow maps, int layer, vec3 at) {
-    vec3 p = at * 0.5 + 0.5;
-    float texel = 1.0 / float(textureSize(maps, 0).x);
-    float lit = 0.0;
-    for (int y = -1; y <= 1; y++)
-        for (int x = -1; x <= 1; x++)
-            lit += texture(maps, vec4(p.xy + vec2(x, y) * texel, layer, p.z));
-    return lit / 9.0;
 }
 
 // The point to look up for `v_world`, in a map that looks along `axis` with texels this big here. It is
@@ -123,14 +67,6 @@ float sunlight(vec3 n) {
         return mix(lit_share(u_sun_shadow, i, at), beyond, fade);
     }
     return 1.0;
-}
-
-// Which of a point lamp's maps shows what is `away` from it: +X, -X, +Y, -Y, +Z or -Z.
-int facing_map(vec3 away) {
-    vec3 a = abs(away);
-    if (a.x >= a.y && a.x >= a.z) return away.x > 0.0 ? 0 : 1;
-    if (a.y >= a.z) return away.y > 0.0 ? 2 : 3;
-    return away.z > 0.0 ? 4 : 5;
 }
 
 // How much of a lamp reaches this point past the things in its maps.

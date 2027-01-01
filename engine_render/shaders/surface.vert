@@ -7,22 +7,8 @@ layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec3 in_color;
 layout(location = 3) in vec2 in_uv;
 
-layout(std140, binding = 0) uniform Frame {
-    mat4 view_proj;
-    vec3 to_light;
-    float ambient;
-    vec3 light_color;
-    float exposure;
-    vec3 eye;
-} frame;
-
-layout(std140, binding = 1) uniform Object {
-    mat4 model;
-    vec3 tint;
-    float metallic;
-    vec3 emissive;
-    float roughness;
-} object;
+#include "frame.glsl"
+#include "object.glsl"
 
 layout(location = 0) out vec3 v_normal; // world space, not unit length
 layout(location = 1) out vec3 v_color;

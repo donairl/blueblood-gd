@@ -8,15 +8,7 @@ layout(location = 0) in vec2 v_uv;
 
 layout(binding = 0) uniform sampler2D u_picture; // with the levels `shrink.frag` made, if it blooms
 
-layout(std140, binding = 0) uniform Frame {
-    mat4 view_proj;
-    vec3 to_light;
-    float ambient;
-    vec3 light_color;
-    float exposure;
-    vec3 eye;
-    float bloom;
-} frame;
+#include "frame.glsl"
 
 layout(location = 0) out vec4 out_color;
 

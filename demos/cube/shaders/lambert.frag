@@ -3,14 +3,7 @@
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_color;
 
-layout(std140, binding = 0) uniform Frame {
-    mat4 view_proj;
-    vec3 to_light; // unit, surface -> light, world space
-    float ambient;
-    vec3 light_color;
-    float exposure;
-    vec3 eye;
-} frame;
+#include "../../../engine_render/shaders/frame.glsl"
 
 layout(location = 0) out vec4 out_color;
 

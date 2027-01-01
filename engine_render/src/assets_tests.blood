@@ -149,3 +149,22 @@ test "the camera's bloom reaches the shaders" {
         }
     }
 }
+
+test "included files are put in once, with their own line numbers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/glsl")?
+        std.sys.Fs.write("/glsl/main.frag", b"#version 450 core\n#include \"a.glsl\"\n#include \"b.glsl\"\nvoid main() {}\n")?
+        std.sys.Fs.write("/glsl/a.glsl", b"#include \"b.glsl\"\nint a;\n")?
+        std.sys.Fs.write("/glsl/b.glsl", b"int b;")?
+        let files: Vec<str> = []
+        let text = ""
+        include("/glsl/main.frag", mut files, mut text)?
+        assert files == ["/glsl/main.frag", "/glsl/a.glsl", "/glsl/b.glsl"].to_vec()
+        assert text == "#version 450 core\n#line 1 1\n#line 1 2\nint b;\n#line 2 1\nint a;\n#line 3 0\n#line 4 0\nvoid main() {}\n"
+
+        std.sys.Fs.write("/glsl/b.glsl", b"#include \"none.glsl\"")?
+        let (again, rest): (Vec<str>, str) = ([], "")
+        let missing = try { include("/glsl/main.frag", mut again, mut rest)?; "" } catch { std.sys.IoError { path, .. } => path, _ => ? }
+        assert missing == "/glsl/none.glsl"
+    }
+}
