@@ -2,16 +2,16 @@ namespace gallery
 
 priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
 
-/// Two meshes, four shaders, seven textures, the sun's, the lamps' and the camera's depth maps,
+/// Two meshes, five shaders, seven textures, the sun's, the lamps' and the camera's depth maps,
 /// the sky's reflections and table, and the target.
-priv const RESOURCES: u64 = 19
+priv const RESOURCES: u64 = 20
 
 /// Everything but the crate behind the camera.
 priv const IN_VIEW: u64 = 9
 
 priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     for dir in ["engine_render/shaders", "demos/gallery/textures"] { std.sys.Fs.make_dir_all(dir)? }
-    for path in [SURFACE_VERT, FULLSCREEN_VERT, PBR_FRAG, DEPTH_FRAG, SKY_VERT, SKY_FRAG, TONEMAP_FRAG] { std.sys.Fs.write(path, b"glsl")? }
+    for path in [SURFACE_VERT, FULLSCREEN_VERT, PBR_FRAG, DEPTH_FRAG, SKY_VERT, SKY_FRAG, SHRINK_FRAG, TONEMAP_FRAG] { std.sys.Fs.write(path, b"glsl")? }
     let pixel = image.png_encode(image.Image { w: 1, h: 1, pixels: [9u8, 9u8, 9u8, 255u8] })?
     for path in [TILES, TILES_NORMAL, TILES_METAL_ROUGH, CRATE, CRATE_NORMAL] { std.sys.Fs.write(path, pixel)? }
 }
@@ -22,7 +22,7 @@ test "each frame is twelve shadow passes, one offscreen pass and one to the wind
         std.sys.Clock.Test.set_step(std.time.millis(16))
         run(.None)?
         let s = engine_render.HeadlessStats.stats()
-        assert s.shadow_passes == 36 && s.passes == 6 && s.fullscreen == 3 && s.backgrounds == 3 && s.presents == 3
+        assert s.shadow_passes == 36 && s.passes == 6 && s.fullscreen == 3 && s.backgrounds == 3 && s.shrinks == 3 && s.presents == 3
         assert s.draws == 3 * IN_VIEW
         assert s.created == RESOURCES && s.live == 0
     }

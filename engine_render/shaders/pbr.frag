@@ -278,5 +278,6 @@ void main() {
         if (strength == 0.0 || dot(s.normal, l) <= 0.0) continue;
         color += reflected(s, l) * lamps[i].color * strength * lamplight(lamps[i], flat_normal);
     }
-    out_color = vec4(color, 1.0);
+    // The picture cannot hold more than 65504, and bloom would spread an overflow all over it.
+    out_color = vec4(min(color, vec3(60000.0)), 1.0);
 }

@@ -84,6 +84,7 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.bind_vertex_array(mesh.raw.object)
         Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
     }
+    fn shrink(target: engine_render.Target, shader: engine_render.Shader) { shrink_target(target.raw, shader.raw, common.no_vertices) }
     fn draw_fullscreen(shader: engine_render.Shader, source: engine_render.Target) {
         resolve_target(source.raw)
         Gl.disable(DEPTH_TEST)

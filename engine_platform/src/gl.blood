@@ -117,6 +117,8 @@ priv const WRAP_S: u32 = 0x2802
 priv const WRAP_T: u32 = 0x2803
 priv const LINEAR: u32 = 0x2601
 priv const LINEAR_MIPMAP_LINEAR: i32 = 0x2703
+priv const BASE_LEVEL: u32 = 0x813C
+priv const MAX_LEVEL: u32 = 0x813D
 priv const CLAMP_TO_EDGE: i32 = 0x812F
 priv const FRAMEBUFFER: u32 = 0x8D40
 priv const RENDERBUFFER: u32 = 0x8D41
@@ -316,8 +318,8 @@ priv fn build_target(size: engine_render.Size) -> engine_render.Target needs { G
     Gl.framebuffer_renderbuffer(t.draw_buffer, COLOR_ATTACHMENT, RENDERBUFFER, t.draw_color)
     Gl.framebuffer_renderbuffer(t.draw_buffer, DEPTH_ATTACHMENT, RENDERBUFFER, t.draw_depth)
 
-    Gl.texture_storage(t.color, 1, RGBA16F, w, h)
-    Gl.texture_parameter(t.color, MIN_FILTER, LINEAR.to_i32())
+    Gl.texture_storage(t.color, size.halvings().to_i32() + 1, RGBA16F, w, h)
+    Gl.texture_parameter(t.color, MIN_FILTER, LINEAR_MIPMAP_LINEAR)
     Gl.texture_parameter(t.color, WRAP_S, CLAMP_TO_EDGE)
     Gl.texture_parameter(t.color, WRAP_T, CLAMP_TO_EDGE)
     Gl.framebuffer_texture(t.resolve_buffer, COLOR_ATTACHMENT, t.color, 0)
@@ -331,6 +333,29 @@ priv fn build_target(size: engine_render.Size) -> engine_render.Target needs { G
 
 // ponytail: averages before tone mapping, so edges of very bright things stay jagged; weight the
 // samples by brightness in a shader if that shows.
+/// Each level is drawn while only the one before it can be read.
+// ponytail: `draw_fullscreen` resolves the target again; share that if a profile shows it.
+priv fn shrink_target(t: engine_render.RawTarget, shader: u32, no_vertices: u32) needs { Gl } {
+    resolve_target(t)
+    let levels = t.size.halvings()
+    Gl.disable(DEPTH_TEST)
+    Gl.front_face(COUNTER_CLOCKWISE)
+    Gl.use_program(shader)
+    Gl.bind_texture_unit(0, t.color)
+    Gl.bind_vertex_array(no_vertices)
+    Gl.bind_framebuffer(FRAMEBUFFER, t.resolve_buffer)
+    for level in 1..levels + 1 {
+        Gl.texture_parameter(t.color, BASE_LEVEL, level.to_i32() - 1)
+        Gl.texture_parameter(t.color, MAX_LEVEL, level.to_i32() - 1)
+        Gl.framebuffer_texture(t.resolve_buffer, COLOR_ATTACHMENT, t.color, level.to_i32())
+        Gl.viewport(0, 0, (t.size.width >> level).to_i32(), (t.size.height >> level).to_i32())
+        Gl.draw_arrays(TRIANGLES, 0, 3)
+    }
+    Gl.texture_parameter(t.color, BASE_LEVEL, 0)
+    Gl.texture_parameter(t.color, MAX_LEVEL, levels.to_i32())
+    Gl.framebuffer_texture(t.resolve_buffer, COLOR_ATTACHMENT, t.color, 0)
+    Gl.enable(DEPTH_TEST)
+}
 priv fn resolve_target(t: engine_render.RawTarget) needs { Gl } {
     let (w, h) = (t.size.width.to_i32(), t.size.height.to_i32())
     Gl.blit_framebuffer(t.draw_buffer, t.resolve_buffer, 0, 0, w, h, 0, 0, w, h, COLOR, LINEAR)

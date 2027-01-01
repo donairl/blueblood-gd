@@ -10,6 +10,7 @@ pub struct View {
     pub lens: engine_math.Lens
     pub exposure: engine_ecs.Exposure
     pub occlusion: engine_ecs.Reach
+    pub bloom: engine_ecs.Share
     /// Unit vector towards the light, in world space.
     pub to_light: math.Vec3
     pub light: engine_ecs.Light
@@ -122,6 +123,7 @@ pub fn Scene.view(s: Scene, w: engine_ecs.World, aspect: f32) -> Option<View> {
         lens: engine_math.Lens { eye, fov_y: cam.fov_y, aspect, near: cam.near, far: cam.far }
         exposure: cam.exposure
         occlusion: cam.occlusion
+        bloom: cam.bloom
         to_light: math.Vec3.new(0.0, 1.0, 0.0)
         light: engine_ecs.Light { color: math.Vec3.splat(0.0), ambient: 1.0 }
     }

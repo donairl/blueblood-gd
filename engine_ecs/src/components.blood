@@ -35,6 +35,9 @@ pub struct Light {
     pub shadow_distance: Distance = 50.0
 }
 
+/// A part of a whole.
+pub type Share = f32 where self >= 0.0 && self <= 1.0
+
 /// A distance that may be 0.
 pub type Reach = f32 where self >= 0.0
 
@@ -76,4 +79,6 @@ pub struct Camera {
     /// How far away things in view still dim the light from all around, as in corners and where
     /// objects touch. 0 for not at all.
     pub occlusion: Reach = 0.0
+    /// How much of the light spreads over the picture, as in a lens, so that very bright things glow.
+    pub bloom: Share = 0.0
 }

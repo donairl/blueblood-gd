@@ -8,6 +8,7 @@ pub struct Stats {
     pub passes: u64 = 0
     pub draws: u64 = 0
     pub fullscreen: u64 = 0
+    pub shrinks: u64 = 0
     pub backgrounds: u64 = 0
     pub shadow_passes: u64 = 0
     pub shadow_draws: u64 = 0
@@ -151,6 +152,7 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
             })
         }
     }
+    fn shrink(target: Target, shader: Shader) { st.with_mutex { mut h => h.stats.shrinks += 1 } }
     fn draw_fullscreen(shader: Shader, source: Target) { st.with_mutex { mut h => h.stats.fullscreen += 1 } }
     fn read_rgba() -> Vec<u8> fails { RenderError } {
         let now = st.with_mutex { mut h => h.size }

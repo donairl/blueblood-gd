@@ -124,3 +124,28 @@ test "a capture is upright and the window's size" {
         assert picture.pixels[0] == 0 && picture.pixels[46 * 64 * 4] == 0 && picture.pixels[47 * 64 * 4] == 255
     }
 }
+
+test "pictures are halved until they are about eight pixels high" {
+    for (w, h, n) in [(1280u32, 720u32, 6u32), (720u32, 1280u32, 6u32), (2560u32, 1440u32, 7u32), (16u32, 16u32, 1u32), (400u32, 15u32, 0u32), (1u32, 1u32, 0u32), (16384u32, 16384u32, 11u32)] {
+        let (.Some(width), .Some(height)) = (Extent.check(w), Extent.check(h)) else { assert false; return }
+        assert Size { width, height }.halvings() == n
+    }
+}
+
+test "the camera's bloom reaches the shaders" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let w = engine_ecs.World.new(1)
+        let camera = w.spawn(engine_ecs.Transform {})?
+        let scene = engine_core.Scene.new()
+        for bloom in [engine_ecs.Share(0.0), engine_ecs.Share(0.25)] {
+            w.set_camera(camera, engine_ecs.Camera { bloom })?
+            scene.place(w, 1.0)
+            Renderer.begin_frame(math.Vec3.ZERO)
+            let _ = a.draw(w, mut scene, 1.0)
+            let .Some(f) = HeadlessStats.frame() else { assert false; return }
+            assert f.bloom == bloom
+        }
+    }
+}

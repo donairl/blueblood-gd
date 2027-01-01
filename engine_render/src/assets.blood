@@ -131,6 +131,7 @@ pub fn Assets.draw(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene,
         light_color: view.light.color
         exposure: view.exposure
         eye: view.lens.eye.translation
+        bloom: view.bloom
     })
     Renderer.set_lamps(list_lamps(scene.find_lamps(w, view)))
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)
@@ -188,6 +189,12 @@ priv fn draw_within(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene
         )
     }
     items.len()
+}
+
+/// Makes the smaller copies of `target`'s picture that bloom needs: `shader` is `fullscreen.vert` with
+/// `shrink.frag`. Call it between the pass that drew the picture and the one that shows it.
+pub fn Assets.shrink(a: Assets, h: ShaderHandle, target: Target) needs { Renderer } {
+    Renderer.shrink(target, a.shaders.view_linear()[h.index])
 }
 
 /// Runs a full-screen shader over the current pass, reading `source`.
