@@ -1,0 +1,319 @@
+namespace engine_physics
+
+/// In kilograms.
+pub type Mass = f32 where self >= 0.0 && self <= 1.0e9
+
+/// How strongly surfaces hold each other, as a share of what presses them together: 0 for ice against
+/// ice, about 1 for rubber.
+pub type Friction = f32 where self >= 0.0 && self <= 10.0
+
+/// The share of its speed a body loses per second, roughly.
+pub type Damping = f32 where self >= 0.0 && self <= 1000.0
+
+/// What the physics knows of an entity.
+///
+/// With a mass, it falls, and is pushed around. Without, it stays where the game puts it. The same goes
+/// for a body with a mass while its entity has a parent, such as a crate in someone's hands. When the
+/// game moves such a body, it pushes and carries what it touches.
+@derive(Copy, Eq)
+pub struct Body {
+    pub shape: Shape
+    pub mass: Mass = Mass(0.0)
+    /// What it takes to get the body to slide, and what slows it once it does.
+    pub static_friction: Friction = Friction(0.6)
+    pub dynamic_friction: Friction = Friction(0.5)
+    /// The share of its speed it bounces back with.
+    pub restitution: engine_ecs.Share = engine_ecs.Share(0.0)
+    pub damping: Damping = Damping(0.0)
+    pub spin_damping: Damping = Damping(0.05)
+}
+
+/// Where a body was at the end of the last step, and how it moved.
+@derive(Copy)
+priv struct State { pose: Pose, speed: Speed }
+
+/// Everything that can collide in one world.
+///
+///     world.begin_step()
+///     // The game moves what it wants to.
+///     physics.step(mut world, seconds)?
+pub struct Physics {
+    /// In metres per second, per second.
+    pub gravity: math.Vec3
+    priv bodies: engine_ecs.Column<Body>
+    /// In the same order as `bodies`.
+    priv states: engine_ecs.Column<State>
+    priv solids: Vec<Solid>
+    /// Of the last step, and where to find each.
+    priv contacts: Vec<Contact>
+    priv known: std.Map<ContactKey, u32>
+}
+
+pub fn Physics.new() -> Physics {
+    Physics { gravity: math.Vec3.new(0.0, -9.81, 0.0), bodies: engine_ecs.Column.new(), states: engine_ecs.Column.new(), solids: [], contacts: [], known: std.Map.new() }
+}
+
+/// Makes a shape out of triangles: three indices each, whose corners go round counter-clockwise as
+/// seen from outside.
+pub fn Physics.add_mesh(mut p: Physics, points: [math.Vec3], indices: [u32]) -> MeshShape fails { PhysicsError } {
+    let solid = build_solid(points, indices)?
+    p.solids.push(move solid)
+    MeshShape { index: (p.solids.len() - 1).to_u32() }
+}
+
+/// Gives `e` a body, or changes the one it has. It goes away with its entity.
+pub fn Physics.set_body(mut p: Physics, w: engine_ecs.World, e: engine_ecs.Entity, body: Body) fails { engine_ecs.EcsError, PhysicsError } {
+    let pose = world_pose(w, e)?
+    if body.mass > 0.0 && body.shape.rounded() is .None { fail PhysicsError.Massless }
+    if body.shape is .Mesh { mesh } { if mesh.index.to_u64() >= p.solids.len() { fail PhysicsError.BadMesh { what: "it belongs to another Physics" } } }
+    let speed = p.speed(e) ?? Speed {}
+    p.bodies.set(e, body)
+    p.states.set(e, State { pose, speed })
+}
+
+pub fn Physics.remove_body(mut p: Physics, e: engine_ecs.Entity) {
+    p.bodies.remove(e)
+    p.states.remove(e)
+}
+
+pub fn Physics.body(p: Physics, e: engine_ecs.Entity) -> Option<Body> {
+    let .Some(i) = p.bodies.index_of(e) else { return .None }
+    .Some(p.bodies.items()[i])
+}
+
+/// How `e` moves, if it has a body.
+pub fn Physics.speed(p: Physics, e: engine_ecs.Entity) -> Option<Speed> {
+    let .Some(i) = p.states.index_of(e) else { return .None }
+    .Some(p.states.items()[i].speed)
+}
+
+/// Sets how `e` moves from the next step on. That means nothing for what the game moves.
+pub fn Physics.set_speed(mut p: Physics, e: engine_ecs.Entity, speed: Speed) fails { PhysicsError } {
+    let .Some(i) = p.states.index_of(e) else { fail PhysicsError.NoBody }
+    p.states.set(e, State { speed, ..p.states.items()[i] })
+}
+
+/// Hits `e` at `place` in the world. `impulse` is in newton seconds: what gets a kilogram to a metre per
+/// second.
+pub fn Physics.push(mut p: Physics, e: engine_ecs.Entity, impulse: math.Vec3, place: math.Vec3) fails { PhysicsError } {
+    let .Some(i) = p.states.index_of(e) else { fail PhysicsError.NoBody }
+    let (body, s) = (p.bodies.items()[i], p.states.items()[i])
+    let (shift, own) = eases(body)
+    p.states.set(e, State { speed: pushed(s.speed, Ease { shift, turn: about_world(own, s.pose.turn) }, place.sub(s.pose.place), impulse), pose: s.pose })
+}
+
+/// How easily a body is moved, and turned about each of its own axes.
+priv fn eases(body: Body) -> (f32, math.Vec3) {
+    if body.mass == 0.0 { return (0.0, math.Vec3.ZERO) }
+    let i = body.shape.inertia().scale(body.mass)
+    (1.0 / body.mass, math.Vec3.new(1.0 / i.x, 1.0 / i.y, 1.0 / i.z))
+}
+
+/// Where `e` is in the world, without its scale.
+priv fn world_pose(w: engine_ecs.World, e: engine_ecs.Entity) -> Pose fails { engine_ecs.EcsError } {
+    let t = w.transform(e)?
+    let (pose, at) = (Pose { place: t.translation, turn: t.rotation }, e)
+    while w.parent(at) is .Some(up) {
+        let t = w.transform(up)?
+        pose = Pose { place: t.rotation.mul_vec3(pose.place.mul(t.scale)).add(t.translation), turn: t.rotation.mul(pose.turn) }
+        at = up
+    }
+    Pose { place: pose.place, turn: pose.turn.normalize_or_identity() }
+}
+
+/// The steady motion that leads from one pose to another.
+priv fn speed_between(from: Pose, to: Pose, seconds: f32) -> Speed {
+    let q = to.turn.mul(from.turn.conjugate())
+    let axis = math.Vec3.new(q.x, q.y, q.z)
+    let far = axis.length()
+    // The shorter way round.
+    let angle = 2.0 * std.f32.atan2(far, q.w.abs()) * towards(1.0, q.w)
+    let spin = if far > 0.0 { axis.scale(angle / (far * seconds)) } else { math.Vec3.ZERO }
+    Speed { velocity: to.place.sub(from.place).scale(1.0 / seconds), spin }
+}
+
+/// Things this near each other count as touching when the step begins, as do those fast enough to meet
+/// within it. Without, fast things would pass through thin ones.
+priv const NEAR: f32 = 0.02
+
+/// A touch within this of an old one is the same.
+priv const SAME_TOUCH: f32 = 0.02
+
+/// Moves everything `seconds` on. Call it at each fixed step, after `World.begin_step`, and always with
+/// the same length of time.
+// ponytail: nothing ever falls asleep, so piles cost the same at rest. Add it when thousands lie around.
+pub fn Physics.step(mut p: Physics, mut w: engine_ecs.World, seconds: f32) fails { engine_ecs.EcsError } {
+    let gone: Vec<engine_ecs.Entity> = []
+    for e in p.bodies.owners() { if !w.contains(e) { gone.push(e) } }
+    for e in gone { p.remove_body(e) }
+
+    let movers: Vec<Mover> = []
+    let targets: Vec<Pose> = []
+    for i in 0..p.bodies.len() {
+        let (e, body, state) = (p.bodies.owners()[i], p.bodies.items()[i], p.states.items()[i])
+        let target = world_pose(w, e)?
+        let free = body.mass > 0.0 && w.parent(e) is .None
+        let (shift, own_ease) = if free { eases(body) } else { (0.0f32, math.Vec3.ZERO) }
+        // What the game moves, it has moved already. Here it takes the whole step to get there.
+        let (pose, speed) = if free { (target, state.speed) } else { (state.pose, speed_between(state.pose, target, seconds)) }
+        movers.push(Mover { pose, speed, ease: Ease { shift, turn: about_world(own_ease, pose.turn) }, own_ease, before: pose.turn, damping: body.damping, spin_damping: body.spin_damping, moved: math.Vec3.ZERO, turned: math.Vec3.ZERO })
+        targets.push(target)
+    }
+    let contacts = p.find_contacts(movers, seconds)
+    solve(mut movers, mut contacts, p.gravity, seconds)
+    for i in 0..contacts.len() {
+        let (a, b, part) = (contacts[i].a, contacts[i].b, contacts[i].key.part)
+        p.stop_short(mut movers, a, b, 0)
+        p.stop_short(mut movers, b, a, part)
+    }
+
+    p.known.clear()
+    for i in 0..contacts.len() { let _ = p.known.ensure(contacts[i].key, i.to_u32()) }
+    p.contacts = move contacts
+    for i in 0..movers.len() {
+        let e = p.bodies.owners()[i]
+        let free = movers[i].ease.shift > 0.0
+        let pose = if free { Pose { place: movers[i].pose.place.add(movers[i].moved), turn: movers[i].pose.turn } } else { targets[i] }
+        p.states.set(e, State { pose, speed: movers[i].speed })
+        if free { w.set_transform(e, engine_ecs.Transform { translation: pose.place, rotation: pose.turn, scale: w.transform(e)?.scale })? }
+    }
+}
+
+/// Keeps the middle of body `a` from passing through `b`. What is small, fast and hit off its middle can
+/// turn away from its touches and go on. It stops at the surface, and the next step sees it there.
+priv fn Physics.stop_short(p: Physics, mut movers: Vec<Mover>, a: u64, b: u64, part: u32) {
+    let .Some(shape) = p.bodies.items()[a].shape.rounded() else { return }
+    let (from, carried) = (movers[a].pose.place, movers[b].moved)
+    let way = movers[a].moved.sub(carried)
+    let (far, inner) = (way.length(), shape.radius + if shape.radius > 0.0 { 0.0 } else { std.f32.min(shape.half.x, std.f32.min(shape.half.y, shape.half.z)) })
+    if movers[a].ease.shift == 0.0 || far == 0.0 { return }
+    let dir = way.scale(1.0 / far)
+    let before = Pose { place: movers[b].pose.place, turn: movers[b].before }
+    let met: Option<Meet> = match p.bodies.items()[b].shape {
+        .Plane => cast_plane(before.place, before.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), from, dir, far)
+        .Mesh { mesh } => {
+            let m = cast_facet(p.solids[mesh.index.to_u64()].facets[part.to_u64()], before.inward(from), before.turn.conjugate().mul_vec3(dir), far)
+            if m is .Some(at) { .Some(Meet { far: at.far, normal: before.turn.mul_vec3(at.normal) }) } else { .None }
+        }
+        _ => {
+            let .Some(other) = p.bodies.items()[b].shape.rounded() else { return }
+            cast_rounded(other, before, from, dir, far)
+        }
+    }
+    let .Some(m) = met else { return }
+    let along = std.f32.max(m.far + inner / std.f32.min(dir.dot(m.normal), -0.01), 0.0)
+    movers[a].moved = carried.add(dir.scale(along))
+}
+
+/// Everything that touches or may do so within the step, with what the last step knew about it.
+priv fn Physics.find_contacts(p: Physics, movers: [Mover], seconds: f32) -> Vec<Contact> {
+    // By place in `boxes`: whose it is. Planes have no end, so they are kept apart.
+    let (who, planes): (Vec<u64>, Vec<u64>) = ([], [])
+    let boxes: Vec<math.Aabb> = []
+    let rooms: Vec<f32> = []
+    for i in 0..movers.len() {
+        let (shape, m) = (p.bodies.items()[i].shape, movers[i].pose)
+        let (around, pose) = match shape {
+            .Plane => {
+                planes.push(i)
+                rooms.push(NEAR)
+                continue
+            }
+            .Mesh { mesh } => {
+                let box = p.solids[mesh.index.to_u64()].tree.bounds()
+                (Rounded { half: box.extents(), radius: 0.0 }, Pose { place: m.out(box.center()), turn: m.turn })
+            }
+            _ => (shape.rounded() ?? Rounded { half: math.Vec3.ZERO, radius: 0.0 }, m)
+        }
+        let (reach, speed) = (around.half.length() + around.radius, movers[i].speed)
+        let room = NEAR + (speed.velocity.length() + speed.spin.length() * reach) * seconds
+        let box = around.bounds(pose)
+        who.push(i)
+        rooms.push(room)
+        boxes.push(math.Aabb.new(box.min.sub(math.Vec3.splat(room)), box.max.add(math.Vec3.splat(room))))
+    }
+    // ponytail: built anew each step. Keep the tree of what never moves when levels get large.
+    let tree = Bvh.new()
+    tree.build(boxes)
+    let contacts: Vec<Contact> = []
+    let (near, facets): (Vec<u32>, Vec<u32>) = ([], [])
+    let parts: Vec<(u32, Manifold)> = []
+    for n in 0..who.len() {
+        let i = who[n]
+        if movers[i].ease.shift == 0.0 { continue }
+        let .Some(shape) = p.bodies.items()[i].shape.rounded() else { continue }
+        let pose = movers[i].pose
+        for j in planes {
+            let plane = movers[j].pose
+            let m = collide_plane(shape, pose.turn, plane.place.sub(pose.place), plane.turn.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)), rooms[i])
+            if m is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
+        }
+        near.clear()
+        tree.near(boxes[n], mut near)
+        for k in near {
+            let j = who[k.to_u64()]
+            // Of two that both look, only the first needs to find the other.
+            if j == i || (j < i && movers[j].ease.shift > 0.0) { continue }
+            let (other, at, room) = (p.bodies.items()[j].shape, movers[j].pose, rooms[i] + rooms[j])
+            if other is .Mesh { mesh } {
+                parts.clear()
+                collide_solid(shape, pose, p.solids[mesh.index.to_u64()], at, room, mut facets, mut parts)
+                for (part, found) in parts { contacts.push(p.contact(movers, i, j, part, found)) }
+                continue
+            }
+            let .Some(round) = other.rounded() else { continue }
+            if collide(shape, pose, round, at, room) is .Some(found) { contacts.push(p.contact(movers, i, j, 0, found)) }
+        }
+    }
+    contacts
+}
+
+priv fn Physics.contact(p: Physics, movers: [Mover], a: u64, b: u64, part: u32, m: Manifold) -> Contact {
+    let (one, two) = (p.bodies.items()[a], p.bodies.items()[b])
+    let between = movers[b].pose.place.sub(movers[a].pose.place)
+    let holds: [Hold; 4] = [Hold { arm_a: math.Vec3.ZERO, arm_b: math.Vec3.ZERO, apart: 0.0, closing: 0.0, mass: 0.0, push: 0.0, hit: false }; 4]
+    // Friction acts amid the touches that are about as near as the nearest.
+    let (near, middle, among) = (deepest(m) + NEAR, math.Vec3.ZERO, 0.0f32)
+    for k in 0..m.count {
+        let (at, apart) = (m.touches[k].at, m.touches[k].apart)
+        holds[k] = Hold { arm_a: at, arm_b: at.sub(between), apart, ..holds[k] }
+        if apart <= near {
+            middle = middle.add(at)
+            among += 1.0
+        }
+    }
+    middle = middle.scale(1.0 / among)
+    let u = square_to(m.normal)
+    let c = Contact {
+        key: ContactKey { a: p.bodies.owners()[a].slot().to_u32(), b: p.bodies.owners()[b].slot().to_u32(), part }
+        a, b, normal: m.normal, u, v: m.normal.cross(u), holds, count: m.count
+        grip: Grip { arm_a: middle, arm_b: middle.sub(between), mass_u: 0.0, mass_v: 0.0, mass_twist: 0.0, slide_u: 0.0, slide_v: 0.0, twist: 0.0 }
+        turn_a: movers[a].pose.turn, turn_b: movers[b].pose.turn
+        static_friction: std.f32.sqrt(one.static_friction * two.static_friction)
+        dynamic_friction: std.f32.sqrt(one.dynamic_friction * two.dynamic_friction)
+        restitution: std.f32.max(one.restitution, two.restitution)
+    }
+    if p.known.index_of_opt(c.key) is .Some(n) { c.take_over(p.contacts[p.known.values_view()[n].to_u64()]) }
+    c
+}
+
+/// Starts from the impulses of the last step. Each touch has those of the old one it is nearest to, as
+/// either body sees it: things that slide keep their own corners, and things that roll stay over the
+/// same ground.
+pub fn Contact.take_over(mut c: Contact, old: Contact) {
+    let (back_a, back_b) = (old.turn_a.mul(c.turn_a.conjugate()), old.turn_b.mul(c.turn_b.conjugate()))
+    for k in 0..c.count {
+        let p = c.holds[k]
+        let (on_a, on_b) = (back_a.mul_vec3(p.arm_a), back_b.mul_vec3(p.arm_b))
+        // Where each has just one, it is the same one however far it went.
+        let far = if c.count == 1 && old.count == 1 { std.f32.INFINITY } else { SAME_TOUCH * SAME_TOUCH }
+        for i in 0..old.count {
+            let d = std.f32.min(on_a.distance_sq(old.holds[i].arm_a), on_b.distance_sq(old.holds[i].arm_b))
+            if d >= far { continue }
+            far = d
+            c.holds[k] = Hold { push: old.holds[i].push, ..p }
+        }
+    }
+    let slide = old.u.scale(old.grip.slide_u).add(old.v.scale(old.grip.slide_v))
+    c.grip = Grip { slide_u: slide.dot(c.u), slide_v: slide.dot(c.v), twist: old.grip.twist, ..c.grip }
+}

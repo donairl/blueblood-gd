@@ -22,8 +22,8 @@ and opens its window with SDL3.
   array.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
   not depend on the frame rate.
-- **Physics** (in progress): collision shapes, a bounding volume tree, and contacts between spheres,
-  boxes, capsules, planes and triangle meshes are in. The rigid body solver, ray casts and collision
+- **Physics** (in progress): spheres, boxes, capsules, planes and triangle meshes that fall, stack, slide,
+  roll and bounce. Fast things do not pass through thin walls. Ray casts, overlap queries and collision
   events come next, and no demo uses physics yet.
 
 ## Requirements

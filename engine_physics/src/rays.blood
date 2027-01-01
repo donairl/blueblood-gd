@@ -1,0 +1,89 @@
+namespace engine_physics
+
+/// Where a ray meets a surface: how far along it, and which way the surface faces.
+@derive(Copy)
+priv struct Meet { far: f32, normal: math.Vec3 }
+
+/// Where a ray along the unit vector `dir` first meets the outside of a body, within `far`. One that
+/// starts inside does not.
+priv fn cast_rounded(r: Rounded, pose: Pose, from: math.Vec3, dir: math.Vec3, far: f32) -> Option<Meet> {
+    let (o, d) = (pose.inward(from), pose.turn.conjugate().mul_vec3(dir))
+    let .Some(m) = (if r.radius == 0.0 { cast_box(r.half, o, d, far) } else { cast_capsule(r.half.y, r.radius, o, d, far) }) else { return .None }
+    .Some(Meet { far: m.far, normal: pose.turn.mul_vec3(m.normal).try_normalize() ?? dir.neg() })
+}
+
+priv fn cast_box(half: math.Vec3, o: math.Vec3, d: math.Vec3, far: f32) -> Option<Meet> {
+    let (enters, leaves, normal) = (-1.0f32, far, math.Vec3.ZERO)
+    for (from, step, size, axis) in [(o.x, d.x, half.x, math.Vec3.new(1.0, 0.0, 0.0)), (o.y, d.y, half.y, math.Vec3.new(0.0, 1.0, 0.0)), (o.z, d.z, half.z, math.Vec3.new(0.0, 0.0, 1.0))] {
+        if step == 0.0 {
+            if from.abs() > size { return .None }
+            continue
+        }
+        let side = towards(1.0, step)
+        let near = (-side * size - from) / step
+        if near > enters {
+            enters = near
+            normal = axis.scale(-side)
+        }
+        leaves = std.f32.min(leaves, (side * size - from) / step)
+    }
+    if enters < 0.0 || enters > leaves { .None } else { .Some(Meet { far: enters, normal }) }
+}
+
+/// A line along Y that reaches `half` both ways, grown by `radius`. With a `half` of 0 that is a sphere.
+priv fn cast_capsule(half: f32, radius: f32, o: math.Vec3, d: math.Vec3, far: f32) -> Option<Meet> {
+    if o.sub(math.Vec3.new(0.0, std.f32.clamp(o.y, -half, half), 0.0)).length_sq() < radius * radius { return .None }
+    // The round wall first. Above and below its ends, it is the ends that count.
+    let (a, b) = (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z)
+    if half > 0.0 && a > 0.0 {
+        let left = b * b - a * (o.x * o.x + o.z * o.z - radius * radius)
+        if left < 0.0 { return .None }
+        let t = (-b - std.f32.sqrt(left)) / a
+        let y = o.y + t * d.y
+        if t >= 0.0 && y.abs() <= half { return if t <= far { .Some(Meet { far: t, normal: math.Vec3.new(o.x + t * d.x, 0.0, o.z + t * d.z).scale(1.0 / radius) }) } else { .None } }
+    }
+    let best: Option<Meet> = .None
+    let reach = far
+    for end in [half, -half] {
+        let from = math.Vec3.new(o.x, o.y - end, o.z)
+        // From the point nearest to the middle, which is less to round than from the start.
+        let along = -from.dot(d)
+        let left = radius * radius - from.add(d.scale(along)).length_sq()
+        if left < 0.0 { continue }
+        let t = along - std.f32.sqrt(left)
+        if t < 0.0 || t > reach { continue }
+        reach = t
+        best = .Some(Meet { far: t, normal: from.add(d.scale(t)).scale(1.0 / radius) })
+    }
+    best
+}
+
+/// The front of everything below the plane through `on` that faces `up`.
+priv fn cast_plane(on: math.Vec3, up: math.Vec3, from: math.Vec3, dir: math.Vec3, far: f32) -> Option<Meet> {
+    let (high, down) = (from.sub(on).dot(up), -dir.dot(up))
+    if high < 0.0 || down <= 0.0 || high > far * down { .None } else { .Some(Meet { far: high / down, normal: up }) }
+}
+
+/// The front of a triangle.
+priv fn cast_facet(f: Facet, from: math.Vec3, dir: math.Vec3, far: f32) -> Option<Meet> {
+    let .Some(m) = cast_plane(f.a, f.front, from, dir, far) else { return .None }
+    let (a, b, c) = (f.a.sub(from), f.b.sub(from), f.c.sub(from))
+    if within(a, b, dir) && within(b, c, dir) && within(c, a, dir) { .Some(m) } else { .None }
+}
+
+/// Whether `dir` passes the edge from `a` to `b` on the left, as seen from where it comes from, or right
+/// over it. Rounding could otherwise let it slip through between two triangles.
+priv fn within(a: math.Vec3, b: math.Vec3, dir: math.Vec3) -> bool { a.cross(b).dot(dir) <= 1.0e-6 * (a.length_sq() + b.length_sq()) }
+
+priv fn cast_solid(s: Solid, pose: Pose, from: math.Vec3, dir: math.Vec3, far: f32) -> Option<Meet> {
+    let (o, d) = (pose.inward(from), pose.turn.conjugate().mul_vec3(dir))
+    let best: Option<Meet> = .None
+    let _ = s.tree.cast(math.Ray { origin: o, dir: d }, far) { i, nearest =>
+        if cast_facet(s.facets[i.to_u64()], o, d, nearest) is .Some(m) {
+            best = .Some(m)
+            m.far
+        } else { nearest }
+    }
+    let .Some(m) = best else { return .None }
+    .Some(Meet { far: m.far, normal: pose.turn.mul_vec3(m.normal) })
+}

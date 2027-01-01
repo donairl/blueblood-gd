@@ -1,0 +1,288 @@
+namespace engine_physics
+
+/// Each step is solved in this many parts. Many short parts settle better than many rounds over one.
+priv const PARTS: u32 = 4
+
+/// How a body moves: in metres and in radians per second.
+@derive(Copy, Eq)
+pub struct Speed { pub velocity: math.Vec3 = math.Vec3.ZERO, pub spin: math.Vec3 = math.Vec3.ZERO }
+
+/// How fast the place at `arm` from the body's middle moves.
+@inline
+pub fn Speed.at(s: Speed, arm: math.Vec3) -> math.Vec3 { s.velocity.add(s.spin.cross(arm)) }
+
+/// How easily a body is moved and turned, along the world's axes, as it lies when the step begins. All
+/// 0 for what nothing can move.
+@derive(Copy)
+priv struct Ease { shift: f32, turn: math.Mat3 }
+
+/// What a push of `impulse` at `arm` from its middle does to a body's speed.
+@inline
+priv fn pushed(s: Speed, ease: Ease, arm: math.Vec3, impulse: math.Vec3) -> Speed {
+    Speed { velocity: s.velocity.add(impulse.scale(ease.shift)), spin: s.spin.add(ease.turn.mul_vec3(arm.cross(impulse))) }
+}
+
+/// A body while a step is solved.
+priv struct Mover {
+    pose: Pose
+    speed: Speed
+    ease: Ease
+    /// One over its inertia about each of its own axes.
+    own_ease: math.Vec3
+    damping: f32
+    spin_damping: f32
+    /// How it was turned when the step began.
+    before: math.Quat
+    /// How far it has moved and turned in this step.
+    moved: math.Vec3
+    turned: math.Vec3
+}
+
+/// A touch while a step is solved.
+@derive(Copy)
+priv struct Hold {
+    /// From the middle of each body.
+    arm_a: math.Vec3
+    arm_b: math.Vec3
+    apart: f32
+    /// How fast the bodies came at each other there.
+    closing: f32
+    /// The mass that a push has to move.
+    mass: f32
+    /// The impulse of the last part of the step. The next one starts from it.
+    push: f32
+    /// Whether anything pressed there during the step.
+    hit: bool
+}
+
+/// Names a contact from one step to the next: two entities' slots, and which triangle of a mesh.
+@derive(Copy, Eq, Hash)
+priv struct ContactKey { a: u32, b: u32, part: u32 }
+
+/// What keeps two bodies from sliding over each other. It acts on the whole contact at once: if each
+/// touch had friction of its own, the one that carries least would slip first, and then the next.
+@derive(Copy)
+priv struct Grip {
+    /// From the middle of each body to that of the touches.
+    arm_a: math.Vec3
+    arm_b: math.Vec3
+    /// The mass that it has to move along each way to slide, and how hard it is to turn about the normal.
+    mass_u: f32
+    mass_v: f32
+    mass_twist: f32
+    /// Impulses, as `Hold.push`.
+    slide_u: f32
+    slide_v: f32
+    twist: f32
+}
+
+/// Two bodies that touch, by their place in the list of movers.
+priv struct Contact {
+    key: ContactKey
+    a: u64
+    b: u64
+    normal: math.Vec3
+    /// The ways to slide: unit vectors square to the normal and each other.
+    u: math.Vec3
+    v: math.Vec3
+    holds: [Hold; 4]
+    count: u64
+    grip: Grip
+    /// How the bodies were turned when it was found.
+    turn_a: math.Quat
+    turn_b: math.Quat
+    static_friction: f32
+    dynamic_friction: f32
+    restitution: f32
+}
+
+/// How overlaps are pushed apart: like a spring with a damper, which is stable however heavy things
+/// are. `rate` is the share of an overlap to undo per second, and the other two say how much of the full
+/// push to use, and how much of what was pushed before to let go of.
+@derive(Copy)
+priv struct Softness { rate: f32, push: f32, release: f32 }
+
+/// Above this many swings per second a contact would be stiffer than the parts of a step can follow.
+priv const CONTACT_HERTZ: f32 = 30.0
+priv const CONTACT_DAMPING: f32 = 10.0
+
+/// Overlaps come apart no faster than this, so that things put inside each other do not explode.
+priv const MOST_PUSH: f32 = 3.0
+
+/// Things that meet slower than this do not bounce, or nothing would ever come to rest.
+priv const BOUNCE_SPEED: f32 = 1.0
+priv const BOUNCE_ROUNDS: u32 = 8
+
+/// Surfaces that slide over each other slower than this hold as if they did not.
+priv const STILL: f32 = 0.05
+
+priv fn softness(hertz: f32, h: f32) -> Softness {
+    let omega = std.f32.TAU * hertz
+    let a = 2.0 * CONTACT_DAMPING + h * omega
+    let b = h * omega * a
+    Softness { rate: omega / a, push: b / (1.0 + b), release: 1.0 / (1.0 + b) }
+}
+
+/// Moves everything `seconds` on, such that nothing goes further into what it touches.
+priv fn solve(mut movers: Vec<Mover>, mut contacts: Vec<Contact>, gravity: math.Vec3, seconds: f32) {
+    let h = seconds / PARTS.to_f32()
+    let hertz = std.f32.min(CONTACT_HERTZ, 0.25 / h)
+    // What does not give way needs a firmer push from the other.
+    let (soft, firm) = (softness(hertz, h), softness(2.0 * hertz, h))
+    for i in 0..contacts.len() { contacts[i].prepare(movers) }
+    for _ in 0..PARTS {
+        for i in 0..movers.len() { movers[i].accelerate(gravity, h) }
+        for i in 0..contacts.len() { contacts[i].resume(mut movers) }
+        for i in 0..contacts.len() {
+            let fixed = movers[contacts[i].a].ease.shift == 0.0 || movers[contacts[i].b].ease.shift == 0.0
+            contacts[i].resist(mut movers, h, .Some(if fixed { firm } else { soft }))
+        }
+        for i in 0..movers.len() { movers[i].advance(h) }
+        // Once more without the springs, to take out the speed they gave.
+        for i in 0..contacts.len() { contacts[i].resist(mut movers, h, .None) }
+    }
+    // Corners that land together only come off together after a few rounds.
+    for _ in 0..BOUNCE_ROUNDS { for i in 0..contacts.len() { contacts[i].bounce(mut movers) } }
+}
+
+pub fn Mover.accelerate(mut m: Mover, gravity: math.Vec3, h: f32) {
+    if m.ease.shift == 0.0 { return }
+    m.speed = Speed {
+        velocity: m.speed.velocity.add(gravity.scale(h)).scale(1.0 / (1.0 + h * m.damping))
+        spin: tumble(m.speed.spin, m.pose.turn, m.own_ease, h).scale(1.0 / (1.0 + h * m.spin_damping))
+    }
+}
+
+/// A turning body keeps its angular momentum and not its spin: a thrown book tumbles. This takes one
+/// Newton step towards the spin at the end of the time, which cannot gain energy the way a step
+/// straight on would.
+priv fn tumble(spin: math.Vec3, turn: math.Quat, own_ease: math.Vec3, h: f32) -> math.Vec3 {
+    if own_ease.x == own_ease.y && own_ease.y == own_ease.z { return spin }
+    let inertia = math.Vec3.new(1.0 / own_ease.x, 1.0 / own_ease.y, 1.0 / own_ease.z)
+    let w = turn.conjugate().mul_vec3(spin)
+    let l = w.mul(inertia)
+    let wrong = w.cross(l).scale(h)
+    // How the momentum would change with each part of the spin.
+    let change = math.Mat3.from_cols(tumble_with(math.Vec3.new(1.0, 0.0, 0.0), w, l, inertia, h), tumble_with(math.Vec3.new(0.0, 1.0, 0.0), w, l, inertia, h), tumble_with(math.Vec3.new(0.0, 0.0, 1.0), w, l, inertia, h))
+    let .Some(back) = change.try_inverse() else { return spin }
+    turn.mul_vec3(w.sub(back.mul_vec3(wrong)))
+}
+
+priv fn tumble_with(axis: math.Vec3, w: math.Vec3, l: math.Vec3, inertia: math.Vec3, h: f32) -> math.Vec3 {
+    axis.mul(inertia).add(w.cross(axis.mul(inertia)).add(axis.cross(l)).scale(h))
+}
+
+pub fn Mover.advance(mut m: Mover, h: f32) {
+    m.moved = m.moved.add(m.speed.velocity.scale(h))
+    m.turned = m.turned.add(m.speed.spin.scale(h))
+    m.pose.turn = m.pose.turn.integrate(m.speed.spin, h)
+}
+
+/// What is `own` along a body's own axes, as a matrix for the world's.
+priv fn about_world(own: math.Vec3, turn: math.Quat) -> math.Mat3 {
+    let r = turn.to_mat3()
+    math.Mat3.from_cols(r.x_axis.scale(own.x), r.y_axis.scale(own.y), r.z_axis.scale(own.z)).mul(r.transpose())
+}
+
+pub fn Contact.prepare(mut c: Contact, movers: [Mover]) {
+    let (a, b) = (movers[c.a].speed, movers[c.b].speed)
+    let (ea, eb) = (movers[c.a].ease, movers[c.b].ease)
+    for k in 0..c.count {
+        let p = c.holds[k]
+        c.holds[k] = Hold { closing: b.at(p.arm_b).sub(a.at(p.arm_a)).dot(c.normal), mass: mass_along(c.normal, ea, p.arm_a, eb, p.arm_b), ..p }
+    }
+    let g = c.grip
+    c.grip = Grip {
+        mass_u: mass_along(c.u, ea, g.arm_a, eb, g.arm_b)
+        mass_v: mass_along(c.v, ea, g.arm_a, eb, g.arm_b)
+        mass_twist: 1.0 / c.normal.dot(ea.turn.mul_vec3(c.normal).add(eb.turn.mul_vec3(c.normal)))
+        ..g
+    }
+}
+
+/// The mass that a push along `way` between two bodies has to move. They give way by turning, too.
+priv fn mass_along(way: math.Vec3, ea: Ease, arm_a: math.Vec3, eb: Ease, arm_b: math.Vec3) -> f32 {
+    let (ta, tb) = (arm_a.cross(way), arm_b.cross(way))
+    1.0 / (ea.shift + eb.shift + ta.dot(ea.turn.mul_vec3(ta)) + tb.dot(eb.turn.mul_vec3(tb)))
+}
+
+/// Pushes as hard as the last part did, which is nearly right for things at rest.
+pub fn Contact.resume(c: Contact, mut movers: Vec<Mover>) {
+    let (a, b) = (movers[c.a].speed, movers[c.b].speed)
+    let (ea, eb) = (movers[c.a].ease, movers[c.b].ease)
+    for k in 0..c.count {
+        let p = c.holds[k]
+        a = pushed(a, ea, p.arm_a, c.normal.scale(-p.push))
+        b = pushed(b, eb, p.arm_b, c.normal.scale(p.push))
+    }
+    c.hold_on(mut a, mut b, ea, eb, c.grip.slide_u, c.grip.slide_v, c.grip.twist)
+    movers[c.a].speed = a
+    movers[c.b].speed = b
+}
+
+/// Drags `b` along `u` and `v`, turns it about the normal, and does the opposite to `a`.
+priv fn Contact.hold_on(c: Contact, mut a: Speed, mut b: Speed, ea: Ease, eb: Ease, u: f32, v: f32, twist: f32) {
+    let (drag, turn) = (c.u.scale(u).add(c.v.scale(v)), c.normal.scale(twist))
+    a = pushed(a, ea, c.grip.arm_a, drag.neg())
+    b = pushed(b, eb, c.grip.arm_b, drag)
+    a.spin = a.spin.sub(ea.turn.mul_vec3(turn))
+    b.spin = b.spin.add(eb.turn.mul_vec3(turn))
+}
+
+/// Changes both bodies' speeds so that they stop going into each other, and hold on to each other.
+pub fn Contact.resist(mut c: Contact, mut movers: Vec<Mover>, h: f32, soft: Option<Softness>) {
+    let (a, b) = (movers[c.a].speed, movers[c.b].speed)
+    let (ea, eb) = (movers[c.a].ease, movers[c.b].ease)
+    let drift = movers[c.b].moved.sub(movers[c.a].moved)
+    let (ta, tb) = (movers[c.a].turned, movers[c.b].turned)
+    // What presses them together, in all and times how far from the middle it does.
+    let (pressing, around) = (0.0f32, 0.0f32)
+    for k in 0..c.count {
+        let p = c.holds[k]
+        // Turning counts as if it were along a line. For what rolls that is even better than the truth: it
+        // always touches at its lowest point.
+        let apart = p.apart + drift.add(tb.cross(p.arm_b)).sub(ta.cross(p.arm_a)).dot(c.normal)
+        let closing = b.at(p.arm_b).sub(a.at(p.arm_a)).dot(c.normal)
+        let more = if apart > 0.0 { -p.mass * (closing + apart / h) } else if soft is .Some(s) { -p.mass * s.push * (closing + std.f32.max(s.rate * apart, -MOST_PUSH)) - s.release * p.push } else { -p.mass * closing }
+        let push = std.f32.max(p.push + more, 0.0)
+        let out = c.normal.scale(push - p.push)
+        a = pushed(a, ea, p.arm_a, out.neg())
+        b = pushed(b, eb, p.arm_b, out)
+        c.holds[k] = Hold { push, hit: p.hit || push > 0.0, ..p }
+        pressing += push
+        around += push * p.arm_a.distance(c.grip.arm_a)
+    }
+
+    let g = c.grip
+    let slip = b.at(g.arm_b).sub(a.at(g.arm_a))
+    let (u, v) = (g.slide_u - g.mass_u * slip.dot(c.u), g.slide_v - g.mass_v * slip.dot(c.v))
+    let pull = std.f32.sqrt(u * u + v * v)
+    // What holds still takes more to get moving than to keep moving.
+    let most_pull = pressing * if slip.length_sq() < STILL * STILL { c.static_friction } else { c.dynamic_friction }
+    if pull > most_pull {
+        u *= most_pull / pull
+        v *= most_pull / pull
+    }
+    let most = c.dynamic_friction * around
+    let twist = std.f32.clamp(g.twist - g.mass_twist * b.spin.sub(a.spin).dot(c.normal), -most, most)
+    c.hold_on(mut a, mut b, ea, eb, u - g.slide_u, v - g.slide_v, twist - g.twist)
+    c.grip = Grip { slide_u: u, slide_v: v, twist, ..g }
+    movers[c.a].speed = a
+    movers[c.b].speed = b
+}
+
+/// Sends apart what came together fast.
+pub fn Contact.bounce(mut c: Contact, mut movers: Vec<Mover>) {
+    if c.restitution == 0.0 { return }
+    for k in 0..c.count {
+        let p = c.holds[k]
+        if p.closing > -BOUNCE_SPEED || !p.hit { continue }
+        let (a, b) = (movers[c.a].speed, movers[c.b].speed)
+        let closing = b.at(p.arm_b).sub(a.at(p.arm_a)).dot(c.normal)
+        let push = std.f32.max(p.push - p.mass * (closing + c.restitution * p.closing), 0.0)
+        let out = c.normal.scale(push - p.push)
+        movers[c.a].speed = pushed(a, movers[c.a].ease, p.arm_a, out.neg())
+        movers[c.b].speed = pushed(b, movers[c.b].ease, p.arm_b, out)
+        c.holds[k] = Hold { push, ..p }
+    }
+}

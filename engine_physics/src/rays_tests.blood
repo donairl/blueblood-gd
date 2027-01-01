@@ -1,0 +1,100 @@
+namespace engine_physics
+
+test "rays meet a body where stepping along them does" (seed: u64, mut t: std.Tape) {
+    for _ in 0..60 {
+        let .Some(r) = draw_shape(mut t).rounded() else { assert false; return }
+        let (pose, from) = (draw_pose(mut t, 2.0), draw_vec3(mut t, 8.0))
+        // Some start inside.
+        if t.pick(4) == 0 { from = pose.place.add(draw_vec3(mut t, 1.5)) }
+        let dir = pose.place.add(draw_vec3(mut t, 2.5)).sub(from).try_normalize() ?? continue
+        let met = cast_rounded(r, pose, from, dir, 20.0)
+        // As far as it is to the surface, it is safe to go.
+        let (far, near) = (0.0f32, surface(r, pose, from))
+        if near < 0.0 {
+            assert met is .None
+            continue
+        }
+        let least = near
+        for _ in 0..300 {
+            if near < 1.0e-4 || far > 20.0 { break }
+            far += near
+            near = surface(r, pose, from.add(dir.scale(far)))
+            least = std.f32.min(least, near)
+        }
+        let .Some(m) = met else {
+            assert least > -1.0e-3 && (far > 20.0 || near > 0.0)
+            // It may only have missed by a hair.
+            assert far > 19.9 || surface(r, pose, from.add(dir.scale(far + 0.05))) > -2.0e-3
+            continue
+        }
+        let at = from.add(dir.scale(m.far))
+        assert surface(r, pose, at).abs() < 2.0e-3 && m.far > far - 2.0e-3
+        assert (m.normal.length() - 1.0).abs() < 1.0e-3 && dir.dot(m.normal) < 1.0e-3
+        assert (surface(r, pose, at.add(m.normal.scale(0.05))) - 0.05).abs() < 2.0e-3
+        // Just short of it, nothing.
+        assert cast_rounded(r, pose, from, dir, m.far - 0.01) is .None
+    }
+}
+
+test "rays meet a box made of triangles like a real one" (seed: u64, mut t: std.Tape) {
+    let size = draw_vec3(mut t, 1.5).abs().add(math.Vec3.splat(0.2))
+    let (solid, pose) = (boxed(size)?, draw_pose(mut t, 2.0))
+    for _ in 0..60 {
+        let from = draw_vec3(mut t, 6.0)
+        let dir = pose.place.add(draw_vec3(mut t, 2.0)).sub(from).try_normalize() ?? continue
+        let (real, met) = (cast_rounded(Rounded { half: size, radius: 0.0 }, pose, from, dir, 20.0), cast_solid(solid, pose, from, dir, 20.0))
+        if real is .Some(a) { if met is .Some(b) {
+            assert (a.far - b.far).abs() < 2.0e-3 * (1.0 + 0.1 / (-dir.dot(a.normal) + 1.0e-3))
+            continue
+        } }
+        if surface(Rounded { half: size, radius: 0.0 }, pose, from) < 0.0 {
+            assert real is .None && met is .None
+            continue
+        }
+        // One of them may miss by a hair at an edge.
+        for m in [real, met] { if m is .Some(at) { assert edge_near(size, pose.inward(from.add(dir.scale(at.far)))) } }
+    }
+}
+
+/// Whether a point on a box is right at an edge of it.
+priv fn edge_near(size: math.Vec3, p: math.Vec3) -> bool {
+    let left = size.sub(p.abs())
+    let close = 0u32
+    for x in [left.x, left.y, left.z] { if x < 2.0e-3 { close += 1 } }
+    close >= 2
+}
+
+test "no ray slips through the seams of a mesh" {
+    let (points, indices): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    for i in 0u32..=8u32 { for k in 0u32..=8u32 { points.push(math.Vec3.new(i.to_f32() * 0.7 - 2.8, (i * k % 5).to_f32() * 0.1, k.to_f32() * 0.7 - 2.8)) } }
+    for i in 0u32..8u32 { for k in 0u32..8u32 { for (a, b) in [(0u32, 0u32), (0u32, 1u32), (1u32, 0u32), (1u32, 0u32), (0u32, 1u32), (1u32, 1u32)] { indices.push((i + a) * 9 + k + b) } } }
+    let ground = build_solid(points, indices)?
+    let pose = still(0.3, -0.2, 0.1)
+    for from in [math.Vec3.new(0.37, 9.0, 0.21), math.Vec3.new(-3.0, 4.0, 2.0)] {
+        for f in ground.facets {
+            for share in 0u32..=10u32 {
+                // Right at each edge, but not at the rim of it all.
+                for (a, b) in [(f.a, f.b), (f.b, f.c), (f.c, f.a)] {
+                    let on = a.lerp(b, share.to_f32() * 0.1)
+                    if on.x.abs() > 2.79 || on.z.abs() > 2.79 { continue }
+                    let way = pose.out(on).sub(from)
+                    let .Some(m) = cast_solid(ground, pose, from, way.normalize_or_zero(), 50.0) else { assert false; return }
+                    assert m.far < way.length() + 1.0e-3
+                }
+            }
+        }
+    }
+    // From below it is open.
+    assert cast_solid(ground, pose, math.Vec3.new(0.3, -5.0, 0.1), math.Vec3.new(0.0, 1.0, 0.0), 50.0) is .None
+}
+
+test "rays meet a plane from above only" {
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    let down = math.Vec3.new(0.6, -0.8, 0.0)
+    let m = cast_plane(math.Vec3.new(0.0, 1.0, 0.0), up, math.Vec3.new(0.0, 5.0, 0.0), down, 9.0)
+    assert m is .Some(_)
+    if m is .Some(at) { assert (at.far - 5.0).abs() < 1.0e-5 && at.normal == up }
+    assert cast_plane(math.Vec3.ZERO, up, math.Vec3.new(0.0, 5.0, 0.0), down, 6.0) is .None
+    assert cast_plane(math.Vec3.ZERO, up, math.Vec3.new(0.0, 5.0, 0.0), down.neg(), 99.0) is .None
+    assert cast_plane(math.Vec3.ZERO, up, math.Vec3.new(0.0, -1.0, 0.0), down, 99.0) is .None
+}

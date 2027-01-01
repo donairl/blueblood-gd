@@ -5,6 +5,8 @@ pub enum PhysicsError {
     BadMesh { what: str }
     /// A plane or mesh cannot have mass.
     Massless
+    /// The entity has no body.
+    NoBody
 }
 
 /// `flat` has a bit for each edge that the surface just goes on over: see `meets_flat_edge`.

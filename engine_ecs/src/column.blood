@@ -34,13 +34,16 @@ pub fn Column.get_view<T>(c: Column<T>, e: Entity) -> Option<view T> {
     c.items.get_view(at)
 }
 
-/// Adds or replaces `e`'s value, without checking that `e` is alive.
+/// Adds or replaces `e`'s value, without checking that `e` is alive. It also replaces the value of an
+/// entity that had `e`'s slot before.
 pub fn Column.set<T>(mut c: Column<T>, e: Entity, move value: T) {
-    if c.index_of(e) is .Some(at) {
+    let slot = e.slot()
+    if slot < c.sparse.len() && c.sparse[slot] != 0 {
+        let at = (c.sparse[slot] - 1).to_u64()
+        c.owners[at] = e
         c.items[at] = move value
         return
     }
-    let slot = e.slot()
     if c.sparse.len() <= slot {
         c.sparse.reserve(slot + 1 - c.sparse.len())
         while c.sparse.len() <= slot { c.sparse.push(0) }

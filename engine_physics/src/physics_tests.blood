@@ -1,0 +1,447 @@
+namespace engine_physics
+
+priv const TICK: f32 = 0.016666668
+
+/// A world and its physics.
+priv struct Yard { world: engine_ecs.World, physics: Physics }
+
+priv fn yard() -> Yard { Yard { world: engine_ecs.World.new(256), physics: Physics.new() } }
+
+pub fn Yard.put(mut y: Yard, body: Body, pose: Pose) -> engine_ecs.Entity fails { engine_ecs.EcsError, PhysicsError } {
+    let e = y.world.spawn(engine_ecs.Transform { translation: pose.place, rotation: pose.turn })?
+    y.physics.set_body(y.world, e, body)?
+    e
+}
+
+pub fn Yard.run(mut y: Yard, steps: u32) fails { engine_ecs.EcsError } {
+    for _ in 0..steps {
+        y.world.begin_step()
+        y.physics.step(mut y.world, TICK)?
+    }
+}
+
+pub fn Yard.place(y: Yard, e: engine_ecs.Entity) -> math.Vec3 fails { engine_ecs.EcsError } { y.world.transform(e)?.translation }
+
+pub fn Yard.speed(y: Yard, e: engine_ecs.Entity) -> Speed { y.physics.speed(e) ?? Speed { velocity: math.Vec3.splat(std.f32.NAN) } }
+
+/// How much a body turns about the world's middle, and what it takes to stop it.
+pub fn Yard.momentum(y: Yard, e: engine_ecs.Entity) -> (math.Vec3, f32) fails { engine_ecs.EcsError } {
+    let (.Some(body), t, s) = (y.physics.body(e), y.world.transform(e)?, y.speed(e)) else { return (math.Vec3.ZERO, 0.0) }
+    let w = t.rotation.conjugate().mul_vec3(s.spin)
+    let l = w.mul(body.shape.inertia().scale(body.mass))
+    let about = t.rotation.mul_vec3(l).add(t.translation.cross(s.velocity.scale(body.mass)))
+    (about, 0.5 * (body.mass * s.velocity.length_sq() + w.dot(l)))
+}
+
+priv const FLOOR: Body = Body { shape: Shape.Plane }
+
+priv fn tilted(angle: f32) -> Pose { Pose { place: math.Vec3.ZERO, turn: math.Quat.from_rotation_z(angle) } }
+
+test "what falls gets faster as it should" {
+    let y = yard()
+    let e = y.put(Body { shape: ball(0.5), mass: Mass(3.0) }, still(1.0, 100.0, 2.0))?
+    y.run(60)?
+    assert (y.speed(e).velocity.y + 9.81).abs() < 1.0e-2
+    // Short parts of a step fall a little further than the curve through them.
+    assert (y.place(e)?.y - (100.0 - 0.5 * 9.81 * (1.0 + 1.0 / 240.0))).abs() < 2.0e-3
+    assert y.place(e)?.x == 1.0 && y.place(e)?.z == 2.0
+}
+
+test "a tower of ten crates stands" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let crates: Vec<engine_ecs.Entity> = []
+    for i in 0u32..10u32 { crates.push(y.put(Body { shape: block(0.5, 0.5, 0.5), mass: Mass(10.0) }, still(0.0, 0.5 + i.to_f32(), 0.0))?) }
+    y.run(600)?
+    for i in 0..10u64 {
+        let (at, s) = (y.place(crates[i])?, y.speed(crates[i]))
+        // Each sinks a few millimetres into the one below.
+        let below = if i == 0 { -0.5 } else { y.place(crates[i - 1])?.y }
+        assert (at.y - below - 1.0).abs() < 0.005 && math.Vec3.new(at.x, 0.0, at.z).length() < 0.01
+        assert s.velocity.length() < 0.01 && s.spin.length() < 0.01
+    }
+}
+
+test "things hold on a slope until it is too steep, and then slide as fast as they should" {
+    // They start to slip where the slope's tangent is the friction: 0.6 is 31 degrees.
+    for (angle, slides) in [(0.50f32, false), (0.58f32, true)] {
+        for shape in [block(0.5, 0.25, 0.5), block(0.2, 0.1, 1.0)] {
+            let y = yard()
+            let _ = y.put(FLOOR, tilted(angle))?
+            let high = if shape == block(0.5, 0.25, 0.5) { 0.25 } else { 0.1 }
+            let turn = math.Quat.from_rotation_z(angle)
+            let e = y.put(Body { shape, mass: Mass(5.0) }, Pose { place: turn.mul_vec3(math.Vec3.new(0.0, high, 0.0)), turn })?
+            y.run(120)?
+            let fast = y.speed(e).velocity.length()
+            if slides {
+                let (sin, cos) = std.f32.sin_cos(angle)
+                // It takes a moment to get going.
+                assert (fast - 2.0 * 9.81 * (sin - 0.5 * cos) + 0.06).abs() < 0.06
+            } else { assert fast < 1.0e-3 && y.place(e)?.sub(turn.mul_vec3(math.Vec3.new(0.0, high, 0.0))).length() < 2.0e-3 }
+        }
+    }
+}
+
+test "a ball rolls down a slope, which takes some of its speed" {
+    let y = yard()
+    let (angle, turn) = (0.2f32, math.Quat.from_rotation_z(0.2))
+    let _ = y.put(FLOOR, tilted(angle))?
+    let e = y.put(Body { shape: ball(0.3), mass: Mass(2.0), spin_damping: Damping(0.0) }, Pose { place: turn.mul_vec3(math.Vec3.new(0.0, 0.3, 0.0)), turn })?
+    y.run(120)?
+    let (s, wanted) = (y.speed(e), 2.0 * 9.81 * angle.sin() * 5.0 / 7.0)
+    assert (s.velocity.length() - wanted).abs() < 0.02 * wanted
+    // It does not slip.
+    assert (s.spin.length() * 0.3 - s.velocity.length()).abs() < 0.02 * wanted
+}
+
+test "things bounce back with the share of their speed that they should" {
+    for share in [0.0f32, 0.5f32, 0.9f32] {
+        for shape in [ball(0.5), block(0.5, 0.5, 0.5)] {
+            let y = yard()
+            let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+            let e = y.put(Body { shape, mass: Mass(1.0), restitution: engine_ecs.Share(share) }, still(0.0, 2.5, 0.0))?
+            let (down, up) = (0.0f32, 0.0f32)
+            for _ in 0..60 {
+                y.run(1)?
+                down = std.f32.min(down, y.speed(e).velocity.y)
+                up = std.f32.max(up, y.speed(e).velocity.y)
+            }
+            // From two metres up.
+            assert (down + 6.26).abs() < 0.2
+            assert (up - share * 6.26).abs() < 0.25
+            assert y.speed(e).spin.length() < 0.01
+        }
+    }
+}
+
+test "a thrown book tumbles, and keeps its momentum" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let e = y.put(Body { shape: block(0.15, 0.1, 0.02), mass: Mass(1.0), spin_damping: Damping(0.0) }, still(0.0, 0.0, 0.0))?
+    // Almost about the axis that is neither the easiest nor the hardest.
+    y.physics.set_speed(e, Speed { spin: math.Vec3.new(0.05, 8.0, 0.0) })?
+    let (before, energy) = y.momentum(e)?
+    let lowest = 1.0f32
+    for _ in 0..600 {
+        y.run(1)?
+        let (now, left) = y.momentum(e)?
+        assert left < energy * 1.001 && left > energy * 0.6
+        assert now.distance(before) < 0.25 * before.length()
+        lowest = std.f32.min(lowest, y.world.transform(e)?.rotation.mul_vec3(math.Vec3.new(0.0, 1.0, 0.0)).y)
+    }
+    assert lowest < -0.9
+}
+
+test "what collides keeps its momentum and gains no energy" {
+    // Random, but not by a tape: those run in the interpreter, which takes a thousand times as long.
+    for seed in 0u64..40u64 {
+        let t = std.tape.fresh(seed)
+        let y = yard()
+        y.physics.gravity = math.Vec3.ZERO
+        let all: Vec<engine_ecs.Entity> = []
+        let momentum = math.Vec3.ZERO
+        for i in 0u32..12u32 {
+            let pose = draw_pose(mut t, 0.5)
+            pose.place = pose.place.add(math.Vec3.new((i % 3).to_f32() - 1.0, (i / 3 % 2).to_f32() - 0.5, (i / 6).to_f32() - 0.5).scale(9.0))
+            let body = Body { shape: draw_shape(mut t), mass: Mass(draw_f32(mut t, 1.0, 10.0)), restitution: engine_ecs.Share(draw_f32(mut t, 0.0, 1.0)), spin_damping: Damping(0.0) }
+            let e = y.put(body, pose)?
+            // Towards the middle, so that they meet there.
+            let speed = Speed { velocity: pose.place.scale(-0.6).add(draw_vec3(mut t, 1.0)), spin: draw_vec3(mut t, 2.0) }
+            y.physics.set_speed(e, speed)?
+            momentum = momentum.add(speed.velocity.scale(body.mass))
+            all.push(e)
+        }
+        let (about, energy) = y.total(all)?
+        let first = energy
+        for _ in 0..180 {
+            y.run(1)?
+            let (_, now) = y.total(all)?
+            assert now < energy + 0.004 * first
+            energy = now
+        }
+        let after = math.Vec3.ZERO
+        for e in all { after = after.add(y.speed(e).velocity.scale((y.physics.body(e) ?? FLOOR).mass)) }
+        assert energy < 0.9 * first
+        assert after.distance(momentum) < 0.01
+        let (now, _) = y.total(all)?
+        // Places of touches are found once per step, while the bodies move on, so this is less exact.
+        assert now.distance(about) < 0.1 * (about.length() + 100.0)
+    }
+}
+
+pub fn Yard.total(y: Yard, all: [engine_ecs.Entity]) -> (math.Vec3, f32) fails { engine_ecs.EcsError } {
+    let (about, energy) = (math.Vec3.ZERO, 0.0f32)
+    for e in all {
+        let (l, k) = y.momentum(e)?
+        about = about.add(l)
+        energy += k
+    }
+    (about, energy)
+}
+
+/// A floor and four walls that lean a little outwards.
+pub fn Yard.pit(mut y: Yard, reach: f32) fails { engine_ecs.EcsError, PhysicsError } {
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    for dir in [math.Vec3.new(1.0, 0.1, 0.0), math.Vec3.new(-1.0, 0.1, 0.0), math.Vec3.new(0.0, 0.1, 1.0), math.Vec3.new(0.0, 0.1, -1.0)] {
+        let inwards = dir.normalize_or_zero()
+        let _ = y.put(FLOOR, Pose { place: inwards.scale(-reach), turn: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 1.0, 0.0), inwards) })?
+    }
+}
+
+test "a pile of anything comes to rest, and the same way each time" {
+    // Random, but not by a tape: those run in the interpreter, which takes a thousand times as long.
+    for seed in 0u64..5u64 {
+        let t = std.tape.fresh(seed)
+        let (shapes, poses): (Vec<Shape>, Vec<Pose>) = ([], [])
+        for i in 0u32..30u32 {
+            shapes.push(match t.pick(3) {
+                0 => ball(draw_f32(mut t, 0.15, 0.5))
+                1 => block(draw_f32(mut t, 0.15, 0.5), draw_f32(mut t, 0.15, 0.5), draw_f32(mut t, 0.15, 0.5))
+                _ => pill(draw_f32(mut t, 0.1, 0.5), draw_f32(mut t, 0.15, 0.4))
+            })
+            let pose = draw_pose(mut t, 0.3)
+            pose.place = pose.place.add(math.Vec3.new((i % 3).to_f32() * 1.5 - 1.5, 2.0 + (i / 9).to_f32() * 1.8, (i / 3 % 3).to_f32() * 1.5 - 1.5))
+            poses.push(pose)
+        }
+        let ends: Vec<Vec<Pose>> = []
+        for _ in 0..2 {
+            let y = yard()
+            y.pit(2.6)?
+            let all: Vec<engine_ecs.Entity> = []
+            for i in 0..shapes.len() { all.push(y.put(Body { shape: shapes[i], mass: Mass(2.0), damping: Damping(0.05), spin_damping: Damping(0.5) }, poses[i])?) }
+            y.run(600)?
+            let end: Vec<Pose> = []
+            let rolling = 0u32
+            for i in 0..shapes.len() {
+                let (at, s) = (world_pose(y.world, all[i])?, y.speed(all[i]))
+                end.push(at)
+                let .Some(r) = shapes[i].rounded() else { assert false; return }
+                assert r.bounds(at).min.y > -0.005 && at.place.x.abs() < 2.7 && at.place.z.abs() < 2.7
+                assert s.velocity.length() < 1.0
+                if s.velocity.length() > 0.1 { rolling += 1 }
+            }
+            // Round things may roll on for a while.
+            assert rolling <= 4
+            // Nothing is left inside anything else.
+            for i in 0..shapes.len() {
+                for k in 0..i {
+                    let (.Some(a), .Some(b)) = (shapes[i].rounded(), shapes[k].rounded()) else { assert false; return }
+                    if collide(a, end[i], b, end[k], 0.0) is .Some(m) { assert deepest(m) > -0.01 }
+                }
+            }
+            ends.push(move end)
+        }
+        assert ends[0] == ends[1]
+    }
+}
+
+test "long things that hit a thin wall off their middle stay on their side" {
+    // They turn away from where they touch, and their middle must not go on.
+    for fast in [20.0f32, 100.0f32, 500.0f32] {
+        for shape in [pill(0.4, 0.02), block(0.02, 0.4, 0.02)] {
+            for off in 0u32..3u32 {
+                let y = yard()
+                y.physics.gravity = math.Vec3.ZERO
+                let _ = y.put(Body { shape: block(0.02, 4.0, 4.0) }, still(0.0, 0.0, 0.0))?
+                let e = y.put(Body { shape, mass: Mass(0.1) }, Pose { place: math.Vec3.new(-2.0 - off.to_f32() * 0.37, 0.0, 0.0), turn: math.Quat.from_rotation_z(0.8) })?
+                y.physics.set_speed(e, Speed { velocity: math.Vec3.new(fast, 0.0, 0.0) })?
+                for _ in 0..40 {
+                    y.run(1)?
+                    // It may slide along the wall and past its end.
+                    if y.place(e)?.y.abs() > 3.5 { break }
+                    assert y.place(e)?.x < 0.0
+                }
+            }
+        }
+    }
+}
+
+test "nothing is too fast for a thin wall" {
+    for fast in [5.0f32, 40.0f32, 333.0f32, 1000.0f32] {
+        for shape in [ball(0.05), block(0.05, 0.03, 0.04), pill(0.05, 0.02)] {
+            for off in 0u32..5u32 {
+                let y = yard()
+                y.physics.gravity = math.Vec3.ZERO
+                let _ = y.put(Body { shape: block(0.02, 2.0, 2.0) }, still(0.0, 0.0, 0.0))?
+                let e = y.put(Body { shape, mass: Mass(0.1) }, still(-3.0 - off.to_f32() * 0.37, 0.0, 0.0))?
+                y.physics.set_speed(e, Speed { velocity: math.Vec3.new(fast, 0.0, 0.0), spin: math.Vec3.new(1.0, 2.0, 3.0) })?
+                for _ in 0..60 {
+                    y.run(1)?
+                    assert y.place(e)?.x < 0.0
+                }
+            }
+        }
+    }
+}
+
+test "what the game moves carries and pushes things" {
+    let y = yard()
+    let plate = y.put(Body { shape: block(2.0, 0.1, 2.0) }, still(0.0, -0.1, 0.0))?
+    let crate = y.put(Body { shape: block(0.3, 0.3, 0.3), mass: Mass(4.0) }, still(0.5, 0.3, 0.0))?
+    y.run(30)?
+    // Up and along, smoothly enough to hold on.
+    for i in 1u32..=120u32 {
+        let far = 1.0 - (i.to_f32() / 120.0 * std.f32.PI).cos()
+        y.world.begin_step()
+        y.world.set_transform(plate, engine_ecs.Transform { translation: math.Vec3.new(far, far * 0.5 - 0.1, 0.0) })?
+        y.physics.step(mut y.world, TICK)?
+        assert y.place(crate)?.distance(math.Vec3.new(0.5 + far, 0.3 + far * 0.5, 0.0)) < 0.02
+    }
+    y.run(30)?
+    assert y.speed(plate) == Speed {} && y.speed(crate).velocity.length() < 0.01
+    // Turning carries it round, too.
+    for i in 1u32..=120u32 {
+        y.world.begin_step()
+        y.world.set_transform(plate, engine_ecs.Transform { translation: math.Vec3.new(2.0, 0.9, 0.0), rotation: math.Quat.from_rotation_y(i.to_f32() * 0.01) })?
+        y.physics.step(mut y.world, TICK)?
+    }
+    let (sin, cos) = std.f32.sin_cos(1.2f32)
+    assert y.place(crate)?.distance(math.Vec3.new(2.0 + 0.5 * cos, 1.3, -0.5 * sin)) < 0.03
+}
+
+test "what is held stays in the hand, and can be thrown" {
+    let y = yard()
+    let hand = y.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 5.0, 0.0), scale: math.Vec3.splat(2.0) })?
+    let stone = y.put(Body { shape: ball(0.1), mass: Mass(1.0) }, still(0.5, 0.0, 0.0))?
+    y.world.set_parent(stone, .Some(hand))?
+    y.physics.set_body(y.world, stone, Body { shape: ball(0.1), mass: Mass(1.0) })?
+    y.run(60)?
+    assert y.place(stone)? == math.Vec3.new(0.5, 0.0, 0.0) && y.speed(stone) == Speed {}
+    // Three metres a second along Z.
+    for i in 1u32..=10u32 {
+        y.world.begin_step()
+        y.world.set_transform(hand, engine_ecs.Transform { translation: math.Vec3.new(0.0, 5.0, i.to_f32() * 0.05), scale: math.Vec3.splat(2.0) })?
+        y.physics.step(mut y.world, TICK)?
+    }
+    assert y.speed(stone).velocity.distance(math.Vec3.new(0.0, 0.0, 3.0)) < 0.01
+    y.world.set_parent(stone, .None)?
+    y.world.set_transform(stone, engine_ecs.Transform { translation: math.Vec3.new(1.0, 5.0, 0.5) })?
+    y.run(60)?
+    assert (y.place(stone)?.z - 3.5).abs() < 0.02 && y.place(stone)?.y < 1.0
+}
+
+test "a ball and a crate cross the seams of a mesh floor without a bump" {
+    let (points, indices): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    for i in 0u32..=20u32 { for k in 0u32..=4u32 { points.push(math.Vec3.new(i.to_f32() * 0.5, 0.0, k.to_f32() * 0.5 - 1.0)) } }
+    for i in 0u32..20u32 { for k in 0u32..4u32 { for (a, b) in [(0u32, 0u32), (0u32, 1u32), (1u32, 0u32), (1u32, 0u32), (0u32, 1u32), (1u32, 1u32)] { indices.push((i + a) * 5 + k + b) } } }
+    let y = yard()
+    let mesh = y.physics.add_mesh(points, indices)?
+    let _ = y.put(Body { shape: Shape.Mesh { mesh } }, still(0.0, 0.0, 0.0))?
+    for (shape, high, grip) in [(ball(0.2), 0.2f32, 0.6f32), (block(0.2, 0.2, 0.2), 0.2f32, 0.0f32)] {
+        let e = y.put(Body { shape, mass: Mass(2.0), static_friction: Friction(grip), dynamic_friction: Friction(grip), spin_damping: Damping(0.0) }, still(1.0, high, 0.1))?
+        let spin = if grip > 0.0 { math.Vec3.new(0.0, 0.0, -4.0 / high) } else { math.Vec3.ZERO }
+        y.physics.set_speed(e, Speed { velocity: math.Vec3.new(4.0, 0.0, 0.0), spin })?
+        for _ in 0..90 {
+            y.run(1)?
+            assert (y.place(e)?.y - high).abs() < 2.0e-3 && y.speed(e).velocity.y.abs() < 0.02
+        }
+        assert y.speed(e).velocity.distance(math.Vec3.new(4.0, 0.0, 0.0)) < 0.03
+        y.world.despawn(e)?
+    }
+}
+
+test "a push moves and turns what it hits" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let e = y.put(Body { shape: ball(0.5), mass: Mass(2.0) }, still(1.0, 0.0, 0.0))?
+    y.physics.push(e, math.Vec3.new(0.0, 0.0, 4.0), math.Vec3.new(1.5, 0.0, 0.0))?
+    // Arm 0.5, and an inertia of 2 * 0.4 * 0.25.
+    assert y.speed(e).velocity.distance(math.Vec3.new(0.0, 0.0, 2.0)) < 1.0e-5
+    assert y.speed(e).spin.distance(math.Vec3.new(0.0, -10.0, 0.0)) < 1.0e-4
+}
+
+test "bodies that make no sense are refused, and go away with their entity" {
+    let y = yard()
+    let e = y.put(Body { shape: ball(0.5), mass: Mass(1.0) }, still(0.0, 0.0, 0.0))?
+    let elsewhere = Physics.new()
+    let other = elsewhere.add_mesh([math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0)], [0u32, 1u32, 2u32])?
+    assert y.why_not(e, Body { shape: Shape.Plane, mass: Mass(1.0) }) == "massless"
+    assert y.why_not(e, Body { shape: Shape.Mesh { mesh: other } }) == "bad mesh"
+    assert y.physics.body(e) is .Some(_)
+    y.world.despawn(e)?
+    y.run(1)?
+    assert y.physics.body(e) is .None && y.physics.speed(e) is .None
+    assert (try y.physics.set_speed(e, Speed {})) is .Err(.NoBody)
+    assert (try y.physics.push(e, math.Vec3.ZERO, math.Vec3.ZERO)) is .Err(.NoBody)
+    assert y.why_not(e, FLOOR) == "stale"
+}
+
+pub fn Yard.why_not(mut y: Yard, e: engine_ecs.Entity, body: Body) -> str {
+    try {
+        y.physics.set_body(y.world, e, body)?
+        "fine"
+    } catch {
+        PhysicsError.Massless => "massless"
+        PhysicsError.BadMesh { .. } => "bad mesh"
+        PhysicsError.NoBody => "no body"
+        engine_ecs.EcsError.Stale => "stale"
+        engine_ecs.EcsError.Full | engine_ecs.EcsError.Cycle => "other"
+    }
+}
+
+test "a crate that spins on the floor is slowed by it" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let e = y.put(Body { shape: block(0.5, 0.5, 0.5), mass: Mass(3.0), spin_damping: Damping(0.0) }, still(0.0, 0.5, 0.0))?
+    y.run(30)?
+    y.physics.set_speed(e, Speed { spin: math.Vec3.new(0.0, 10.0, 0.0) })?
+    // All its weight is at its corners, 0.707 from the middle, and its inertia is a sixth of its mass.
+    y.run(15)?
+    assert (y.speed(e).spin.y - (10.0 - 0.25 * 0.5 * 9.81 * 0.7071 * 6.0)).abs() < 0.4
+    y.run(30)?
+    assert y.speed(e).spin.length() < 0.01 && y.place(e)?.distance(math.Vec3.new(0.0, 0.5, 0.0)) < 0.01
+}
+
+test "nothing sinks into the floor as it lands or falls over, and nothing hops when it only drops a little" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let ball_body = Body { shape: ball(0.3), mass: Mass(1.0), restitution: engine_ecs.Share(0.9) }
+    let low = y.put(ball_body, still(0.0, 0.34, 0.0))?
+    let high = y.put(Body { shape: ball(0.3), mass: Mass(1.0) }, still(2.0, 4.0, 0.0))?
+    let post = y.put(Body { shape: block(0.05, 1.0, 0.05), mass: Mass(1.0) }, Pose { place: math.Vec3.new(5.0, 1.02, 0.0), turn: math.Quat.from_rotation_z(0.15) })?
+    let .Some(r) = block(0.05, 1.0, 0.05).rounded() else { assert false; return }
+    for _ in 0..180 {
+        y.run(1)?
+        assert y.speed(low).velocity.y < 0.02
+        assert y.place(high)?.y > 0.298
+        assert r.bounds(world_pose(y.world, post)?).min.y > -0.01
+    }
+    // The post lies down.
+    assert (y.place(post)?.y - 0.05).abs() < 0.01
+}
+
+test "things put inside each other come apart without flying off" {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let a = y.put(Body { shape: block(0.5, 0.5, 0.5), mass: Mass(2.0) }, still(0.0, 0.4, 0.0))?
+    for _ in 0..60 {
+        y.run(1)?
+        assert y.place(a)?.y < 0.51
+    }
+    assert y.place(a)?.y > 0.495
+}
+
+test "damping takes its share of every kind of speed" {
+    let y = yard()
+    y.physics.gravity = math.Vec3.ZERO
+    let e = y.put(Body { shape: ball(0.5), mass: Mass(1.0), damping: Damping(1.0), spin_damping: Damping(2.0) }, still(0.0, 0.0, 0.0))?
+    y.physics.set_speed(e, Speed { velocity: math.Vec3.new(1.0, 0.0, 0.0), spin: math.Vec3.new(0.0, 1.0, 0.0) })?
+    y.run(60)?
+    assert (y.speed(e).velocity.x - 0.368).abs() < 2.0e-3 && (y.speed(e).spin.y - 0.135).abs() < 2.0e-3
+}
+
+test "bodies follow their parents, and keep their scale" {
+    let y = yard()
+    let turn = math.Quat.from_rotation_z(std.f32.HALF_PI)
+    let up = y.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(1.0, 0.0, 0.0), rotation: turn, scale: math.Vec3.new(2.0, 1.0, 1.0) })?
+    let child = y.world.spawn(engine_ecs.Transform { translation: math.Vec3.new(1.5, 0.0, 0.0), rotation: turn })?
+    y.world.set_parent(child, .Some(up))?
+    let pose = world_pose(y.world, child)?
+    // Along X is now up, and twice as far.
+    assert pose.place.distance(math.Vec3.new(1.0, 3.0, 0.0)) < 1.0e-5
+    assert pose.turn.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)).distance(math.Vec3.new(-1.0, 0.0, 0.0)) < 1.0e-5
+    let e = y.world.spawn(engine_ecs.Transform { translation: math.Vec3.ZERO, scale: math.Vec3.new(1.0, 2.0, 3.0) })?
+    y.physics.set_body(y.world, e, Body { shape: ball(0.1), mass: Mass(1.0) })?
+    y.run(2)?
+    assert y.world.transform(e)?.scale == math.Vec3.new(1.0, 2.0, 3.0) && y.place(e)?.y < 0.0
+}

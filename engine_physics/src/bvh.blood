@@ -19,6 +19,9 @@ priv struct Bvh { nodes: Vec<Node>, items: Vec<u32> }
 
 pub fn Bvh.new() -> Bvh { Bvh { nodes: [], items: [] } }
 
+/// Around everything in it.
+pub fn Bvh.bounds(t: Bvh) -> math.Aabb { if t.nodes.len() > 0 { t.nodes[0].bounds } else { math.Aabb.EMPTY } }
+
 /// Starts over with `bounds`, reusing the memory.
 pub fn Bvh.build(mut t: Bvh, bounds: [math.Aabb]) {
     t.nodes.clear()
