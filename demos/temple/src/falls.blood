@@ -1,0 +1,143 @@
+/// The waterfall: a rock face with two ledges, water that runs over it, and boulders round its foot.
+namespace temple
+
+/// From the lagoon's bed to the river above: how far out from the foot of the rock, and how high.
+priv const FACE: [(f32, f32); 15] = [
+    (1.3, -3.0), (0.7, -0.8), (0.1, 0.4), (-0.15, 3.5), (-0.55, 4.0), (-2.5, 4.1), (-2.9, 4.7), (-3.1, 7.9), (-3.5, 8.4)
+    (-5.1, 8.5), (-5.5, 9.1), (-5.8, 12.1), (-6.4, 12.7), (-9.5, 12.8), (-17.0, 12.9)
+]
+/// Places on it, counted in points of `FACE`.
+priv const LOW_LEDGE: f32 = 4.0
+priv const HIGH_LEDGE: f32 = 8.0
+
+/// Half the width of the river bed in the rock.
+priv const BED: f32 = 2.8
+
+/// The rock `side` metres to the right of the fall, `t` points of `FACE` up.
+priv fn rock_at(side: f32, t: f32) -> math.Vec3 {
+    let wild = std.f32.smoothstep(BED, BED + 2.4, side.abs())
+    let last = (FACE.len() - 1).to_f32()
+    let up = std.f32.clamp(t + wild * 1.1 * noise(v3(side * 0.24, t * 0.45, 3.0)) * std.f32.smoothstep(0.0, 2.0, t), 0.0, last)
+    let i = std.num.min(up.to_u64(), FACE.len() - 2)
+    let (a, b) = (FACE[i], FACE[i + 1])
+    let (out, y) = (std.f32.lerp(a.0, b.0, up - i.to_f32()), std.f32.lerp(a.1, b.1, up - i.to_f32()))
+    let past = std.f32.max(side.abs() - 7.5, 0.0)
+    let ridge = 1.0 - noise(v3(side * 0.55, y * 0.42, 8.0)).abs() * 2.0
+    // Layers that stick out, and cracks down through them.
+    let layer = (y * 1.15 + 0.9 * noise(v3(side * 0.16, y * 0.1, 21.0))).fract()
+    let crack = 1.0 - std.f32.smoothstep(0.0, 0.16, noise(v3(side * 0.62 + 0.3 * noise(v3(side, y, 2.0)), y * 0.13, 31.0)).abs())
+    let hewn = 0.34 * std.f32.smoothstep(0.0, 0.75, layer) * std.f32.smoothstep(1.0, 0.86, layer) - 0.40 * crack + 0.16 * hills(v3(side * 1.9, y * 2.4, 9.0), 2)
+    let more = wild * (1.5 * hills(v3(side * 0.21, y * 0.26, 5.0), 3) + 0.35 * ridge + hewn) + 0.16 * noise(v3(side * 0.9, y * 2.3, 1.0)) - 0.4 * (1.0 - wild)
+    from_rock(side, out + more - past * past * 0.07, y + wild * 0.5 * noise(v3(side * 0.4, 2.0, out * 0.5)))
+}
+
+priv fn rock_mesh() -> engine_render.MeshData {
+    let m = empty()
+    let (rows, columns) = (300u32, 280u32)
+    for r in 0..=rows {
+        for c in 0..=columns {
+            let (side, t) = (c.to_f32() / columns.to_f32() * 34.0 - 17.0, (1.0 - r.to_f32() / rows.to_f32()) * (FACE.len() - 1).to_f32())
+            let here = rock_at(side, t)
+            let across = rock_at(side + 0.05, t).sub(rock_at(side - 0.05, t))
+            let up = rock_at(side, t + 0.025).sub(rock_at(side, t - 0.025))
+            m.push_vertex(here, across.cross(up).normalize_or_zero(), grey(0.75 + 0.35 * noise(here.scale(0.5)).abs()), 0.0, 0.0)
+        }
+    }
+    push_grid(mut m, 0, rows, columns)
+    // Boulders where the water lands and along the shore.
+    let d = Dice { n: 7_700 }
+    for (place, size) in boulders() {
+        let half = v3(size * among(mut d, 0.8, 1.2), size * among(mut d, 0.55, 0.85), size * among(mut d, 0.8, 1.2))
+        push_ball(mut m, place, half, math.Quat.from_rotation_y(roll(mut d) * 6.0), 0.42, roll(mut d) * 90.0, grey(among(mut d, 0.75, 1.1)), 16)
+    }
+    m
+}
+
+/// Where the boulders are, and how large.
+priv fn boulders() -> Vec<(math.Vec3, f32)> {
+    let all: Vec<(math.Vec3, f32)> = [
+        (from_rock(-3.9, 2.0, -0.5), 1.35), (from_rock(4.1, 1.7, -0.4), 1.5), (from_rock(-5.6, 2.3, -0.4), 1.0), (from_rock(5.9, 2.6, -0.4), 1.1)
+        (from_rock(-2.9, 3.3, -0.7), 0.75), (from_rock(3.0, 3.1, -0.75), 0.7), (from_rock(-3.0, -0.9, 4.2), 0.7), (from_rock(3.1, -1.0, 4.25), 0.8)
+        (from_rock(-2.7, -3.9, 8.6), 0.6), (from_rock(2.8, -4.0, 8.6), 0.65)
+        // In the water's way.
+        (from_rock(0.75, -3.45, 8.45), 0.48), (from_rock(-1.15, -3.5, 8.4), 0.36), (from_rock(-0.85, -0.5, 4.1), 0.52), (from_rock(1.35, -0.55, 4.05), 0.42)
+        (from_rock(-1.5, 2.1, -0.62), 0.62), (from_rock(1.1, 2.5, -0.68), 0.5)
+    ]
+    let d = Dice { n: 8_800 }
+    for _ in 0..120u32 {
+        let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+        let at = LAGOON.add(math.Vec2.new(sin * LAGOON_HALF.x, cos * LAGOON_HALF.y).scale(among(mut d, 0.84, 1.25)))
+        // Not where people come to the water.
+        if from_path(at) < 2.4 || by_rock(at).y < 2.2 && by_rock(at).x.abs() < 3.2 { continue }
+        let size = 0.16 + 0.75 * roll(mut d) * roll(mut d)
+        all.push((v3(at.x, std.f32.max(ground(at), -1.0) + size * 0.1, at.y), size))
+    }
+    all
+}
+
+/// Water on its way: how far out, how high, half as wide, how steep and how torn.
+@derive(Copy)
+priv struct Flow { out: f32, y: f32, half: f32, steep: f32, torn: f32 }
+
+/// Adds the curve of water that leaves `from` and lands at `to`.
+priv fn leap(mut all: Vec<Flow>, from: Flow, to: Flow) {
+    for i in 0..=18u32 {
+        let t = i.to_f32() / 18.0
+        all.push(Flow {
+            out: std.f32.lerp(from.out, to.out, t), y: std.f32.lerp(from.y, to.y, t * t), half: std.f32.lerp(from.half, to.half, t)
+            steep: std.f32.smoothstep(0.0, 0.35, t) * 0.65 + 0.35, torn: std.f32.lerp(from.torn, to.torn, t)
+        })
+    }
+}
+
+/// A sheet along `flow`, `side` metres to the right of the middle.
+priv fn push_sheet(mut m: engine_render.MeshData, flow: [Flow], side: f32, ahead: f32, seed: f32) {
+    let base = vertex_count(m)
+    let columns = 28u32
+    let down = 0.0f32
+    for r in 0..flow.len() {
+        let f = flow[r]
+        let (before, after) = (flow[if r == 0 { 0 } else { r - 1 }], flow[std.num.min(r + 1, flow.len() - 1)])
+        if r > 0 { down += math.Vec2.new(f.out - before.out, f.y - before.y).length() }
+        let way = from_rock(0.0, after.out, after.y).sub(from_rock(0.0, before.out, before.y)).normalize_or_zero()
+        for c in 0..=columns {
+            let u = c.to_f32() / columns.to_f32() * 2.0 - 1.0
+            // Its edges wander, and the lips it leaves are not straight.
+            let x = side + u * f.half * (1.0 + 0.16 * noise(v3(down * 0.5, u.signum() * 3.0, seed)))
+            let lip = noise(v3(x * 0.85, (f.y * 0.25).floor() * 3.0, seed * 0.1))
+            let fold = 0.16 * noise(v3(x * 1.6, down * 0.22, seed)) * f.steep + 0.05 * noise(v3(x * 4.1, down * 0.3, seed + 5.0))
+            let bend = 0.16 * (noise(v3(x * 1.6 + 0.16, down * 0.22, seed)) - noise(v3(x * 1.6 - 0.16, down * 0.22, seed))) / 0.2 * f.steep
+            let across = from_rock(1.0, bend, 0.0).sub(from_rock(0.0, 0.0, 0.0)).normalize_or_zero()
+            let edge = 1.0 - u.abs()
+            m.push_vertex(from_rock(x, f.out + fold + ahead + 0.38 * lip * f.half.min(1.0), f.y + 0.03 + 0.14 * lip * (1.0 - f.steep)), way.cross(across).normalize_or_zero(), v3(f.steep, edge * f.half, f.torn), x + seed * 3.7, down)
+        }
+    }
+    // Rows go down, and columns to the right.
+    push_grid(mut m, base, (flow.len() - 1).to_u32(), columns)
+}
+
+/// Where the water lands, from the top down.
+priv const LANDINGS: [(f32, f32, f32); 3] = [(-4.4, 8.72, 1.7), (-1.6, 4.35, 2.1), (1.8, WATER, 2.7)]
+
+priv fn falls_mesh() -> engine_render.MeshData {
+    let m = empty()
+    for (ahead, torn, seed) in [(0.0f32, 0.0f32, 1.0f32), (0.24f32, 0.24f32, 2.0f32)] {
+        let all: Vec<Flow> = []
+        for (out, half) in [(-16.0f32, 1.9f32), (-12.0f32, 1.8f32), (-9.0f32, 1.7f32), (-7.2f32, 1.5f32)] { all.push(Flow { out, y: 12.95, half, steep: 0.25, torn: torn + 0.02 }) }
+        leap(mut all, Flow { out: -6.5, y: 12.9, half: 1.45, steep: 0.3, torn: torn + 0.02 }, Flow { out: LANDINGS[0].0, y: LANDINGS[0].1, half: 1.75, steep: 1.0, torn: torn + 0.30 })
+        all.push(Flow { out: -4.0, y: 8.66, half: 1.9, steep: 0.4, torn })
+        leap(mut all, Flow { out: -3.6, y: 8.60, half: 1.9, steep: 0.35, torn: torn + 0.03 }, Flow { out: LANDINGS[1].0, y: LANDINGS[1].1, half: 2.2, steep: 1.0, torn: torn + 0.32 })
+        all.push(Flow { out: -1.1, y: 4.28, half: 2.35, steep: 0.4, torn })
+        leap(mut all, Flow { out: -0.6, y: 4.20, half: 2.35, steep: 0.35, torn: torn + 0.03 }, Flow { out: LANDINGS[2].0, y: WATER - 0.1, half: 2.9, steep: 1.0, torn: torn + 0.36 })
+        push_sheet(mut m, all, 0.0, ahead, seed)
+    }
+    // Thin strands find their own ways down beside it.
+    for (side, from, to, half) in [(-4.3f32, LOW_LEDGE, 1.5f32, 0.30f32), (-5.5f32, LOW_LEDGE, 1.5f32, 0.16f32), (4.4f32, LOW_LEDGE, 1.5f32, 0.36f32), (3.7f32, HIGH_LEDGE, 5.0f32, 0.26f32), (-3.8f32, HIGH_LEDGE, 5.0f32, 0.20f32), (6.4f32, LOW_LEDGE, 1.5f32, 0.18f32)] {
+        let (top, foot) = (rock_at(side, from), rock_at(side, to))
+        let (a, b) = (by_rock(math.Vec2.new(top.x, top.z)).y, by_rock(math.Vec2.new(foot.x, foot.z)).y)
+        let all: Vec<Flow> = [Flow { out: a - 0.5, y: top.y + 0.12, half, steep: 0.3, torn: 0.05 }].to_vec()
+        leap(mut all, Flow { out: a + 0.05, y: top.y + 0.05, half, steep: 0.3, torn: 0.05 }, Flow { out: std.f32.max(a, b) + 0.9, y: if to < 3.0 { WATER - 0.1 } else { foot.y }, half: half * 1.5, steep: 1.0, torn: 0.34 })
+        push_sheet(mut m, all, side, 0.0, side)
+    }
+    m
+}

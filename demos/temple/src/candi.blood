@@ -1,0 +1,379 @@
+/// The temple, laid stone by stone: courses of blocks along a square plan whose sides step out in the
+/// middle, as in the candi of Central Java.
+namespace temple
+
+/// Half the width of a square, half the width of the part of each side that steps out, and how far it does.
+@derive(Copy)
+priv struct Plan { half: f32, wide: f32, out: f32 }
+
+priv fn Plan.grown(p: Plan, by: f32) -> Plan { Plan { half: p.half + by, wide: p.wide + by, out: p.out } }
+
+/// An opening in the middle of side `side`, counted from +Z towards +X.
+@derive(Copy)
+priv struct Opening { side: u32, half: f32, low: f32, high: f32 }
+
+priv struct Mason { m: engine_render.MeshData, d: Dice, at: math.Vec3, lost: f32, ruined: f32 }
+
+/// A stretch of wall in a course: from `from` to `to` along `right`, `away` from the middle of the building.
+priv fn lay_row(mut b: Mason, right: math.Vec3, away: f32, from: f32, to: f32, y: f32, high: f32) {
+    let out = right.cross(UP)
+    let at = from
+    while to - at > 0.02 {
+        let long = among(mut b.d, 0.48, 0.92)
+        if to - at - long < 0.3 { long = to - at }
+        let middle = at + long * 0.5
+        at += long
+        let place = right.scale(middle).add(out.scale(away))
+        // Weather takes single stones, and roots pull the tops of ruins down.
+        if roll(mut b.d) < b.lost || y > b.ruined + 2.2 * noise(v3(place.x * 0.5, y * 0.3, place.z * 0.5).add(b.at)) { continue }
+        let sunk = among(mut b.d, -0.028, 0.022) - (if roll(mut b.d) < 0.06 { 0.05 } else { 0.0 })
+        let lean = math.Quat.from_axis_angle(out, among(mut b.d, -0.012, 0.012)).mul(math.Quat.from_rotation_y(among(mut b.d, -0.02, 0.02)))
+        let lie = Lie { right: lean.mul_vec3(right), up: lean.mul_vec3(UP), out: lean.mul_vec3(out) }
+        let tint = among(mut b.d, 0.72, 1.12)
+        push_stone(
+            mut b.m, b.at.add(place).add(out.scale(sunk - 0.28)).add(v3(0.0, y + high * 0.5 + among(mut b.d, -0.004, 0.004), 0.0)), lie
+            v3(long * 0.5 - 0.004, high * 0.5 - 0.002, 0.28), among(mut b.d, 0.018, 0.045), 0.022
+            v3(tint, tint * among(mut b.d, 0.97, 1.01), tint * among(mut b.d, 0.92, 1.0)), false
+        )
+    }
+}
+
+/// One course round the whole plan.
+priv fn lay_course(mut b: Mason, p: Plan, y: f32, high: f32, openings: [Opening]) {
+    for side in 0..4u32 {
+        let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+        let (right, out) = (turn.mul_vec3(v3(1.0, 0.0, 0.0)), turn.mul_vec3(v3(0.0, 0.0, 1.0)))
+        lay_row(mut b, right, p.half, -p.half, -p.wide, y, high)
+        lay_row(mut b, right, p.half, p.wide, p.half, y, high)
+        let far = p.half + p.out
+        // The cheeks of the part that steps out.
+        lay_row(mut b, out, p.wide, p.half, far, y, high)
+        lay_row(mut b, out.neg(), p.wide, -far, -p.half, y, high)
+        let open = 0.0f32
+        for o in openings { if o.side == side && y + high * 0.5 > o.low && y + high * 0.5 < o.high { open = o.half } }
+        if open > 0.0 {
+            lay_row(mut b, right, far, -p.wide, -open, y, high)
+            lay_row(mut b, right, far, open, p.wide, y, high)
+        } else {
+            lay_row(mut b, right, far, -p.wide, p.wide, y, high)
+        }
+    }
+}
+
+/// What is behind the courses, so that no light comes through the joints.
+priv fn fill(mut b: Mason, low: math.Vec3, high: math.Vec3) {
+    push_stone(mut b.m, b.at.add(low.add(high).scale(0.5)), UPRIGHT, high.sub(low).scale(0.5), 0.02, 0.0, grey(0.5), true)
+}
+
+/// Courses on top of each other, each as far out as `steps` says. Returns the height of the top.
+priv fn lay_level(mut b: Mason, p: Plan, y: f32, high: f32, steps: [f32], openings: [Opening]) -> f32 {
+    for i in 0..steps.len() { lay_course(mut b, p.grown(steps[i]), y + i.to_f32() * high, high, openings) }
+    let top = y + steps.len().to_f32() * high
+    if openings.len() == 0 && top < b.ruined {
+        let (h, w, far) = (p.half - 0.3, p.wide - 0.3, p.half + p.out - 0.3)
+        fill(mut b, v3(-h, y, -h), v3(h, top - 0.02, h))
+        fill(mut b, v3(-w, y, -far), v3(w, top - 0.025, far))
+        fill(mut b, v3(-far, y, -w), v3(far, top - 0.03, w))
+    }
+    top
+}
+
+/// Flat stones over a plan, leaving out the middle, where more is built.
+priv fn pave(mut b: Mason, p: Plan, y: f32, inner: f32) {
+    let far = p.half + p.out
+    let n = (far * 2.0 / 0.8).ceil().to_u32()
+    let size = far * 2.0 / n.to_f32()
+    for i in 0..n {
+        for j in 0..n {
+            let (x, z) = ((i.to_f32() + 0.5) * size - far, (j.to_f32() + 0.5) * size - far)
+            let (ax, az) = (x.abs(), z.abs())
+            if ax < inner && az < inner { continue }
+            if !(ax < p.half && az < p.half || ax < p.wide || az < p.wide) { continue }
+            let tint = among(mut b.d, 0.75, 1.1)
+            push_stone(
+                mut b.m, b.at.add(v3(x, y - 0.1 + among(mut b.d, -0.012, 0.012), z)), UPRIGHT, v3(size * 0.5 - 0.008, 0.1, size * 0.5 - 0.008)
+                0.025, 0.012, grey(tint), false
+            )
+        }
+    }
+}
+
+priv const JEWEL: [(f32, f32); 15] = [
+    (0.98, 0.0), (1.0, 0.10), (0.86, 0.13), (0.90, 0.24), (0.82, 0.28), (0.88, 0.42), (0.84, 0.62), (0.66, 0.84)
+    (0.42, 0.95), (0.46, 1.02), (0.34, 1.07), (0.22, 1.30), (0.15, 1.62), (0.10, 1.90), (0.0, 2.0)
+]
+priv const LEAF_STONE: [(f32, f32); 7] = [(0.46, 0.0), (0.50, 0.16), (0.47, 0.38), (0.36, 0.60), (0.21, 0.80), (0.08, 0.95), (0.0, 1.0)]
+
+/// A ratna, the bell-like jewel that crowns Javanese temples, on a square foot.
+priv fn push_jewel(mut b: Mason, at: math.Vec3, size: f32) {
+    if at.y > b.ruined { return }
+    let tint = grey(among(mut b.d, 0.8, 1.05))
+    push_stone(mut b.m, b.at.add(at).add(v3(0.0, size * 0.14, 0.0)), UPRIGHT, v3(size * 1.05, size * 0.16, size * 1.05), 0.02, 0.01, tint, true)
+    push_turned(mut b.m, b.at.add(at).add(v3(0.0, size * 0.28, 0.0)), grey(size), JEWEL, 20, 5, tint)
+}
+
+/// Jewels on the corners and the steps of a ledge, and pointed leaves of stone between them. Nothing stands
+/// in the front's middle for `gate` to each side.
+priv fn crown_ledge(mut b: Mason, p: Plan, y: f32, size: f32, gate: f32) {
+    let far = p.half + p.out
+    for side in 0..4u32 {
+        let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+        push_jewel(mut b, turn.mul_vec3(v3(p.half - size, 0.0, p.half - size)).add(v3(0.0, y, 0.0)), size)
+        if side != 0 || gate == 0.0 { push_jewel(mut b, turn.mul_vec3(v3(0.0, 0.0, far - size)).add(v3(0.0, y, 0.0)), size * 1.1) }
+        let x = -p.half + size * 2.4
+        while x < p.half - size * 2.0 {
+            let z = if x.abs() < p.wide { far } else { p.half }
+            if x.abs() > (if side == 0 { std.f32.max(size * 1.4, gate) } else { size * 1.4 }) && roll(mut b.d) > 0.12 && y < b.ruined {
+                let (right, out) = (turn.mul_vec3(v3(1.0, 0.0, 0.0)).abs(), turn.mul_vec3(v3(0.0, 0.0, 1.0)).abs())
+                let shape = right.scale(size * 1.5).add(out.scale(size * 0.55)).add(v3(0.0, size * 1.7, 0.0))
+                push_turned(mut b.m, b.at.add(turn.mul_vec3(v3(x, 0.0, z - size * 0.45))).add(v3(0.0, y, 0.0)), shape, LEAF_STONE, 12, 0, grey(among(mut b.d, 0.8, 1.05)))
+            }
+            x += size * 1.65
+        }
+    }
+}
+
+priv fn bump(u: f32, v: f32, at: (f32, f32), wide: f32, high: f32) -> f32 {
+    let d = ((u - at.0) * (u - at.0) + (v - at.1) * (v - at.1)) / (wide * wide)
+    high * (-d * d).exp()
+}
+
+/// The face of Kala, who eats time and guards doors: bulging eyes, a broad nose and teeth over the lintel.
+priv fn kala(u: f32, v: f32) -> f32 {
+    let side = u.abs()
+    let rim = 1.0 - (u * u).pow(1.6) - ((v + 0.05) * (v + 0.05)).pow(1.5)
+    if rim <= 0.0 { return -0.7 }
+    let y = 0.30 * rim.pow(0.35)
+    y += bump(side, v, (0.36, 0.16), 0.19, 0.30) - bump(side, v, (0.36, 0.14), 0.07, 0.10)
+    y += 0.17 * (-((v - 0.46 + 0.35 * (side - 0.36) * (side - 0.36)) / 0.08).pow(2.0)).exp() * std.f32.smoothstep(0.85, 0.6, side)
+    y += bump(side, v, (0.0, -0.06), 0.17, 0.27) + bump(side, v, (0.13, -0.14), 0.10, 0.14) + bump(side, v, (0.62, -0.16), 0.18, 0.15)
+    // The mouth, with its teeth, and a fang at each end.
+    y -= 0.27 * std.f32.smoothstep(0.17, 0.10, (v + 0.52).abs()) * std.f32.smoothstep(0.74, 0.66, side)
+    y += 0.24 * std.f32.smoothstep(0.10, 0.05, (v + 0.44).abs()) * std.f32.smoothstep(0.60, 0.55, side) * std.f32.smoothstep(0.1, 0.35, (u * 17.0).sin().abs())
+    y += bump(side, v, (0.64, -0.50), 0.09, 0.30)
+    // Curls of its mane.
+    y + 0.07 * std.f32.smoothstep(0.55, 0.7, v) * (1.0 + (u * 22.0).cos()) + 0.05 * std.f32.smoothstep(0.72, 0.82, side) * (1.0 + (v * 20.0).cos())
+}
+
+priv fn push_kala(mut b: Mason, at: math.Vec3, turn: math.Quat, half: math.Vec2) {
+    let (rows, columns) = (44u32, 56u32)
+    let base = vertex_count(b.m)
+    for r in 0..=rows {
+        for c in 0..=columns {
+            let (u, v) = (c.to_f32() / columns.to_f32() * 2.0 - 1.0, 1.0 - r.to_f32() / rows.to_f32() * 2.0)
+            let e = 0.02f32
+            let y = kala(u, v)
+            let slope = v3((kala(u - e, v) - y) / e / half.x * half.x, (kala(u, v - e) - y) / e, 1.0)
+            let normal = turn.mul_vec3(v3(slope.x, slope.y, 1.0).normalize_or_zero())
+            b.m.push_vertex(b.at.add(at).add(turn.mul_vec3(v3(u * half.x, v * half.y, y * half.x))), normal, grey(0.95 + 0.25 * y), 0.0, 0.0)
+        }
+    }
+    push_grid(mut b.m, base, rows, columns)
+}
+
+/// Someone of stone: sitting with crossed legs, or kneeling on guard with a club.
+priv fn push_statue(mut b: Mason, at: math.Vec3, turn: math.Quat, size: f32, guards: bool) {
+    let tint = grey(among(mut b.d, 0.85, 1.05))
+    let parts: Vec<(math.Vec3, math.Vec3, f32)> = [
+        // A cushion, the belly, the chest and the shoulders.
+        (v3(0.0, 0.08, 0.0), v3(0.52, 0.11, 0.42), 0.0), (v3(0.0, 0.42, 0.0), v3(0.25, 0.28, 0.19), 0.0), (v3(0.0, 0.68, 0.0), v3(0.29, 0.22, 0.18), 0.0)
+        (v3(-0.30, 0.78, 0.0), v3(0.11, 0.11, 0.11), 0.0), (v3(0.30, 0.78, 0.0), v3(0.11, 0.11, 0.11), 0.0)
+        // The neck, the head, its ears and a tall crown.
+        (v3(0.0, 0.92, 0.0), v3(0.09, 0.10, 0.09), 0.0), (v3(0.0, 1.10, 0.02), v3(0.155, 0.19, 0.17), 0.0)
+        (v3(-0.16, 1.07, 0.0), v3(0.03, 0.10, 0.05), 0.0), (v3(0.16, 1.07, 0.0), v3(0.03, 0.10, 0.05), 0.0)
+        (v3(0.0, 1.28, 0.0), v3(0.15, 0.08, 0.15), 0.0), (v3(0.0, 1.40, 0.0), v3(0.09, 0.16, 0.09), 0.0)
+        (v3(0.0, 1.07, 0.18), v3(0.03, 0.05, 0.04), 0.0)
+        // The arms.
+        (v3(-0.36, 0.62, 0.03), v3(0.085, 0.20, 0.09), -0.15), (v3(0.36, 0.62, 0.03), v3(0.085, 0.20, 0.09), 0.15)
+    ]
+    if guards {
+        let more: [(math.Vec3, math.Vec3, f32); 7] = [
+            (v3(-0.30, 0.24, 0.16), v3(0.16, 0.17, 0.30), 0.0), (v3(0.30, 0.34, 0.18), v3(0.15, 0.28, 0.20), 0.0), (v3(0.30, 0.12, 0.36), v3(0.13, 0.10, 0.18), 0.0)
+            (v3(0.36, 0.52, 0.24), v3(0.08, 0.08, 0.20), 0.0), (v3(0.36, 0.62, 0.42), v3(0.075, 0.46, 0.075), 0.0), (v3(0.36, 1.04, 0.42), v3(0.12, 0.13, 0.12), 0.0)
+            (v3(-0.30, 0.46, 0.22), v3(0.08, 0.08, 0.19), 0.0)
+        ]
+        for p in more { parts.push(p) }
+    } else {
+        let more: [(math.Vec3, math.Vec3, f32); 6] = [
+            (v3(-0.27, 0.24, 0.16), v3(0.27, 0.10, 0.15), 0.25), (v3(0.27, 0.24, 0.16), v3(0.27, 0.10, 0.15), -0.25), (v3(0.0, 0.27, 0.28), v3(0.26, 0.08, 0.11), 0.0)
+            (v3(-0.20, 0.44, 0.18), v3(0.17, 0.06, 0.07), 0.5), (v3(0.20, 0.44, 0.18), v3(0.17, 0.06, 0.07), -0.5), (v3(0.0, 0.38, 0.26), v3(0.12, 0.05, 0.08), 0.0)
+        ]
+        for p in more { parts.push(p) }
+    }
+    for (place, half, lean) in parts {
+        push_ball(mut b.m, b.at.add(at).add(turn.mul_vec3(place.scale(size))), half.scale(size), turn.mul(math.Quat.from_rotation_z(lean)), 0.10, place.x * 3.0 + place.y * 7.0, tint, 10)
+    }
+}
+
+/// A niche with someone in it, or a door, framed by posts, with Kala above.
+priv fn push_frame(mut b: Mason, side: u32, away: f32, half: f32, low: f32, high: f32) {
+    let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+    let lie = turned(turn)
+    for s in [-1.0f32, 1.0f32] {
+        let x = s * (half + 0.17)
+        push_stone(mut b.m, b.at.add(turn.mul_vec3(v3(x, (low + high) * 0.5, away + 0.04))), lie, v3(0.17, (high - low) * 0.5, 0.16), 0.03, 0.015, grey(0.95), true)
+        for y in [low + 0.12, high - 0.12] {
+            push_stone(mut b.m, b.at.add(turn.mul_vec3(v3(x, y, away + 0.08))), lie, v3(0.23, 0.12, 0.20), 0.04, 0.015, grey(1.0), true)
+        }
+    }
+    push_stone(mut b.m, b.at.add(turn.mul_vec3(v3(0.0, high + 0.14, away + 0.05))), lie, v3(half + 0.46, 0.15, 0.24), 0.03, 0.015, grey(0.95), true)
+    push_kala(mut b, turn.mul_vec3(v3(0.0, high + 0.22 + half * 0.95, away + (if side == 0 { 0.32 } else { 0.14 }))), turn, math.Vec2.new(half * 1.45, half * 1.05))
+}
+
+/// The steps up to `top` along +Z, from `far` to `near`, between walls that end in curls.
+priv fn lay_stairs(mut b: Mason, half: f32, low: f32, top: f32, near: f32, far: f32) {
+    let n = ((top - low) / 0.24).round()
+    let (rise, run) = ((top - low) / n, (far - near) / n)
+    for i in 0..n.to_u32() {
+        let y = low + (i.to_f32() + 1.0) * rise
+        let z = far - i.to_f32() * run
+        lay_row(mut b, v3(1.0, 0.0, 0.0), z, -half, half, y - rise, rise)
+        fill(mut b, v3(-half, low - 0.3, near), v3(half, y - 0.02, z - 0.3))
+    }
+    let slope = math.Vec2.new(far - near, top - low)
+    let lean = math.Quat.from_rotation_x(slope.y.atan2(slope.x))
+    for s in [-1.0f32, 1.0f32] {
+        let x = s * (half + 0.24)
+        let place = v3(x, (low + top) * 0.5 + 0.10, (near + far) * 0.5)
+        push_stone(mut b.m, b.at.add(place), turned(lean), v3(0.24, 0.34, slope.length() * 0.5 + 0.1), 0.05, 0.02, grey(0.95), true)
+        push_stone(mut b.m, b.at.add(place).add(v3(0.0, -0.45, -0.3)), UPRIGHT, v3(0.22, (top - low) * 0.42, (far - near) * 0.36), 0.03, 0.02, grey(0.85), true)
+        // A makara's trunk, rolled up.
+        for (r, out, wide) in [(0.46f32, 0.0f32, 0.23f32), (0.33f32, 0.02f32, 0.27f32), (0.18f32, 0.05f32, 0.31f32)] {
+            let foot = b.at.add(v3(x, low + 0.42, far + 0.28 + out))
+            push_tube(mut b.m, [foot.sub(v3(wide + 0.001, 0.0, 0.0)), foot.sub(v3(wide, 0.0, 0.0)), foot.add(v3(wide, 0.0, 0.0)), foot.add(v3(wide + 0.001, 0.0, 0.0))], [0.0, r, r, 0.0], 18, 0.0, grey(1.0))
+        }
+    }
+}
+
+/// The great temple.
+priv fn temple_mesh() -> engine_render.MeshData {
+    let b = Mason { m: empty(), d: Dice { n: 1000 }, at: math.Vec3.ZERO, lost: 0.006, ruined: 99.0 }
+    // The foot, with its mouldings, and the terrace on it.
+    let foot = Plan { half: TERRACE_HALF, wide: PORCH_WIDE, out: PORCH_OUT }
+    let y = lay_level(mut b, foot, -0.24, 0.24, [0.34, 0.28, 0.20, 0.02, -0.08, -0.08, -0.02, 0.10, 0.16], [])
+    pave(mut b, foot.grown(-0.2), TERRACE + 0.01, 4.0)
+    crown_ledge(mut b, foot.grown(0.05), TERRACE, 0.24, 1.9)
+    lay_stairs(mut b, STAIR_HALF - 0.05, 0.0, TERRACE, TERRACE_HALF + PORCH_OUT, STAIR_FAR)
+
+    // The body: a cell with a door to the front, and niches in the other sides.
+    let wall = Plan { half: BODY_HALF, wide: 2.2, out: 0.7 }
+    let door = Opening { side: 0, half: DOOR_HALF, low: CELL - 0.05, high: 5.4 }
+    let openings: Vec<Opening> = [door]
+    for side in 1..4u32 { openings.push(Opening { side, half: 0.62, low: 3.7, high: 5.45 }) }
+    y = lay_level(mut b, wall, TERRACE, 0.25, [0.26, 0.20, 0.06, 0.02], [Opening { side: 9, half: 0.0, low: 0.0, high: 0.0 }])
+    let shafts: Vec<f32> = []
+    for i in 0..15u32 { shafts.push(if i == 7 { 0.07 } else if i == 0 || i == 14 { 0.05 } else { 0.0 }) }
+    y = lay_level(mut b, wall, y, 0.27, shafts, openings)
+    y = lay_level(mut b, wall, y, 0.24, [0.10, 0.22, 0.36, 0.48, 0.52, 0.34], [])
+    let (h, far) = (wall.half - 0.3, wall.half + wall.out - 0.3)
+    for s in [-1.0f32, 1.0f32] { fill(mut b, v3(std.f32.min(s * DOOR_HALF, s * h), TERRACE, -h), v3(std.f32.max(s * DOOR_HALF, s * h), y, h)) }
+    fill(mut b, v3(-h, TERRACE, -h), v3(h, y, -1.0))
+    fill(mut b, v3(-h, TERRACE, -h), v3(h, CELL - 0.01, h))
+    fill(mut b, v3(-h, 5.45, -h), v3(h, y, h))
+    fill(mut b, v3(-1.9, TERRACE, -far + 0.45), v3(1.9, y, -1.0))
+    for s in [-1.0f32, 1.0f32] { fill(mut b, v3(std.f32.min(s * 3.9, s * far) + 0.2, CELL, -1.9), v3(std.f32.max(s * 3.9, s * far) - 0.2, y, 1.9)) }
+
+    // The porch round the door, with a roof of its own.
+    for s in [-1.0f32, 1.0f32] {
+        for i in 0..11u32 {
+            let level = TERRACE + i.to_f32() * 0.32
+            lay_row(mut b, v3(1.0, 0.0, 0.0), BODY_FRONT, if s < 0.0 { -1.75 } else { DOOR_HALF }, if s < 0.0 { -DOOR_HALF } else { 1.75 }, level, 0.32)
+            lay_row(mut b, v3(0.0, 0.0, -s), 1.75, if s < 0.0 { 4.7 } else { -BODY_FRONT }, if s < 0.0 { BODY_FRONT } else { -4.7 }, level, 0.32)
+            lay_row(mut b, v3(0.0, 0.0, s), -DOOR_HALF, if s < 0.0 { -BODY_FRONT } else { -0.9 }, if s < 0.0 { 0.9 } else { BODY_FRONT }, level, 0.32)
+        }
+    }
+    fill(mut b, v3(-1.6, TERRACE, 4.0), v3(1.6, CELL - 0.01, BODY_FRONT - 0.05))
+    for i in 0..6u32 {
+        let in_by = [0.0f32, 0.16, 0.24, 0.02, -0.35, -0.75][i.to_u64()]
+        lay_row(mut b, v3(1.0, 0.0, 0.0), BODY_FRONT + in_by, -1.75 - in_by, 1.75 + in_by, 5.42 + i.to_f32() * 0.25, 0.25)
+        for s in [-1.0f32, 1.0f32] { lay_row(mut b, v3(0.0, 0.0, -s), 1.75 + in_by, if s < 0.0 { 4.6 } else { -BODY_FRONT - in_by }, if s < 0.0 { BODY_FRONT + in_by } else { -4.6 }, 5.42 + i.to_f32() * 0.25, 0.25) }
+        fill(mut b, v3(-1.5 - in_by, 5.42, 4.2), v3(1.5 + in_by, 5.4 + i.to_f32() * 0.25 + 0.25, BODY_FRONT + in_by - 0.25))
+    }
+    push_jewel(mut b, v3(0.0, 6.92, 5.0), 0.42)
+    lay_stairs(mut b, 0.95, TERRACE, CELL, BODY_FRONT, BODY_FRONT + 1.1)
+    push_frame(mut b, 0, BODY_FRONT, DOOR_HALF, CELL, 5.25)
+    for side in 1..4u32 {
+        let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+        push_frame(mut b, side, wall.half + wall.out, 0.62, 3.7, 5.35)
+        push_statue(mut b, turn.mul_vec3(v3(0.0, 3.72, wall.half + wall.out - 0.34)), turn, 0.92, false)
+    }
+    push_stone(mut b.m, v3(0.0, CELL + 0.2, -0.35), UPRIGHT, v3(0.68, 0.22, 0.5), 0.04, 0.02, grey(0.9), true)
+    push_statue(mut b, v3(0.0, CELL + 0.40, -0.35), math.Quat.IDENTITY, 1.05, false)
+
+    // The roof: the same temple three times more, each time smaller, and the jewel on top.
+    crown_ledge(mut b, wall.grown(0.34), y, 0.40, 0.0)
+    for (half, wide, out) in [(3.35f32, 1.75f32, 0.45f32), (2.45f32, 1.3f32, 0.36f32), (1.60f32, 0.85f32, 0.26f32)] {
+        let p = Plan { half, wide, out }
+        y = lay_level(mut b, p, y, 0.235, [0.14, 0.08, 0.0, 0.0, 0.0, 0.08, 0.20, 0.30, 0.18], [])
+        crown_ledge(mut b, p.grown(0.16), y, 0.14 + half * 0.065, 0.0)
+    }
+    y = lay_level(mut b, Plan { half: 0.95, wide: 0.5, out: 0.16 }, y, 0.22, [0.10, 0.0, 0.0, 0.12], [])
+    push_jewel(mut b, v3(0.0, y - 0.05, 0.0), 1.05)
+    b.m
+}
+
+/// A small shrine for the gods' mounts. Above `ruined` it has come down.
+priv fn push_shrine(mut b: Mason) {
+    let foot = Plan { half: 1.9, wide: 0.95, out: 0.3 }
+    let y = lay_level(mut b, foot, -0.3, 0.24, [0.22, 0.16, 0.0, -0.05, 0.02, 0.14], [])
+    let wall = Plan { half: 1.35, wide: 0.75, out: 0.25 }
+    let low = y
+    y = lay_level(mut b, wall, y, 0.25, [0.14, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [Opening { side: 0, half: 0.42, low: low + 0.2, high: low + 1.6 }])
+    fill(mut b, v3(-1.05, low, -1.05), v3(1.05, std.f32.min(y, b.ruined), 0.7))
+    y = lay_level(mut b, wall, y, 0.22, [0.08, 0.18, 0.30, 0.22], [])
+    crown_ledge(mut b, wall.grown(0.2), y, 0.20, 0.0)
+    y = lay_level(mut b, Plan { half: 0.95, wide: 0.5, out: 0.16 }, y, 0.22, [0.08, 0.0, 0.0, 0.10, 0.18], [])
+    crown_ledge(mut b, Plan { half: 1.05, wide: 0.5, out: 0.16 }, y, 0.14, 0.0)
+    y = lay_level(mut b, Plan { half: 0.55, wide: 0.3, out: 0.1 }, y, 0.2, [0.06, 0.0, 0.08], [])
+    push_jewel(mut b, v3(0.0, y - 0.03, 0.0), 0.5)
+}
+
+priv const SHRINES: [(math.Vec2, f32); 2] = [(math.Vec2 { x: -12.2, y: 9.2 }, 99.0), (math.Vec2 { x: 9.6, y: -9.4 }, 2.6)]
+priv const GUARDS: [math.Vec2; 2] = [math.Vec2 { x: -2.9, y: 11.4 }, math.Vec2 { x: 2.9, y: 11.4 }]
+
+/// The shrines, the guards, the path, and what has fallen off over a thousand years.
+priv fn relics_mesh() -> engine_render.MeshData {
+    let b = Mason { m: empty(), d: Dice { n: 90_000 }, at: math.Vec3.ZERO, lost: 0.03, ruined: 99.0 }
+    for (at, ruined) in SHRINES {
+        b.at = v3(at.x, ground(at), at.y)
+        b.ruined = ruined
+        push_shrine(mut b)
+    }
+    b.at = math.Vec3.ZERO
+    b.ruined = 99.0
+    for at in GUARDS {
+        let y = ground(at)
+        push_stone(mut b.m, v3(at.x, y + 0.18, at.y), UPRIGHT, v3(0.72, 0.34, 0.66), 0.05, 0.02, grey(0.9), true)
+        push_statue(mut b, v3(at.x, y + 0.50, at.y), math.Quat.from_rotation_y(-at.x * 0.06), 1.25, true)
+    }
+    // Flat stones along the path, where they are not lost.
+    for line in [PATH.to_vec(), WAY_OUT.to_vec()] {
+        for i in 1..line.len() {
+            let (from, along) = (line[i - 1], line[i].sub(line[i - 1]))
+            let way = along.normalize_or_zero()
+            let rows = (along.length() / 0.72).round().to_u32()
+            for r in 0..rows {
+                for c in -1i32..=1i32 {
+                    if roll(mut b.d) < (if c == 0 { 0.06 } else { 0.20 }) { continue }
+                    let s = c.to_f32() * 0.80 + among(mut b.d, -0.07, 0.07)
+                    let at = from.add(along.scale((r.to_f32() + 0.5 + among(mut b.d, -0.08, 0.08)) / rows.to_f32())).add(math.Vec2.new(-way.y, way.x).scale(s))
+                    if at.distance(LAGOON) < 9.0 && ground(at) < WATER || at.y < STAIR_FAR + 0.3 && at.x.abs() < 3.0 { continue }
+                    let turn = math.Quat.from_rotation_y(way.x.atan2(way.y) + among(mut b.d, -0.12, 0.12)).mul(math.Quat.from_rotation_x(among(mut b.d, -0.03, 0.03)))
+                    push_stone(mut b.m, v3(at.x, ground(at) - 0.03 + among(mut b.d, -0.02, 0.015), at.y), turned(turn), v3(among(mut b.d, 0.30, 0.38), 0.09, among(mut b.d, 0.27, 0.34)), 0.05, 0.03, grey(among(mut b.d, 0.7, 1.05)), true)
+                }
+            }
+        }
+    }
+    // Fallen blocks, most of them near walls.
+    for _ in 0..90u32 {
+        let near = [math.Vec2.new(0.0, 0.0), SHRINES[0].0, SHRINES[1].0, SHRINES[1].0][(roll(mut b.d) * 3.99).to_u64()]
+        let (sin, cos) = std.f32.sin_cos(roll(mut b.d) * std.f32.TAU)
+        let far = (if near.x == 0.0 { 8.6 } else { 2.8 }) + 3.4 * roll(mut b.d) * roll(mut b.d)
+        let at = near.add(math.Vec2.new(sin, cos).scale(far))
+        if from_path(at) < 1.7 || lagoon(at) < 1.1 || at.x.abs() < 2.4 && at.y > 0.0 && at.y < 12.0 || at.x.abs() < 7.4 && at.y.abs() < 7.4 { continue }
+        let half = v3(among(mut b.d, 0.2, 0.42), among(mut b.d, 0.12, 0.2), among(mut b.d, 0.18, 0.3))
+        let turn = math.Quat.from_rotation_y(roll(mut b.d) * 6.0).mul(math.Quat.from_rotation_x(among(mut b.d, -0.6, 0.6))).mul(math.Quat.from_rotation_z(among(mut b.d, -0.4, 0.4)))
+        push_stone(mut b.m, v3(at.x, ground(at) + half.y * 0.55, at.y), turned(turn), half, 0.05, 0.035, grey(among(mut b.d, 0.7, 1.0)), true)
+    }
+    b.m
+}

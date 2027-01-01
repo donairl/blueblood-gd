@@ -1,0 +1,359 @@
+/// The scene: what stands where, the light and the mist, and one step of it all.
+namespace temple
+
+priv const STEPS_PER_SECOND: engine_core.Hz = 60
+
+priv const TEXTURES: str = "demos/temple/textures"
+priv const SHADERS: str = "demos/temple/shaders"
+
+/// Late in the afternoon, with the sun low over the forest to the left.
+priv const EVENING: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.34, y: 0.50, z: 0.78 }
+    horizon: math.Vec3 { x: 2.30, y: 1.55, z: 0.86 }
+    ground: math.Vec3 { x: 0.10, y: 0.11, z: 0.05 }
+}
+priv const TO_SUN: math.Vec3 = math.Vec3 { x: -0.74, y: 0.58, z: 0.16 }
+
+priv const MANY_SALMON: u64 = 5
+
+pub struct Temple {
+    priv world: engine_ecs.World
+    priv camera: engine_ecs.Entity
+    priv visitor: Visitor
+    /// What is round and in the way.
+    priv posts: Vec<Post>
+    priv salmon: Vec<Salmon>
+    priv splashes: engine_render.Splashes
+    priv dice: Dice
+    /// The button and the line under it, and how they look: by mode, and the button also under the cursor.
+    priv button: engine_ecs.Entity
+    priv hint: engine_ecs.Entity
+    priv plate: engine_ecs.MeshHandle
+    priv buttons: Vec<engine_ecs.MaterialHandle>
+    priv hints: Vec<engine_ecs.MaterialHandle>
+    priv ticks: u64
+}
+
+/// A kind of plant that is ready to stand anywhere: its meshes, and what each is made of.
+priv struct Kind { parts: Vec<(engine_ecs.MeshHandle, engine_ecs.MaterialHandle)> }
+
+/// Everything that shows on the screen has both sides and no thickness, and is all at one point.
+priv fn plate_mesh() -> engine_render.MeshData {
+    let m = empty()
+    for (u, v) in [(0.0f32, 0.0f32), (0.0f32, 1.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32)] { m.push_vertex(math.Vec3.ZERO, UP, grey(1.0), u, v) }
+    push_triangles(mut m, 0, [0, 1, 2, 2, 1, 3])
+    m
+}
+
+/// Whether something with this much `room` around it may grow at `p`.
+priv fn is_free(p: math.Vec2, room: f32) -> bool {
+    if from_path(p) < 1.3 + room || std.f32.max(p.x.abs(), p.y.abs()) < 8.2 + room { return false }
+    if p.x.abs() < 3.6 + room && p.y > 0.0 && p.y < 12.6 { return false }
+    for (at, _) in SHRINES { if p.distance(at) < 2.6 + room { return false } }
+    let r = by_rock(p)
+    // Not in the river, on the rock's face or in the water.
+    if r.x.abs() < 12.5 && r.y > -7.0 && r.y < 2.5 || r.x.abs() < 3.4 + room && r.y <= 2.5 { return false }
+    lagoon(p) > 1.16 + room * 0.10
+}
+
+/// Whether something as tall as a tree would be in the gliding camera's way at `p`.
+priv fn hides_view(p: math.Vec2) -> bool { p.y > CLEARING.y - 3.0 && p.distance(CLEARING) < 25.5 }
+
+/// Any place from `near` to `far` from the middle of the clearing.
+priv fn in_ring(mut d: Dice, near: f32, far: f32) -> math.Vec2 {
+    let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+    CLEARING.add(math.Vec2.new(sin, cos).scale((near * near + (far * far - near * near) * roll(mut d)).sqrt()))
+}
+
+priv fn plant(mut w: engine_ecs.World, kinds: [Kind], mut d: Dice, at: math.Vec2, size: f32, sunk: f32) fails { engine_ecs.EcsError } {
+    let k = (roll(mut d) * (kinds.len().to_f32() - 0.01)).to_u64()
+    let t = engine_ecs.Transform { translation: v3(at.x, ground(at) - sunk, at.y), rotation: math.Quat.from_rotation_y(roll(mut d) * std.f32.TAU), scale: grey(size) }
+    for (mesh, material) in kinds[k].parts {
+        let e = w.spawn(t)?
+        w.set_mesh(e, mesh, material)?
+    }
+}
+
+/// Plants `many` of `kinds`, in patches from `near` to `far` from the middle of the clearing, each with this
+/// much `room` and about this large. What is `tall` stays out of the camera's way. Returns where they stand, and how large they are.
+priv fn sow(mut w: engine_ecs.World, kinds: [Kind], mut d: Dice, many: u32, near: f32, far: f32, room: f32, about: f32, tall: bool) -> Vec<(math.Vec2, f32)> fails { engine_ecs.EcsError } {
+    let all: Vec<(math.Vec2, f32)> = []
+    for _ in 0..many {
+        for _ in 0..12u32 {
+            let at = in_ring(mut d, near, far)
+            if !is_free(at, room) || tall && hides_view(at) || noise(v3(at.x * 0.21, many.to_f32(), at.y * 0.21)) < among(mut d, -0.5, 0.3) { continue }
+            let size = about * among(mut d, 0.7, 1.35)
+            plant(mut w, kinds, mut d, at, size, 0.04)?
+            all.push((at, size))
+            break
+        }
+    }
+    all
+}
+
+pub fn Temple.new(mut assets: engine_render.Assets) -> Temple needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let plain = "engine_render/shaders/surface.vert"
+    let stone = assets.load_shader(plain, "$SHADERS/stone.frag")?
+    let floor = assets.load_shader(plain, "$SHADERS/floor.frag")?
+    let leaf = assets.load_shader("$SHADERS/sway.vert", "$SHADERS/leaf.frag")?
+    let water = assets.load_shader(plain, "$SHADERS/water.frag")?
+    let fall = assets.load_shader(plain, "$SHADERS/fall.frag")?
+    let fish = assets.load_shader("$SHADERS/fish.vert", "$SHADERS/fish.frag")?
+    let plate = assets.load_shader("$SHADERS/plate.vert", "$SHADERS/plate.frag")?
+
+    let rocks = assets.load_texture("$TEXTURES/stone.png", .Color)?
+    let (rocks_normal, rocks_data) = (assets.load_texture("$TEXTURES/stone_normal.png", .Data)?, assets.load_texture("$TEXTURES/stone_data.png", .Data)?)
+    let soil = assets.load_texture("$TEXTURES/floor.png", .Color)?
+    let (soil_normal, soil_data) = (assets.load_texture("$TEXTURES/floor_normal.png", .Data)?, assets.load_texture("$TEXTURES/floor_data.png", .Data)?)
+    let bark = assets.load_texture("$TEXTURES/bark.png", .Color)?
+    let (bark_normal, bark_data) = (assets.load_texture("$TEXTURES/bark_normal.png", .Data)?, assets.load_texture("$TEXTURES/bark_data.png", .Data)?)
+    let (ripples, falling) = (assets.load_texture("$TEXTURES/ripples_normal.png", .Data)?, assets.load_texture("$TEXTURES/falling.png", .Data)?)
+
+    // What `stone.frag` takes from `emissive`: pictures per metre, how wet, and up to where it is splashed.
+    let candi = assets.add_material(engine_render.Material { shader: stone, albedo: rocks, normal: rocks_normal, metal_rough: rocks_data, metallic: engine_render.Unit(0.42), emissive: v3(0.55, 0.12, -99.0) })
+    let relics = assets.add_material(engine_render.Material { shader: stone, albedo: rocks, normal: rocks_normal, metal_rough: rocks_data, metallic: engine_render.Unit(0.62), emissive: v3(0.55, 0.15, -99.0) })
+    let cliff = assets.add_material(engine_render.Material { shader: stone, albedo: rocks, normal: rocks_normal, metal_rough: rocks_data, tint: v3(0.72, 0.66, 0.58), metallic: engine_render.Unit(0.62), emissive: v3(0.24, 0.50, WATER + 0.5) })
+    let trunk = assets.add_material(engine_render.Material { shader: stone, albedo: bark, normal: bark_normal, metal_rough: bark_data, metallic: engine_render.Unit(0.46), emissive: v3(0.45, 0.10, -99.0) })
+    let earth = assets.add_material(engine_render.Material { shader: floor, albedo: soil, normal: soil_normal, metal_rough: soil_data })
+    let leaves = assets.add_material(engine_render.Material { shader: leaf, metal_rough: soil_data, roughness: engine_render.Unit(0.55) })
+    let glossy = assets.add_material(engine_render.Material { shader: leaf, metal_rough: soil_data, roughness: engine_render.Unit(0.36) })
+    let landing = from_rock(0.0, LANDINGS[2].0, WATER)
+    let pond = assets.add_material(engine_render.Material { shader: water, albedo: soil, normal: ripples, metal_rough: falling, emissive: landing })
+    let cascade = assets.add_material(engine_render.Material { shader: fall, normal: ripples, metal_rough: falling })
+    let scales = assets.add_material(engine_render.Material { shader: fish, roughness: engine_render.Unit(0.22) })
+
+    let (world, d) = (engine_ecs.World.new(8192), Dice { n: 500_000 })
+    for (data, material) in [
+        (land_mesh(), earth), (temple_mesh(), candi), (relics_mesh(), relics), (rock_mesh(), cliff), (falls_mesh(), cascade), (water_mesh(), pond), (creepers(), leaves)
+    ] {
+        let e = world.spawn(engine_ecs.Transform {})?
+        world.set_mesh(e, assets.add_mesh(data)?, material)?
+    }
+
+    let posts: Vec<Post> = []
+    for (at, _) in SHRINES { posts.push(Post { at, radius: 2.5 }) }
+    for at in GUARDS { posts.push(Post { at, radius: 0.95 }) }
+    for (place, size) in boulders() { if size > 0.35 { posts.push(Post { at: math.Vec2.new(place.x, place.z), radius: size }) } }
+
+    let (trees, far_trees, palms, shrubs): (Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>) = ([], [], [], [])
+    for i in 0..5u64 {
+        let (wood, green) = tree(61 + i * 1001, 18.0, false)
+        trees.push(Kind { parts: [(assets.add_mesh(wood)?, trunk), (assets.add_mesh(green)?, leaves)] })
+    }
+    for i in 0..4u64 {
+        let (wood, green) = tree(20_060 + i * 1001, 18.0, true)
+        far_trees.push(Kind { parts: [(assets.add_mesh(wood)?, trunk), (assets.add_mesh(green)?, leaves)] })
+    }
+    for (seed, tall) in [(71u64, 6.5f32), (72u64, 9.0f32)] {
+        let (wood, green) = palm(seed, tall)
+        palms.push(Kind { parts: [(assets.add_mesh(wood)?, trunk), (assets.add_mesh(green)?, glossy)] })
+    }
+    let (ferns, broads, taros, grasses, lotuses): (Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>, Vec<Kind>) = ([], [], [], [], [])
+    for i in 0..3u64 {
+        shrubs.push(Kind { parts: [(assets.add_mesh(shrub(860 + i * 97))?, leaves)] })
+        ferns.push(Kind { parts: [(assets.add_mesh(fern(810 + i * 97))?, leaves)] })
+        broads.push(Kind { parts: [(assets.add_mesh(broadleaf(820 + i * 97, if i == 2 { 1.35 } else { 0.62 }))?, glossy)] })
+        taros.push(Kind { parts: [(assets.add_mesh(taro(830 + i * 97))?, glossy)] })
+        grasses.push(Kind { parts: [(assets.add_mesh(grass(840 + i * 97))?, leaves)] })
+        lotuses.push(Kind { parts: [(assets.add_mesh(lotus(850 + i * 97))?, glossy)] })
+    }
+
+    // The forest stands closer the further in it is, and opens a little where the sun comes from.
+    let stand: Vec<(math.Vec2, f32)> = []
+    for _ in 0..2600u32 {
+        if stand.len() >= 330 { break }
+        let at = in_ring(mut d, 20.0, 62.0)
+        let off = at.sub(CLEARING)
+        let room = if off.length() < 34.0 { 4.2 } else { 3.2 }
+        let to_sun = off.normalize_or_zero().dot(math.Vec2.new(TO_SUN.x, TO_SUN.z).normalize_or_zero())
+        if !is_free(at, 1.6) || hides_view(at) || off.length() < 24.0 && roll(mut d) < 0.72 || to_sun > 0.93 && roll(mut d) < 0.78 { continue }
+        let crowded = false
+        for (other, _) in stand { if other.distance(at) < room { crowded = true } }
+        if crowded { continue }
+        stand.push((at, among(mut d, 0.78, 1.25)))
+    }
+    for (at, size) in stand {
+        let far = at.distance(CLEARING) > 37.0
+        plant(mut world, if far { far_trees } else { trees }, mut d, at, size, 0.1)?
+        if !far { posts.push(Post { at, radius: 0.75 * size }) }
+    }
+    for (at, size) in sow(mut world, palms, mut d, 26, 17.0, 32.0, 0.9, 1.0, true)? { posts.push(Post { at, radius: 0.3 * size }) }
+    let _ = sow(mut world, broads, mut d, 95, 13.0, 34.0, 2.0, 1.0, false)?
+    let _ = sow(mut world, shrubs, mut d, 230, 23.0, 52.0, 2.2, 1.15, true)?
+    let _ = sow(mut world, ferns, mut d, 260, 5.0, 33.0, 0.3, 1.1, false)?
+    let _ = sow(mut world, grasses, mut d, 560, 3.0, 28.0, 0.05, 1.1, false)?
+    // Along the water, and on it.
+    for _ in 0..900u32 {
+        let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+        let at = LAGOON.add(math.Vec2.new(sin * LAGOON_HALF.x, cos * LAGOON_HALF.y).scale(among(mut d, 0.55, 1.5)))
+        let q = lagoon(at)
+        if by_rock(at).y < 3.5 && by_rock(at).x.abs() < 5.0 || from_path(at) < 2.0 { continue }
+        if q > 1.0 && q < 1.3 && ground(at) > WATER - 0.05 && roll(mut d) < 0.42 {
+            let (which, size) = (roll(mut d), among(mut d, 0.8, 1.4))
+            plant(mut world, if which < 0.45 { taros } else if which < 0.72 { ferns } else { grasses }, mut d, at, size, 0.04)?
+        } else if q > 0.62 && q < 0.92 && ground(at) < WATER - 0.35 && at.distance(math.Vec2.new(landing.x, landing.z)) > 7.5 && noise(v3(at.x * 0.4, 9.0, at.y * 0.4)) > 0.05 && roll(mut d) < 0.34 {
+            let e = world.spawn(engine_ecs.Transform { translation: v3(at.x, WATER, at.y), rotation: math.Quat.from_rotation_y(roll(mut d) * 6.0), scale: grey(among(mut d, 0.8, 1.3)) })?
+            let (mesh, material) = lotuses[(roll(mut d) * 2.99).to_u64()].parts[0]
+            world.set_mesh(e, mesh, material)?
+        }
+    }
+    // Ferns hold on to the rock beside the water.
+    for _ in 0..90u32 {
+        let side = among(mut d, 3.0, 11.0) * (if roll(mut d) < 0.5 { -1.0 } else { 1.0 })
+        let t = among(mut d, 2.0, 12.6)
+        let at = rock_at(side, t)
+        let out = rock_at(side + 0.1, t).sub(at).cross(rock_at(side, t + 0.1).sub(at)).normalize_or_zero()
+        let lean = math.Quat.from_rotation_arc(UP, out.scale(0.9).add(UP).normalize_or_zero())
+        let e = world.spawn(engine_ecs.Transform { translation: at, rotation: lean.mul(math.Quat.from_rotation_y(roll(mut d) * 6.0)), scale: grey(among(mut d, 0.6, 1.5)) })?
+        let (mesh, material) = ferns[(roll(mut d) * 2.99).to_u64()].parts[0]
+        world.set_mesh(e, mesh, material)?
+    }
+
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(v3(0.0, 0.0, 1.0), TO_SUN.normalize_or_zero()) })?
+    world.set_light(sun, engine_ecs.Light { color: v3(9.5, 5.6, 2.5), shadow_distance: engine_ecs.Distance(70.0) })?
+    let mist = world.spawn(engine_ecs.Transform { translation: v3(0.0, 0.0, 0.0) })?
+    world.set_fog(mist, engine_ecs.Fog { density: engine_ecs.Reach(0.0085), fade: engine_ecs.Distance(11.0), color: v3(0.90, 0.97, 1.0), forward: engine_ecs.Turn(0.55) })?
+    // A flame for whoever sits in the temple.
+    let flame = world.spawn(engine_ecs.Transform { translation: v3(0.0, CELL + 0.55, 0.50) })?
+    world.set_lamp(flame, engine_ecs.Lamp { color: v3(5.0, 2.3, 0.7), beam: .Point, range: engine_ecs.Distance(7.0), shadows: false })?
+    world.set_particles(flame, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(40), life: engine_ecs.Seconds(0.5), spread: grey(0.02), velocity: v3(0.0, 0.25, 0.0), scatter: engine_ecs.Reach(0.05)
+        size: engine_ecs.Distance(0.03), color: v3(14.0, 5.0, 1.0), glows: true
+    })?
+    add_air(mut world)?
+
+    let camera = world.spawn(engine_ecs.Transform {})?
+    world.set_camera(camera, engine_ecs.Camera {
+        fov_y: engine_ecs.FovY(0.95), near: engine_ecs.Distance(0.1), far: engine_ecs.Distance(170.0), exposure: engine_ecs.Exposure(0.72)
+        occlusion: engine_ecs.Reach(0.55), bloom: engine_ecs.Share(0.07), mirror: engine_ecs.Reach(16.0)
+    })?
+    let visitor = Visitor { keys: default_keys(), height: ground(START) }
+    world.set_transform(camera, gliding(visitor))?
+
+    // What is written on the screen hangs in front of the camera.
+    let (buttons, hints): (Vec<engine_ecs.MaterialHandle>, Vec<engine_ecs.MaterialHandle>) = ([], [])
+    for (name, other) in [("walk", "orbit"), ("orbit", "walk")] {
+        let ink = assets.load_texture("$TEXTURES/button_$name.png", .Data)?
+        for glass in [0.5f32, 1.0f32] {
+            buttons.push(assets.add_material(engine_render.Material { shader: plate, albedo: ink, tint: grey(BUTTON_HIGH), metallic: engine_render.Unit(glass), emissive: v3(BUTTON_AT.x, BUTTON_AT.y, BUTTON_WIDE) }))
+        }
+        hints.push(assets.add_material(engine_render.Material { shader: plate, albedo: assets.load_texture("$TEXTURES/hint_$other.png", .Data)?, tint: grey(0.030), metallic: engine_render.Unit(0.2), emissive: v3(0.5, 0.952, 18.75) }))
+    }
+    let sign = assets.add_mesh(plate_mesh())?
+    let (button, hint) = (world.spawn(engine_ecs.Transform { translation: v3(0.0, 0.0, -0.5) })?, world.spawn(engine_ecs.Transform { translation: v3(0.0, 0.0, -0.5) })?)
+    for e in [button, hint] { world.set_parent(e, .Some(camera))? }
+
+    let (body, salmon): (engine_ecs.MeshHandle, Vec<Salmon>) = (assets.add_mesh(salmon_mesh())?, [])
+    for i in 0..MANY_SALMON {
+        let e = world.spawn(engine_ecs.Transform { translation: HIDDEN })?
+        world.set_mesh(e, body, scales)?
+        let s = Salmon { fish: e, size: among(mut d, 0.85, 1.25), from: HIDDEN, speed: math.Vec3.ZERO, leaves: 0, air: false }
+        plan_leap(mut s, mut d, i * 40)
+        salmon.push(s)
+    }
+    let t = Temple {
+        world, camera, visitor, posts, salmon, splashes: engine_render.Splashes.new(assets.add_mesh(engine_render.ripple_rings())?, pond), dice: d
+        button, hint, plate: sign, buttons, hints, ticks: 0
+    }
+    show_button(mut t)?
+    t
+}
+
+/// What floats: spray and mist from the waterfall, dust in the sun, and fireflies.
+priv fn add_air(mut w: engine_ecs.World) fails { engine_ecs.EcsError } {
+    for (out, y, half) in LANDINGS {
+        let share = half / 2.7
+        let foot = w.spawn(engine_ecs.Transform { translation: from_rock(0.0, out + 0.2, y + 0.25) })?
+        // Slow clouds that rise, and drops that jump.
+        w.set_particles(foot, engine_ecs.Particles {
+            count: engine_ecs.ParticleCount((260.0 * share).to_u32()), life: engine_ecs.Seconds(4.5), spread: v3(half, 0.15, 0.7), velocity: v3(-0.15, 0.55, 0.55)
+            scatter: engine_ecs.Reach(0.45), rise: 0.05, drag: engine_ecs.Reach(0.35), size: engine_ecs.Distance(0.62 * share), color: grey(0.85), opacity: engine_ecs.Share(0.075)
+        })?
+        let drops = w.spawn(engine_ecs.Transform { translation: from_rock(0.0, out, y + 0.05) })?
+        w.set_particles(drops, engine_ecs.Particles {
+            count: engine_ecs.ParticleCount((1700.0 * share).to_u32()), life: engine_ecs.Seconds(0.75), spread: v3(half * 0.9, 0.05, 0.45), velocity: v3(-0.1, 2.3, 0.5)
+            scatter: engine_ecs.Reach(1.1), rise: -7.5, size: engine_ecs.Distance(0.016), color: grey(0.95), opacity: engine_ecs.Share(0.7)
+        })?
+    }
+    let veil = w.spawn(engine_ecs.Transform { translation: v3(LAGOON.x - 1.0, WATER + 0.5, LAGOON.y) })?
+    w.set_particles(veil, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(90), life: engine_ecs.Seconds(16.0), spread: v3(7.5, 0.35, 6.0), velocity: v3(-0.12, 0.02, 0.10), scatter: engine_ecs.Reach(0.10)
+        size: engine_ecs.Distance(1.5), color: grey(0.8), opacity: engine_ecs.Share(0.035)
+    })?
+    let dust = w.spawn(engine_ecs.Transform { translation: v3(CLEARING.x, 4.0, CLEARING.y + 3.0) })?
+    w.set_particles(dust, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(9000), life: engine_ecs.Seconds(18.0), spread: v3(20.0, 4.5, 18.0), velocity: v3(0.10, 0.03, -0.04), scatter: engine_ecs.Reach(0.10)
+        size: engine_ecs.Distance(0.011), color: v3(1.0, 0.82, 0.50), opacity: engine_ecs.Share(0.85)
+    })?
+    for (middle, spread, many) in [(v3(7.0, 1.1, 10.0), v3(18.0, 1.0, 11.0), 130u32), (v3(-10.0, 1.3, -4.0), v3(6.0, 1.1, 14.0), 50u32), (v3(20.0, 0.9, 7.0), v3(9.0, 0.9, 7.0), 60u32)] {
+        let flies = w.spawn(engine_ecs.Transform { translation: middle })?
+        w.set_particles(flies, engine_ecs.Particles {
+            count: engine_ecs.ParticleCount(many), life: engine_ecs.Seconds(7.0), spread, velocity: v3(0.0, 0.05, 0.0), scatter: engine_ecs.Reach(0.30)
+            size: engine_ecs.Distance(0.022), color: v3(5.5, 7.5, 1.1), glows: true
+        })?
+    }
+}
+
+/// The button names the other way of looking, and the line under it the keys of this one.
+priv fn show_button(mut t: Temple) fails { engine_ecs.EcsError } {
+    let mode = if t.visitor.walking { 1u64 } else { 0u64 }
+    t.world.set_mesh(t.button, t.plate, t.buttons[mode * 2 + (if t.visitor.hovers { 1 } else { 0 })])?
+    t.world.set_mesh(t.hint, t.plate, t.hints[mode])?
+}
+
+/// Advances one fixed step.
+priv fn step(mut t: Temple, mut input: engine_core.Controls, cursor: math.Vec2, aspect: f32, step_ns: u64) needs { engine_core.Input } fails { engine_ecs.EcsError } {
+    t.world.begin_step()
+    t.ticks += 1
+    visit(mut t, mut input, cursor, aspect, step_ns.to_f32() * 1.0e-9)?
+    show_button(mut t)?
+    t.splashes.step(mut t.world, t.ticks * step_ns)?
+    swim(mut t, step_ns)?
+}
+
+/// The game's part of one frame: the mouse at once, and then the steps that are due.
+priv fn advance(mut t: Temple, mut game: engine_core.GameLoop, frame: engine_core.Frame, aspect: f32) needs { engine_core.Input } fails { engine_ecs.EcsError } {
+    look(mut t, game.input)?
+    let cursor = engine_core.Input.cursor()
+    for _ in 0..frame.steps {
+        game.input.begin_step()
+        step(mut t, mut game.input, cursor, aspect, game.step_ns())?
+    }
+}
+
+/// Places worth a picture: where someone stands, and which way they look.
+priv const VIEWS: [(math.Vec2, f32, f32); 7] = [
+    (START, -0.16, 0.16), (math.Vec2 { x: 12.0, y: 11.0 }, -0.62, 0.12), (math.Vec2 { x: 0.3, y: 12.4 }, 0.0, 0.20), (math.Vec2 { x: 8.5, y: 16.6 }, 0.75, 0.16)
+    (math.Vec2 { x: 0.0, y: 6.9 }, 0.0, 0.0), (math.Vec2 { x: -13.5, y: 15.5 }, -0.85, 0.10), (math.Vec2 { x: 12.6, y: 9.0 }, -1.2, -0.25)
+]
+
+/// Runs until `Input` asks to quit, or with `shot`, writes one picture to that PNG file. `view` is one of
+/// `VIEWS`, or from there on, how many seconds the gliding camera is on its way.
+pub fn run(shot: Option<str>, view: Option<u64>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(EVENING, engine_render.SHADERS)?
+    defer engine_render.Stage.destroy(move stage)
+    let t = Temple.new(mut stage.assets)?
+    let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+
+    if shot is .Some(path) {
+        if view is .Some(v) {
+            if v < VIEWS.len() {
+                let (at, yaw, pitch) = VIEWS[v]
+                t.visitor = Visitor { walking: true, at, yaw, pitch, height: floor_at(at, t.posts), ..t.visitor }
+            } else {
+                t.visitor.glide = v.to_f32()
+            }
+        }
+        for _ in 0..600u32 { step(mut t, mut game.input, math.Vec2 {}, 1.0, game.step_ns())? }
+        // Once more for the reflections, which show the picture before.
+        for _ in 0..3u32 { let _ = stage.draw(t.world, t.ticks * game.step_ns(), 1.0)? }
+        std.sys.Fs.write(path, engine_render.capture_png()?)?
+        return
+    }
+    while game.next() is .Some(frame) {
+        advance(mut t, mut game, frame, engine_render.Renderer.window_size().aspect())?
+        let now_ns = t.ticks * game.step_ns() + (frame.alpha * game.step_ns().to_f32()).to_u64()
+        let _ = stage.draw(t.world, now_ns, frame.alpha)?
+        engine_render.Renderer.present()
+    }
+}

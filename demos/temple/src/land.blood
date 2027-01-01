@@ -1,0 +1,176 @@
+/// Where everything is. The temple stands at the origin and looks towards +Z; the lagoon is to its right,
+/// with the waterfall behind it. What can be walked on follows from the same numbers.
+namespace temple
+
+priv const WATER: f32 = -0.45
+/// The middle of the lagoon, and how far it reaches along X and Z.
+priv const LAGOON: math.Vec2 = math.Vec2 { x: 21.5, y: 5.0 }
+priv const LAGOON_HALF: math.Vec2 = math.Vec2 { x: 10.5, y: 8.5 }
+/// How deep the water's shader takes red to be.
+priv const DEEPEST: f32 = 2.4
+/// The foot of the waterfall's rock, and which way it looks.
+priv const ROCK: math.Vec2 = math.Vec2 { x: 22.5, y: -4.2 }
+priv const ROCK_OUT: math.Vec2 = math.Vec2 { x: -0.2425, y: 0.9701 }
+/// The middle of the clearing, and how far it reaches.
+priv const CLEARING: math.Vec2 = math.Vec2 { x: 7.0, y: 4.0 }
+priv const CLEAR: f32 = 26.0
+
+/// The temple's floors, and the steps up to them along +Z.
+priv const TERRACE: f32 = 1.92
+priv const TERRACE_HALF: f32 = 6.6
+priv const PORCH_WIDE: f32 = 2.6
+priv const PORCH_OUT: f32 = 0.7
+priv const STAIR_HALF: f32 = 1.25
+priv const STAIR_FAR: f32 = 10.1
+priv const CELL: f32 = 2.88
+priv const BODY_HALF: f32 = 4.2
+priv const BODY_FRONT: f32 = 5.6
+priv const DOOR_HALF: f32 = 0.72
+
+/// The path: from the steps to the lagoon, and the way into the forest.
+priv const PATH: [math.Vec2; 7] = [
+    math.Vec2 { x: 0.0, y: 9.6 }, math.Vec2 { x: 0.2, y: 14.0 }, math.Vec2 { x: 2.6, y: 17.6 }, math.Vec2 { x: 6.6, y: 17.9 }
+    math.Vec2 { x: 10.2, y: 15.2 }, math.Vec2 { x: 11.6, y: 12.0 }, math.Vec2 { x: 12.6, y: 9.6 }
+]
+priv const WAY_OUT: [math.Vec2; 4] = [math.Vec2 { x: 2.0, y: 17.0 }, math.Vec2 { x: 0.4, y: 21.5 }, math.Vec2 { x: -2.6, y: 26.0 }, math.Vec2 { x: -3.0, y: 34.0 }]
+
+priv fn from_line(p: math.Vec2, line: [math.Vec2]) -> f32 {
+    let nearest = 1.0e9f32
+    for i in 1..line.len() {
+        let (a, b) = (line[i - 1], line[i])
+        let along = b.sub(a)
+        let t = std.f32.clamp(p.sub(a).dot(along) / along.length_sq(), 0.0, 1.0)
+        nearest = std.f32.min(nearest, p.distance(a.add(along.scale(t))))
+    }
+    nearest
+}
+
+priv fn from_path(p: math.Vec2) -> f32 { std.f32.min(from_line(p, PATH), from_line(p, WAY_OUT)) }
+
+/// Below 1 in the lagoon and above it outside, with an uneven shore.
+priv fn lagoon(p: math.Vec2) -> f32 {
+    let q = p.sub(LAGOON).div(LAGOON_HALF)
+    q.length() * (1.0 + 0.10 * noise(v3(p.x * 0.22, 3.0, p.y * 0.22)))
+}
+
+/// A place by how far it is along the waterfall's rock, to the right, and out from it.
+priv fn by_rock(p: math.Vec2) -> math.Vec2 {
+    let d = p.sub(ROCK)
+    math.Vec2.new(d.x * ROCK_OUT.y - d.y * ROCK_OUT.x, d.dot(ROCK_OUT))
+}
+
+priv fn from_rock(side: f32, out: f32, y: f32) -> math.Vec3 {
+    v3(ROCK.x + ROCK_OUT.y * side + ROCK_OUT.x * out, y, ROCK.y - ROCK_OUT.x * side + ROCK_OUT.y * out)
+}
+
+/// The height of the bare ground.
+priv fn ground(p: math.Vec2) -> f32 {
+    let off = p.distance(CLEARING)
+    let bumps = hills(v3(p.x * 0.13, 1.0, p.y * 0.13), 4)
+    // Level around the temple and the path, and hills all round where the clearing ends.
+    let level = std.f32.min(std.f32.smoothstep(9.0, 14.0, std.f32.max(p.x.abs(), p.y.abs())), std.f32.smoothstep(1.2, 4.0, from_path(p)))
+    let y = bumps * (0.08 + 0.50 * level) + 9.0 * std.f32.smoothstep(CLEAR, CLEAR + 26.0, off) + 2.5 * bumps * std.f32.smoothstep(CLEAR, CLEAR + 18.0, off)
+    // The plateau that the river comes from.
+    let r = by_rock(p)
+    let plateau = std.f32.smoothstep(-2.5, -9.0, r.y) * std.f32.smoothstep(24.0, 12.0, r.x.abs())
+    y = std.f32.lerp(y, std.f32.max(y, 12.9 + bumps * 0.7), plateau)
+    if r.x.abs() < 2.2 && r.y < -6.0 { y = std.f32.min(y, 12.2) }
+    // The lagoon, with a gentle shore.
+    let q = lagoon(p)
+    let bowl = std.f32.smoothstep(1.22, 0.45, q)
+    std.f32.min(y, std.f32.lerp(y, -2.7, bowl))
+}
+
+/// Something round that cannot be walked through.
+@derive(Copy)
+priv struct Post { at: math.Vec2, radius: f32 }
+
+/// Higher than anyone can step.
+priv const WALL: f32 = 1000.0
+
+/// The height of what there is to stand on, or `WALL`.
+priv fn floor_at(p: math.Vec2, posts: [Post]) -> f32 {
+    for post in posts { if p.distance(post.at) < post.radius { return WALL } }
+    if p.distance(CLEARING) > CLEAR - 1.0 || by_rock(p).y < 1.2 && by_rock(p).x.abs() < 15.0 { return WALL }
+    let (x, z) = (p.x.abs(), p.y.abs())
+    // The cell, with its porch and the small steps to it.
+    if p.x.abs() < DOOR_HALF && p.y > 0.9 && p.y < BODY_FRONT { return CELL }
+    if p.x.abs() < 1.0 && p.y >= BODY_FRONT && p.y < BODY_FRONT + 1.1 { return CELL - (p.y - BODY_FRONT) / 1.1 * (CELL - TERRACE) }
+    if x < BODY_HALF + 0.3 && z < BODY_HALF + 0.3 || x < 2.5 && z < 5.2 || z < 2.5 && x < 5.2 || x < 1.9 && p.y > 0.0 && p.y < BODY_FRONT { return WALL }
+    // The terrace, and the steps down from it.
+    if p.x.abs() < STAIR_HALF && p.y > TERRACE_HALF && p.y < STAIR_FAR {
+        let top = TERRACE_HALF + PORCH_OUT
+        return if p.y < top { TERRACE } else { TERRACE * (STAIR_FAR - p.y) / (STAIR_FAR - top) }
+    }
+    if x < TERRACE_HALF && z < TERRACE_HALF || x < PORCH_WIDE && z < TERRACE_HALF + PORCH_OUT || z < PORCH_WIDE && x < TERRACE_HALF + PORCH_OUT { return TERRACE }
+    // The walls beside the steps, with the curls they end in.
+    if x >= STAIR_HALF && x < 1.9 && p.y > 0.0 && p.y < STAIR_FAR + 0.6 { return WALL }
+    let y = ground(p)
+    if lagoon(p) < 1.4 && y < WATER - 0.35 { WALL } else { y }
+}
+
+/// Half the width of someone who walks, and the highest step they take.
+priv const BROAD: f32 = 0.32
+priv const STEP_HIGH: f32 = 0.5
+
+/// Whether someone at a height of `y` can go to `p`: nothing under or around them may be much higher or lower.
+priv fn can_stand(p: math.Vec2, y: f32, posts: [Post]) -> bool {
+    if (floor_at(p, posts) - y).abs() > STEP_HIGH { return false }
+    for i in 0..8u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 8.0)
+        if (floor_at(p.add(math.Vec2.new(sin, cos).scale(BROAD)), posts) - y).abs() > STEP_HIGH { return false }
+    }
+    true
+}
+
+/// Where a step of `by` from `from` ends. What is in the way turns it aside, by as little as it can.
+priv fn walk(from: math.Vec2, by: math.Vec2, posts: [Post]) -> math.Vec2 {
+    let y = floor_at(from, posts)
+    for turn in [0.0f32, 0.3f32, -0.3f32, 0.6f32, -0.6f32, 0.9f32, -0.9f32, 1.2f32, -1.2f32, 1.45f32, -1.45f32] {
+        let (sin, cos) = std.f32.sin_cos(turn)
+        let to = from.add(math.Vec2.new(by.x * cos - by.y * sin, by.x * sin + by.y * cos).scale(cos))
+        if can_stand(to, y, posts) { return to }
+    }
+    from
+}
+
+/// The land as far as one sees, finest in the middle. Its colour is for `floor.frag`.
+priv fn land_mesh() -> engine_render.MeshData {
+    let m = empty()
+    let cells = 260u32
+    for r in 0..=cells {
+        for c in 0..=cells {
+            let p = math.Vec2.new(land_line(c, cells), land_line(r, cells)).add(CLEARING)
+            let y = ground(p)
+            let e = 0.15f32
+            let slope = math.Vec2.new(ground(p.add(math.Vec2.new(e, 0.0))) - y, ground(p.add(math.Vec2.new(0.0, e))) - y).scale(1.0 / e)
+            let wet = std.f32.smoothstep(0.55, 0.0, y - WATER) * std.f32.smoothstep(1.6, 1.2, lagoon(p))
+            let worn = std.f32.smoothstep(2.1, 0.7, from_path(p))
+            let green = 0.55 + 0.4 * std.f32.smoothstep(3.0, 1.1, lagoon(p)) + 0.2 * std.f32.smoothstep(12.0, 7.0, std.f32.max(p.x.abs(), p.y.abs()))
+            m.push_vertex(v3(p.x, y, p.y), v3(-slope.x, 1.0, -slope.y).normalize_or_zero(), v3(wet, green, worn), 0.0, 0.0)
+        }
+    }
+    push_grid(mut m, 0, cells, cells)
+    m
+}
+
+/// Grid lines crowd together in the middle.
+priv fn land_line(i: u32, cells: u32) -> f32 {
+    let t = i.to_f32() / cells.to_f32() * 2.0 - 1.0
+    t * (22.0 + 48.0 * t * t)
+}
+
+/// The lagoon's surface. Red is how deep it is.
+priv fn water_mesh() -> engine_render.MeshData {
+    let m = empty()
+    let cells = 90u32
+    for r in 0..=cells {
+        for c in 0..=cells {
+            let p = LAGOON.add(math.Vec2.new(c.to_f32() / cells.to_f32() * 2.0 - 1.0, r.to_f32() / cells.to_f32() * 2.0 - 1.0).mul(LAGOON_HALF.scale(1.35)))
+            let deep = std.f32.clamp((WATER - ground(p)) / DEEPEST, 0.0, 1.0)
+            m.push_vertex(v3(p.x, WATER, p.y), UP, v3(deep, 0.0, 0.0), 0.0, 0.0)
+        }
+    }
+    push_grid(mut m, 0, cells, cells)
+    m
+}

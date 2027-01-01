@@ -1,0 +1,201 @@
+/// The rainforest: a few kinds of plants, each grown a few times, which then stand all over.
+namespace temple
+
+priv const GREEN: math.Vec3 = math.Vec3 { x: 0.060, y: 0.135, z: 0.022 }
+priv const YOUNG: math.Vec3 = math.Vec3 { x: 0.120, y: 0.205, z: 0.030 }
+priv const OLD: math.Vec3 = math.Vec3 { x: 0.035, y: 0.090, z: 0.024 }
+
+/// Leaves all over a ball, lit as one. Fewer and larger ones will do for trees far away.
+priv fn push_crown(mut m: engine_render.MeshData, mut d: Dice, middle: math.Vec3, half: math.Vec3, leaves: u32, long: f32, tint: math.Vec3) {
+    for _ in 0..leaves {
+        let way = any_way(mut d)
+        if way.y < -0.75 { continue }
+        let out = among(mut d, 0.62, 1.05)
+        let base = middle.add(way.mul(half).scale(out))
+        let along = way.scale(0.7).add(any_way(mut d).scale(0.8)).add(v3(0.0, -0.25, 0.0)).normalize_or_zero().scale(long * among(mut d, 0.7, 1.25))
+        // Dark inside and below.
+        let open = std.f32.clamp(0.30 + 0.45 * (out - 0.62) / 0.43 + 0.30 * way.y, 0.15, 1.0)
+        let leaf = Leaf { wide: long * 0.50, droop: long * 0.28, tint: tint.scale(among(mut d, 0.75, 1.3) * (0.6 + 0.4 * open)), stem: 0.05, swing: 0.10, open }
+        push_leaf(mut m, base, along, way.add(UP.scale(0.8)).normalize_or_zero(), way.scale(1.2), leaf)
+    }
+}
+
+/// A tree's wood and its leaves.
+priv fn tree(seed: u64, tall: f32, far: bool) -> (engine_render.MeshData, engine_render.MeshData) {
+    let (wood, leaves, d) = (empty(), empty(), Dice { n: seed })
+    let tint = [GREEN, YOUNG.lerp(GREEN, 0.5), OLD, v3(0.085, 0.120, 0.020)][seed % 4]
+    let thick = tall * among(mut d, 0.024, 0.032)
+    let lean = v3(among(mut d, -0.06, 0.06), 0.0, among(mut d, -0.06, 0.06))
+    let (trunk, radii): (Vec<math.Vec3>, Vec<f32>) = ([], [])
+    let parts = if far { 5u32 } else { 14u32 }
+    for i in 0..=parts {
+        let t = i.to_f32() / parts.to_f32()
+        let y = tall * 0.80 * t * (if t < 0.35 { 0.5 + t * 1.43 } else { 1.0 })
+        trunk.push(v3(lean.x * y + 0.25 * noise(v3(y * 0.15, 1.0, 2.0)), y - 0.5, lean.z * y + 0.25 * noise(v3(y * 0.15, 7.0, 2.0))))
+        radii.push(thick * (1.0 - 0.62 * t))
+    }
+    push_tube(mut wood, trunk, radii, if far { 7 } else { 20 }, if far { 0.0 } else { 2.3 }, grey(among(mut d, 0.8, 1.1)))
+    let boughs = if far { 6u32 } else { 11u32 }
+    for i in 0..boughs {
+        let t = 0.50 + 0.46 * i.to_f32() / (boughs - 1).to_f32()
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4 + among(mut d, -0.4, 0.4))
+        let long = tall * among(mut d, 0.16, 0.25) * (1.25 - 0.8 * (t - 0.5))
+        let from = trunk[(t * parts.to_f32()).to_u64()]
+        let tip = from.add(v3(sin * long, long * among(mut d, 0.30, 0.65), cos * long))
+        if !far {
+            let middle = from.add(tip).scale(0.5).add(v3(0.0, -long * 0.08, 0.0))
+            push_tube(mut wood, [from, middle, tip], [thick * 0.34, thick * 0.22, thick * 0.10], 7, 0.0, grey(0.9))
+        }
+        let half = v3(long * 0.66, long * 0.40, long * 0.66)
+        push_crown(mut leaves, mut d, tip, half, if far { 70 } else { 330 }, if far { 1.1 } else { 0.50 }, tint)
+    }
+    push_crown(mut leaves, mut d, trunk[parts.to_u64()].add(v3(0.0, tall * 0.10, 0.0)), v3(tall * 0.17, tall * 0.11, tall * 0.17), if far { 100 } else { 560 }, if far { 1.1 } else { 0.50 }, tint)
+    if !far {
+        // Lianas.
+        for _ in 0..9u32 {
+            let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+            let from = trunk[parts.to_u64() - 3].add(v3(sin, 0.0, cos).scale(tall * among(mut d, 0.07, 0.19)))
+            let long = tall * among(mut d, 0.18, 0.42)
+            push_strand(mut leaves, mut d, from, long, 0.16, OLD)
+        }
+    }
+    (wood, leaves)
+}
+
+/// A strand that hangs from `from`, with small leaves.
+priv fn push_strand(mut m: engine_render.MeshData, mut d: Dice, from: math.Vec3, long: f32, size: f32, tint: math.Vec3) {
+    let n = (long / (size * 0.55)).ceil().to_u32()
+    for i in 0..n {
+        let t = i.to_f32() / n.to_f32()
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4 + among(mut d, -0.5, 0.5))
+        let at = from.sub(v3(0.0, long * t, 0.0)).add(v3(0.05 * (t * 9.0).sin(), 0.0, 0.05 * (t * 7.0).cos()))
+        let leaf = Leaf { wide: size * 0.75, droop: size * 0.4, tint: tint.scale(among(mut d, 0.7, 1.4)), stem: 0.16 * t * long.min(2.0) * 0.5, swing: 0.18 * t * long.min(2.0) * 0.5 + 0.01, open: 0.75 }
+        push_leaf(mut m, at, v3(sin, -0.5, cos).scale(size), v3(sin, 0.8, cos).normalize_or_zero(), math.Vec3.ZERO, leaf)
+    }
+    push_blade(mut m, from, v3(0.01, -long, 0.01), Leaf { wide: 0.022, droop: 0.0, tint: tint.scale(0.6), stem: 0.0, swing: 0.16 * long.min(2.0) * 0.5, open: 0.6 }, 5, 0.0)
+}
+
+/// A palm with its trunk.
+priv fn palm(seed: u64, tall: f32) -> (engine_render.MeshData, engine_render.MeshData) {
+    let (wood, leaves, d) = (empty(), empty(), Dice { n: seed })
+    let (trunk, radii): (Vec<math.Vec3>, Vec<f32>) = ([], [])
+    for i in 0..=14u32 {
+        let t = i.to_f32() / 14.0
+        trunk.push(v3(tall * 0.14 * t * t, tall * t - 0.3, 0.0))
+        radii.push(0.15 * (1.25 - 0.45 * t) * (if i % 2 == 0 { 1.0 } else { 0.90 }))
+    }
+    push_tube(mut wood, trunk, radii, 10, 0.3, grey(1.05))
+    for i in 0..19u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4)
+        let rise = 1.15 - 1.5 * i.to_f32() / 19.0
+        let long = among(mut d, 2.5, 3.2)
+        let leaf = Leaf { wide: 0.085, droop: 1.15, tint: YOUNG.lerp(GREEN, among(mut d, 0.2, 0.9)), stem: 0.02, swing: 0.22, open: 0.55 + 0.35 * (rise + 0.35) / 1.5 }
+        push_frond(mut leaves, trunk[14], v3(sin, rise, cos).normalize_or_zero().scale(long), leaf, 30, 0.72, mut d)
+    }
+    (wood, leaves)
+}
+
+priv fn fern(seed: u64) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for i in 0..15u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4 + among(mut d, -0.2, 0.2))
+        let long = among(mut d, 0.65, 1.1)
+        let leaf = Leaf { wide: 0.055, droop: long * 0.55, tint: YOUNG.lerp(GREEN, roll(mut d)), stem: 0.0, swing: 0.06, open: 0.8 }
+        push_frond(mut m, v3(sin * 0.04, 0.0, cos * 0.04), v3(sin, among(mut d, 0.55, 1.3), cos).normalize_or_zero().scale(long), leaf, 15, 0.23, mut d)
+    }
+    m
+}
+
+/// Wide leaves on stalks: a banana plant, or with a `size` under 1, something like a heliconia.
+priv fn broadleaf(seed: u64, size: f32) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for i in 0..10u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4 + among(mut d, -0.3, 0.3))
+        let rise = among(mut d, 0.9, 2.2)
+        let way = v3(sin, rise, cos).normalize_or_zero()
+        let (stalk, long) = (size * among(mut d, 0.7, 1.3), size * among(mut d, 1.3, 1.9))
+        let tint = YOUNG.lerp(GREEN, among(mut d, 0.0, 0.8))
+        push_blade(mut m, math.Vec3.ZERO, way.scale(stalk), Leaf { wide: 0.07 * size, droop: 0.0, tint: tint.scale(0.8), stem: 0.0, swing: 0.03, open: 0.6 }, 2, 0.3)
+        push_blade(mut m, way.scale(stalk), way.scale(long), Leaf { wide: 0.46 * size, droop: long * 0.55, tint, stem: 0.03, swing: 0.17 * size, open: 0.85 }, 9, 0.28)
+    }
+    m
+}
+
+/// Taro: leaves like hearts on long stalks.
+priv fn taro(seed: u64) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for i in 0..11u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4)
+        let top = v3(sin * among(mut d, 0.2, 0.6), among(mut d, 0.35, 0.95), cos * among(mut d, 0.2, 0.6))
+        let tint = YOUNG.lerp(OLD, roll(mut d))
+        push_blade(mut m, math.Vec3.ZERO, top, Leaf { wide: 0.035, droop: 0.0, tint, stem: 0.0, swing: 0.04, open: 0.6 }, 2, 0.0)
+        let size = among(mut d, 0.34, 0.60)
+        push_blade(mut m, top.sub(v3(sin, 0.0, cos).scale(size * 0.25)), v3(sin, -0.25, cos).scale(size), Leaf { wide: size * 0.95, droop: size * 0.35, tint, stem: 0.04, swing: 0.07, open: 0.9 }, 6, 0.16)
+    }
+    m
+}
+
+priv fn grass(seed: u64) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for _ in 0..34u32 {
+        let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+        let long = among(mut d, 0.22, 0.60)
+        let base = v3(sin, 0.0, cos).scale(0.34 * roll(mut d))
+        let leaf = Leaf { wide: 0.022, droop: long * 0.5, tint: YOUNG.lerp(GREEN, roll(mut d)), stem: 0.0, swing: 0.05, open: 0.75 }
+        push_blade(mut m, base, v3(sin * 0.5, 1.0, cos * 0.5).scale(long), leaf, 3, 0.2)
+    }
+    m
+}
+
+/// Thick shrubs, which close the view under the trees.
+priv fn shrub(seed: u64) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for i in 0..4u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 1.7 + roll(mut d))
+        let (middle, size) = (v3(sin, 0.0, cos).scale(0.9), among(mut d, 0.9, 1.6))
+        push_crown(mut m, mut d, middle.add(v3(0.0, size * 0.75, 0.0)), v3(size, size * 0.95, size), 120, 0.46, if i % 2 == 0 { GREEN } else { YOUNG.lerp(GREEN, 0.6) })
+    }
+    m
+}
+
+/// Lotus: round leaves on the water, and a flower or two.
+priv fn lotus(seed: u64) -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: seed })
+    for i in 0..8u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4)
+        let (middle, size) = (v3(sin, 0.0, cos).scale(0.42 * i.to_f32().sqrt()).add(v3(0.0, 0.012 + 0.003 * i.to_f32(), 0.0)), among(mut d, 0.20, 0.36))
+        let (vertex, tint, cut) = (vertex_count(m), YOUNG.lerp(GREEN, roll(mut d)), roll(mut d) * std.f32.TAU)
+        m.push_vertex(middle, UP, tint.scale(1.3), 0.012, 0.95)
+        for s in 0..=18u32 {
+            let (x, z) = std.f32.sin_cos(cut + 0.14 + s.to_f32() / 18.0 * (std.f32.TAU - 0.28))
+            m.push_vertex(middle.add(v3(x * size, 0.012, z * size)), v3(-x * 0.2, 1.0, -z * 0.2).normalize_or_zero(), tint, 0.014, 0.95)
+        }
+        for s in 0..18u32 { push_triangles(mut m, vertex, [0, s + 1, s + 2]) }
+    }
+    for f in 0..2u32 {
+        let middle = v3(among(mut d, -0.7, 0.7), 0.10 + 0.08 * f.to_f32(), among(mut d, -0.7, 0.7))
+        for i in 0..18u32 {
+            let (sin, cos) = std.f32.sin_cos(i.to_f32() * 2.4)
+            let rise = 0.5 + 1.8 * i.to_f32() / 18.0
+            let leaf = Leaf { wide: 0.075, droop: -0.03, tint: v3(0.72, 0.20, 0.34).lerp(v3(0.85, 0.66, 0.62), roll(mut d)), stem: 0.01, swing: 0.014, open: 1.0 }
+            push_leaf(mut m, middle, v3(sin, rise, cos).normalize_or_zero().scale(0.17), UP.sub(v3(sin, 0.0, cos)).normalize_or_zero(), math.Vec3.ZERO, leaf)
+        }
+    }
+    m
+}
+
+/// What hangs from the temple's ledges.
+priv fn creepers() -> engine_render.MeshData {
+    let (m, d) = (empty(), Dice { n: 40_000 })
+    for (half, y, long, many) in [(BODY_HALF + 0.95f32, 8.15f32, 2.4f32, 46u32), (3.75f32, 10.3f32, 1.5f32, 26u32), (TERRACE_HALF + 0.25f32, TERRACE, 1.3f32, 60u32)] {
+        for _ in 0..many {
+            let side = math.Quat.from_rotation_y((roll(mut d) * 3.99).floor() * std.f32.HALF_PI)
+            let x = among(mut d, -half, half)
+            // In patches, and not in front of the doors.
+            if noise(v3(x * 0.6, y, half * side.y * 3.0)) < -0.05 || x.abs() < 1.9 { continue }
+            let down = long * among(mut d, 0.3, 1.0)
+            push_strand(mut m, mut d, side.mul_vec3(v3(x, y, half + 0.03)), down, 0.13, GREEN)
+        }
+    }
+    m
+}

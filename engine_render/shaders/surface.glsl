@@ -102,8 +102,12 @@ float view_texel() {
 // Each pixel of a 2 x 2 block looks along its own quarter of the rays, and then they share.
 // ponytail: it runs for every pixel of every surface; move it to a smaller picture and blur that
 // if a profile shows it.
+// A shader may ask for fewer rays, in fours, where large surfaces come near the camera.
+#ifndef OPEN_RAYS
+#define OPEN_RAYS 32
+#endif
 float openness(vec3 flat_normal) {
-    const int RAYS = 32;
+    const int RAYS = OPEN_RAYS;
     const int STEPS = 4;
     if (shadows.occlusion == 0.0) return 1.0;
     vec3 to_eye = frame.eye - v_world;

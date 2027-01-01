@@ -1,0 +1,103 @@
+/// Salmon that leap in the lagoon, most of them at the waterfall they want to get up.
+namespace temple
+
+/// Half its outline: from nose to tail, how high it is above and below its middle.
+priv const OUTLINE: [(f32, f32, f32); 11] = [
+    (-0.50, 0.005, 0.005), (-0.47, 0.035, 0.038), (-0.40, 0.068, 0.072), (-0.30, 0.095, 0.100), (-0.15, 0.115, 0.120), (0.00, 0.112, 0.115)
+    (0.14, 0.090, 0.088), (0.27, 0.058, 0.055), (0.36, 0.034, 0.033), (0.42, 0.030, 0.030), (0.45, 0.002, 0.002)
+]
+priv const BACK: math.Vec3 = math.Vec3 { x: 0.055, y: 0.075, z: 0.070 }
+priv const FLANK: math.Vec3 = math.Vec3 { x: 0.74, y: 0.34, z: 0.26 }
+priv const BELLY: math.Vec3 = math.Vec3 { x: 0.82, y: 0.78, z: 0.72 }
+priv const FIN: math.Vec3 = math.Vec3 { x: 0.42, y: 0.13, z: 0.08 }
+
+/// A fish 1 long that lies along Z, with its head towards -Z.
+priv fn salmon_mesh() -> engine_render.MeshData {
+    let m = empty()
+    let sides = 16u32
+    for (z, high, low) in OUTLINE {
+        for s in 0..=sides {
+            let (sin, cos) = std.f32.sin_cos(s.to_f32() / sides.to_f32() * std.f32.TAU)
+            let y = cos * (if cos > 0.0 { high } else { low })
+            let x = sin * (high + low) * 0.5 * 0.56
+            let tint = if cos > 0.35 { BACK.lerp(FLANK, std.f32.smoothstep(0.75, 0.35, cos)) } else { FLANK.lerp(BELLY, std.f32.smoothstep(-0.25, -0.85, cos)) }
+            // Dark spots on the back.
+            let spot = if cos > 0.1 && noise(v3(x * 40.0, y * 40.0, z * 34.0)) > 0.38 { 0.35 } else { 1.0 }
+            let n = v3(sin / 0.56, cos, if z < -0.35 { -0.9 } else if z > 0.1 { 0.25 } else { 0.0 }).normalize_or_zero()
+            m.push_vertex(v3(x, y, z), n, if z < -0.38 { BACK.lerp(tint, 0.45) } else { tint.scale(spot) }, 0.0, 0.0)
+        }
+    }
+    for r in 0..(OUTLINE.len() - 1).to_u32() {
+        for s in 0..sides {
+            let here = r * (sides + 1) + s
+            let next = here + sides + 1
+            for k in [here, next, here + 1, here + 1, next, next + 1] { m.indices.push(k) }
+        }
+    }
+    // Fins: the forked tail, the back, the belly and a pair at the chest.
+    push_fin(mut m, [v3(0.0, 0.028, 0.41), v3(0.0, 0.16, 0.60), v3(0.0, 0.04, 0.53), v3(0.0, 0.0, 0.41)])
+    push_fin(mut m, [v3(0.0, 0.0, 0.41), v3(0.0, -0.04, 0.53), v3(0.0, -0.16, 0.60), v3(0.0, -0.028, 0.41)])
+    push_fin(mut m, [v3(0.0, 0.105, -0.06), v3(0.0, 0.205, 0.03), v3(0.0, 0.16, 0.11), v3(0.0, 0.085, 0.10)])
+    push_fin(mut m, [v3(0.0, -0.085, 0.14), v3(0.0, -0.15, 0.24), v3(0.0, -0.10, 0.26), v3(0.0, -0.05, 0.25)])
+    for s in [-1.0f32, 1.0f32] { push_fin(mut m, [v3(s * 0.05, -0.06, -0.27), v3(s * 0.15, -0.13, -0.15), v3(s * 0.12, -0.13, -0.11), v3(s * 0.05, -0.08, -0.20)]) }
+    for s in [-1.0f32, 1.0f32] { push_ball(mut m, v3(s * 0.033, 0.022, -0.425), v3(0.010, 0.013, 0.013), math.Quat.IDENTITY, 0.0, 0.0, grey(0.01), 6) }
+    m
+}
+
+priv fn push_fin(mut m: engine_render.MeshData, corners: [math.Vec3; 4]) {
+    let (vertex, index) = (vertex_count(m), m.indices.len())
+    let n = corners[1].sub(corners[0]).cross(corners[2].sub(corners[0])).normalize_or_zero()
+    for c in corners { m.push_vertex(c, n, FIN, 0.0, 0.0) }
+    push_triangles(mut m, vertex, [0, 1, 2, 0, 2, 3])
+    push_backs(mut m, vertex, index)
+}
+
+@derive(Copy)
+priv struct Salmon { fish: engine_ecs.Entity, size: f32, from: math.Vec3, speed: math.Vec3, leaves: u64, air: bool }
+
+priv const HIDDEN: math.Vec3 = math.Vec3 { x: 21.0, y: -30.0, z: 5.0 }
+
+/// Where a fish is that left the water `seconds` ago.
+priv fn in_leap(s: Salmon, seconds: f32) -> math.Vec3 { s.from.add(s.speed.scale(seconds)).sub(v3(0.0, 4.9 * seconds * seconds, 0.0)) }
+
+/// The next leap of `s`, which starts some time after step `now`. Two of three are at the waterfall.
+priv fn plan_leap(mut s: Salmon, mut d: Dice, now: u64) {
+    s.leaves = now + (60.0 * among(mut d, 1.2, 6.0)).to_u64()
+    let back = v3(-ROCK_OUT.x, 0.0, -ROCK_OUT.y)
+    if roll(mut d) < 0.66 {
+        s.from = from_rock(among(mut d, -3.4, 3.0), among(mut d, 4.6, 6.4), WATER - 0.35)
+        s.speed = back.scale(among(mut d, 1.3, 2.2)).add(v3(among(mut d, -0.5, 0.5), among(mut d, 4.6, 6.1), 0.0))
+    } else {
+        let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+        s.from = v3(LAGOON.x - 2.0 + 3.5 * sin, WATER - 0.35, LAGOON.y + 1.5 + 2.5 * cos)
+        s.speed = v3(-cos, 0.0, sin).scale(among(mut d, 1.2, 2.0)).add(v3(0.0, among(mut d, 3.7, 4.9), 0.0))
+    }
+}
+
+/// Moves the fish by one step, with a splash on the way out and on the way in.
+priv fn swim(mut t: Temple, step_ns: u64) fails { engine_ecs.EcsError } {
+    let now_ns = t.ticks * step_ns
+    for i in 0..t.salmon.len() {
+        let s = t.salmon[i]
+        if t.ticks < s.leaves { continue }
+        let age = ((t.ticks - s.leaves) * step_ns).to_f32() * 1.0e-9
+        let place = in_leap(s, age)
+        let way = s.speed.sub(v3(0.0, 9.8 * age, 0.0))
+        let air = place.y > WATER
+        if air != s.air {
+            s.air = air
+            t.splashes.add(mut t.world, v3(place.x, WATER, place.z), 0.10 * s.size / 0.7, way.y.abs(), now_ns)?
+        }
+        if place.y < WATER - 0.6 && way.y < 0.0 {
+            plan_leap(mut s, mut t.dice, t.ticks)
+            t.world.set_transform(s.fish, engine_ecs.Transform { translation: HIDDEN })?
+        } else {
+            let flat = math.Vec3.new(way.x, 0.0, way.z).normalize_or_zero()
+            let heading = math.Quat.from_rotation_y((-flat.x).atan2(-flat.z))
+            let pitch = math.Quat.from_rotation_x(way.y.atan2(math.Vec2.new(way.x, way.z).length() + 0.8))
+            let rolls = math.Quat.from_rotation_z(0.9 * (age * 4.0 + i.to_f32()).sin())
+            t.world.set_transform(s.fish, engine_ecs.Transform { translation: place, rotation: heading.mul(pitch).mul(rolls), scale: grey(s.size) })?
+        }
+        t.salmon[i] = s
+    }
+}

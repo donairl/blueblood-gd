@@ -53,6 +53,11 @@ vec2 lit_way(Lamp lamp, vec3 dir, float far) {
     return along > 0.0 ? vec2(max(way.x, cross.y), way.y) : vec2(way.x, min(way.y, cross.x));
 }
 
+// Where each ray looks for the sun's shadow. A shader may ask for more, for fine shafts of light in thick fog.
+#ifndef SUN_STEPS
+#define SUN_STEPS 4
+#endif
+
 // `color` seen through the fog from `away` of the eye, with the light that the fog adds.
 vec3 fogged(vec3 color, vec3 away) {
     const int STEPS = 4;
@@ -63,12 +68,12 @@ vec3 fogged(vec3 color, vec3 away) {
     float first = (float(block_corner()) + block_noise()) / 4.0;
 
     float sunlit = 0.0;
-    for (int i = 0; i < STEPS; i++) {
+    for (int i = 0; i < SUN_STEPS; i++) {
         // Spread as the light that reaches the eye is.
-        float share = (float(i) + first) / float(STEPS);
+        float share = (float(i) + first) / float(SUN_STEPS);
         sunlit += sun_reaches(frame.eye + dir * fog_reach(dir, -log(1.0 - share * (1.0 - through))));
     }
-    vec3 light = (1.0 - through) * (light_around() + frame.light_color * fog_turn(dot(dir, frame.to_light)) * sunlit / float(STEPS));
+    vec3 light = (1.0 - through) * (light_around() + frame.light_color * fog_turn(dot(dir, frame.to_light)) * sunlit / float(SUN_STEPS));
 
     for (int l = 0; l < lamp_count; l++) {
         vec2 way = lit_way(lamps[l], dir, far);

@@ -1,0 +1,273 @@
+/// Tools to build meshes with: dice that fall the same each time, hills of noise, stones, tubes, turned
+/// shapes and leaves.
+namespace temple
+
+priv const UP: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn grey(v: f32) -> math.Vec3 { math.Vec3.splat(v) }
+
+priv fn empty() -> engine_render.MeshData { engine_render.MeshData { vertices: [], indices: [] } }
+
+priv fn vertex_count(m: engine_render.MeshData) -> u32 { (m.vertices.len() / engine_render.VERTEX_FLOATS).to_u32() }
+
+/// A number from 0 to 1 that looks random, and is the same each time for the same `n` below 2^32.
+priv fn chance(n: u64) -> f32 {
+    let x = ((n & 0xffff_ffff) + 1) * 0x9e37_79b9 & 0xffff_ffff
+    x = (x ^ (x >> 16)) * 0x45d9_f3b & 0xffff_ffff
+    x = (x ^ (x >> 16)) * 0x45d9_f3b & 0xffff_ffff
+    ((x ^ (x >> 16)) & 0xffff).to_f32() / 65535.0
+}
+
+@derive(Copy)
+priv struct Dice { n: u64 }
+
+priv fn roll(mut d: Dice) -> f32 {
+    d.n += 1
+    chance(d.n)
+}
+
+priv fn among(mut d: Dice, low: f32, high: f32) -> f32 { low + (high - low) * roll(mut d) }
+
+/// Any direction, as likely as any other.
+priv fn any_way(mut d: Dice) -> math.Vec3 {
+    let y = among(mut d, -1.0, 1.0)
+    let (sin, cos) = std.f32.sin_cos(roll(mut d) * std.f32.TAU)
+    let flat = (1.0 - y * y).sqrt()
+    v3(flat * sin, y, flat * cos)
+}
+
+/// Smooth hills about 1 across, from -1 to 1.
+priv fn noise(p: math.Vec3) -> f32 {
+    let low = p.floor()
+    let t = p.sub(low)
+    let s = t.mul(t).mul(grey(3.0).sub(t.scale(2.0)))
+    let (x, y, z) = (low.x.to_i32(), low.y.to_i32(), low.z.to_i32())
+    let sum = 0.0f32
+    for i in 0i32..8i32 {
+        let (dx, dy, dz) = (i & 1, i >> 1 & 1, i >> 2)
+        let share = (if dx == 1 { s.x } else { 1.0 - s.x }) * (if dy == 1 { s.y } else { 1.0 - s.y }) * (if dz == 1 { s.z } else { 1.0 - s.z })
+        let n = ((x + dx) & 1023).to_u64() | ((y + dy) & 1023).to_u64() << 10 | ((z + dz) & 1023).to_u64() << 20
+        sum += share * chance(n)
+    }
+    sum * 2.0 - 1.0
+}
+
+/// Hills on hills, each half as large and half as high as the last.
+priv fn hills(p: math.Vec3, layers: u32) -> f32 {
+    let (sum, high, at) = (0.0f32, 1.0f32, p)
+    for _ in 0..layers {
+        sum += high * noise(at)
+        high *= 0.5
+        at = at.scale(2.03).add(v3(17.3, 5.1, 9.7))
+    }
+    sum * 0.6
+}
+
+priv fn push_triangles(mut m: engine_render.MeshData, base: u32, corners: [u32]) { for c in corners { m.indices.push(base + c) } }
+
+/// Two triangles for each square of a grid whose rows have `across` + 1 vertices each, from `base`. Seen from
+/// where columns go right and rows go down.
+priv fn push_grid(mut m: engine_render.MeshData, base: u32, down: u32, across: u32) {
+    for r in 0..down {
+        for c in 0..across {
+            let here = base + r * (across + 1) + c
+            let below = here + across + 1
+            for i in [here, below, here + 1, here + 1, below, below + 1] { m.indices.push(i) }
+        }
+    }
+}
+
+/// The other side of everything since `vertex` and `index`, for leaves, which are seen from both.
+priv fn push_backs(mut m: engine_render.MeshData, vertex: u32, index: u64) {
+    let many = vertex_count(m) - vertex
+    for i in 0..many.to_u64() {
+        let from = (vertex.to_u64() + i) * engine_render.VERTEX_FLOATS
+        for k in 0..engine_render.VERTEX_FLOATS {
+            let v = m.vertices[from + k]
+            m.vertices.push(if k >= 3 && k < 6 { -v } else { v })
+        }
+    }
+    let end = m.indices.len()
+    let i = index
+    while i < end {
+        let (a, b, c) = (m.indices[i], m.indices[i + 1], m.indices[i + 2])
+        for corner in [a, c, b] { m.indices.push(corner + many) }
+        i += 3
+    }
+}
+
+/// Which way a stone lies: `right` x `up` is `out`, the side that shows.
+@derive(Copy)
+priv struct Lie { right: math.Vec3, up: math.Vec3, out: math.Vec3 }
+
+priv const UPRIGHT: Lie = Lie { right: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, up: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, out: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+
+priv fn turned(q: math.Quat) -> Lie { Lie { right: q.mul_vec3(UPRIGHT.right), up: q.mul_vec3(UPRIGHT.up), out: q.mul_vec3(UPRIGHT.out) } }
+
+priv fn Lie.place(l: Lie, v: math.Vec3) -> math.Vec3 { l.right.scale(v.x).add(l.up.scale(v.y)).add(l.out.scale(v.z)) }
+
+/// A hewn stone with edges worn round by `round`, and uneven by `worn`. It has a back only if `whole`.
+priv fn push_stone(mut m: engine_render.MeshData, middle: math.Vec3, lie: Lie, half: math.Vec3, round: f32, worn: f32, tint: math.Vec3, whole: bool) {
+    let (x, y, z) = (v3(1.0, 0.0, 0.0), UP, v3(0.0, 0.0, 1.0))
+    let flat = half.sub(grey(round))
+    let sides = [(z.neg(), y), (z, y), (x, z.neg()), (x, z), (x, y), (x.neg(), y)]
+    for side in 0..(if whole { 6u64 } else { 5u64 }) {
+        let (across, up) = sides[side]
+        let out = across.cross(up)
+        let base = vertex_count(m)
+        let (wide, high, deep) = (across.dot(half).abs(), up.dot(half).abs(), out.dot(half).abs())
+        for t in [high, high - round, round - high, -high] {
+            for s in [-wide, round - wide, wide - round, wide] {
+                let on_box = across.scale(s).add(up.scale(t)).add(out.scale(deep))
+                let core = on_box.clamp(flat.neg(), flat)
+                let normal = on_box.sub(core).normalize_or_zero()
+                let place = middle.add(lie.place(core.add(normal.scale(round))))
+                let facing = lie.place(normal)
+                m.push_vertex(place.add(facing.scale(worn * noise(place.scale(2.7)))), facing, tint, 0.0, 0.0)
+            }
+        }
+        push_grid(mut m, base, 3, 3)
+    }
+}
+
+/// A ball with its own half sizes, uneven by `rough` of them: smooth limbs of statues, and boulders.
+priv fn push_ball(mut m: engine_render.MeshData, middle: math.Vec3, half: math.Vec3, turn: math.Quat, rough: f32, seed: f32, tint: math.Vec3, rings: u32) {
+    let base = vertex_count(m)
+    for r in 0..=rings {
+        let (flat, y) = std.f32.sin_cos(r.to_f32() / rings.to_f32() * std.f32.PI)
+        for s in 0..=rings * 2 {
+            let (x, z) = std.f32.sin_cos(s.to_f32() / rings.to_f32() * std.f32.PI)
+            let way = v3(flat * x, y, flat * z)
+            let here = on_ball(way, half, rough, seed)
+            // Square to two small steps along it.
+            let one = (if way.y.abs() > 0.9 { v3(1.0, 0.0, 0.0) } else { UP }).cross(way).normalize_or_zero()
+            let two = way.cross(one)
+            let a = on_ball(way.add(one.scale(0.06)).normalize_or_zero(), half, rough, seed).sub(here)
+            let b = on_ball(way.add(two.scale(0.06)).normalize_or_zero(), half, rough, seed).sub(here)
+            m.push_vertex(middle.add(turn.mul_vec3(here)), turn.mul_vec3(a.cross(b).normalize_or_zero()), tint, 0.0, 0.0)
+        }
+    }
+    push_grid(mut m, base, rings, rings * 2)
+}
+
+priv fn on_ball(way: math.Vec3, half: math.Vec3, rough: f32, seed: f32) -> math.Vec3 {
+    let more = if rough == 0.0 { 0.0 } else { rough * hills(way.scale(1.4).add(grey(seed)), 3) }
+    way.mul(half).scale(1.0 + more)
+}
+
+/// A tube through `points` with a radius at each. `roots` spreads its foot into five buttresses.
+priv fn push_tube(mut m: engine_render.MeshData, points: [math.Vec3], radii: [f32], sides: u32, roots: f32, tint: math.Vec3) {
+    let base = vertex_count(m)
+    for i in 0..points.len() {
+        let before = points[if i == 0 { 0 } else { i - 1 }]
+        let after = points[std.num.min(i + 1, points.len() - 1)]
+        let along = after.sub(before).normalize_or_zero()
+        let side = along.cross(if along.y.abs() > 0.95 { v3(0.0, 0.0, 1.0) } else { UP }).normalize_or_zero()
+        let other = side.cross(along)
+        let spread = roots * (-(points[i].y - points[0].y) * 0.95).exp()
+        for s in 0..=sides {
+            let turn = s.to_f32() / sides.to_f32() * std.f32.TAU
+            let (sin, cos) = std.f32.sin_cos(turn)
+            let way = side.scale(cos).add(other.scale(sin))
+            let rib = std.f32.max((turn * 5.0).cos(), 0.0)
+            m.push_vertex(points[i].add(way.scale(radii[i] * (1.0 + spread * rib * rib))), way, tint, 0.0, 0.0)
+        }
+    }
+    let rows = points.len().to_u32() - 1
+    for r in 0..rows {
+        for c in 0..sides {
+            let here = base + r * (sides + 1) + c
+            let next = here + sides + 1
+            for k in [here, next, here + 1, here + 1, next, next + 1] { m.indices.push(k) }
+        }
+    }
+}
+
+/// A shape turned on a wheel: `outline` has a radius and a height for each ring, from the foot up, and
+/// `ribs` cut it like a melon.
+priv fn push_turned(mut m: engine_render.MeshData, foot: math.Vec3, size: math.Vec3, outline: [(f32, f32)], sides: u32, ribs: u32, tint: math.Vec3) {
+    let base = vertex_count(m)
+    for i in 0..outline.len() {
+        let (r, y) = outline[i]
+        let (r0, y0) = outline[if i == 0 { 0 } else { i - 1 }]
+        let (r1, y1) = outline[std.num.min(i + 1, outline.len() - 1)]
+        let slope = math.Vec2.new(y1 - y0, r0 - r1).normalize_or_zero()
+        for s in 0..=sides {
+            let turn = s.to_f32() / sides.to_f32() * std.f32.TAU
+            let (sin, cos) = std.f32.sin_cos(turn)
+            let cut = if ribs == 0 { 1.0 } else { 0.90 + 0.10 * (turn * ribs.to_f32()).cos().abs() }
+            let place = v3(r * cut * sin, y, r * cut * cos).mul(size)
+            m.push_vertex(foot.add(place), v3(slope.x * sin / size.x, slope.y / size.y, slope.x * cos / size.z).normalize_or_zero(), tint, 0.0, 0.0)
+        }
+    }
+    let rows = outline.len().to_u32() - 1
+    for r in 0..rows {
+        for c in 0..sides {
+            let here = base + r * (sides + 1) + c
+            let next = here + sides + 1
+            for k in [here, here + 1, next, here + 1, next + 1, next] { m.indices.push(k) }
+        }
+    }
+}
+
+/// How a leaf looks: `swing` is how far its tip moves in the wind, in metres, and `open` how much sky it sees.
+@derive(Copy)
+priv struct Leaf { wide: f32, droop: f32, tint: math.Vec3, stem: f32, swing: f32, open: f32 }
+
+/// A small leaf from `base` along `along`, lying flat to `up`. `round` bends its light towards the outside
+/// of the bush it is on, which makes many leaves look like one.
+priv fn push_leaf(mut m: engine_render.MeshData, base: math.Vec3, along: math.Vec3, up: math.Vec3, round: math.Vec3, leaf: Leaf) {
+    let (vertex, index) = (vertex_count(m), m.indices.len())
+    let side = along.cross(up).normalize_or_zero()
+    let face = side.cross(along).normalize_or_zero()
+    let normal = face.add(round).normalize_or_zero()
+    let middle = base.add(along.scale(0.45)).sub(v3(0.0, leaf.droop * 0.3, 0.0))
+    let lift = face.scale(leaf.wide * 0.12)
+    let half = side.scale(leaf.wide * 0.5)
+    m.push_vertex(base, normal, leaf.tint.scale(0.85), leaf.stem, leaf.open)
+    m.push_vertex(middle.sub(half).add(lift), normal.sub(side.scale(0.25)).normalize_or_zero(), leaf.tint, leaf.swing * 0.6 + leaf.stem * 0.4, leaf.open)
+    m.push_vertex(middle.add(half).add(lift), normal.add(side.scale(0.25)).normalize_or_zero(), leaf.tint, leaf.swing * 0.6 + leaf.stem * 0.4, leaf.open)
+    m.push_vertex(base.add(along).sub(v3(0.0, leaf.droop, 0.0)), normal, leaf.tint.scale(1.1), leaf.swing, leaf.open)
+    push_triangles(mut m, vertex, [0, 2, 1, 1, 2, 3])
+    push_backs(mut m, vertex, index)
+}
+
+/// A long leaf that arches over: from `base` along `along` and then down, as wide as `leaf` says in the middle.
+priv fn push_blade(mut m: engine_render.MeshData, base: math.Vec3, along: math.Vec3, leaf: Leaf, parts: u32, cup: f32) {
+    let (vertex, index) = (vertex_count(m), m.indices.len())
+    let side = along.cross(UP).normalize_or_zero()
+    for i in 0..=parts {
+        let t = i.to_f32() / parts.to_f32()
+        let place = base.add(along.scale(t)).sub(v3(0.0, leaf.droop * t * t, 0.0))
+        let way = along.sub(v3(0.0, 2.0 * leaf.droop * t, 0.0)).normalize_or_zero()
+        let face = side.cross(way)
+        let wide = leaf.wide * 0.5 * (std.f32.PI * (0.04 + 0.96 * t).pow(0.75)).sin().max(0.03)
+        let swing = leaf.stem + (leaf.swing - leaf.stem) * t * t
+        for c in [-1.0f32, 0.0f32, 1.0f32] {
+            let at = place.add(side.scale(wide * c)).add(face.scale(cup * wide * c.abs()))
+            let shade = if c == 0.0 { 1.25 } else { 0.92 }
+            m.push_vertex(at, face.sub(side.scale(c * cup)).normalize_or_zero(), leaf.tint.scale(shade * (0.8 + 0.2 * t)), swing, leaf.open)
+        }
+    }
+    for i in 0..parts { push_triangles(mut m, vertex + i * 3, [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4]) }
+    push_backs(mut m, vertex, index)
+}
+
+/// A stem with small leaves on both sides, as palms and ferns have.
+priv fn push_frond(mut m: engine_render.MeshData, base: math.Vec3, along: math.Vec3, leaf: Leaf, pairs: u32, long: f32, mut d: Dice) {
+    let side = along.cross(UP).normalize_or_zero()
+    for i in 0..pairs {
+        let t = (i.to_f32() + 0.8) / pairs.to_f32()
+        let place = base.add(along.scale(t)).sub(v3(0.0, leaf.droop * t * t, 0.0))
+        let way = along.sub(v3(0.0, 2.0 * leaf.droop * t, 0.0)).normalize_or_zero()
+        let size = long * (std.f32.PI * (0.10 + 0.86 * t)).sin().max(0.12) * among(mut d, 0.85, 1.1)
+        let swing = leaf.stem + (leaf.swing - leaf.stem) * t * t
+        let one = Leaf { droop: size * 0.30, stem: swing, swing: swing * 1.2 + size * 0.03, tint: leaf.tint.scale(among(mut d, 0.85, 1.12)), ..leaf }
+        for s in [-1.0f32, 1.0f32] {
+            push_leaf(mut m, place, side.scale(s * size).add(way.scale(size * 0.55)), side.cross(way), UP.scale(0.4), one)
+        }
+    }
+    push_blade(mut m, base, along, Leaf { wide: leaf.wide * 0.5, tint: leaf.tint.scale(0.7), ..leaf }, 6, 0.0)
+}

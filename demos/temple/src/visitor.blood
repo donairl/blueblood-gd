@@ -1,0 +1,171 @@
+/// Whoever looks at all this: from a camera that glides round by itself, or on foot.
+namespace temple
+
+@derive(Copy, Eq)
+priv enum Action { Ahead, Back, Left, Right, Hurry, Switch }
+
+priv fn default_keys() -> engine_core.Bindings<Action> {
+    let all: Vec<engine_core.Binding<Action>> = []
+    for (action, button) in [
+        (Action.Ahead, engine_core.Button.W), (Action.Ahead, engine_core.Button.UP)
+        (Action.Back, engine_core.Button.S), (Action.Back, engine_core.Button.DOWN)
+        (Action.Left, engine_core.Button.A), (Action.Left, engine_core.Button.LEFT)
+        (Action.Right, engine_core.Button.D), (Action.Right, engine_core.Button.RIGHT)
+        (Action.Hurry, engine_core.Button.SHIFT), (Action.Switch, engine_core.Button.TAB)
+    ] { all.push(engine_core.Binding { action, button }) }
+    engine_core.Bindings { all: move all }
+}
+
+/// Radians for each pixel of the mouse.
+priv const TURN: f32 = 0.0021
+priv const MOST_PITCH: f32 = 1.45
+/// Metres per second.
+priv const STROLL: f32 = 2.3
+priv const HURRY: f32 = 4.4
+priv const EYES: f32 = 1.66
+/// How long the camera takes from one way of looking to the other, in seconds.
+priv const CHANGE: f32 = 1.8
+
+/// What the gliding camera looks at.
+priv const SUBJECT: math.Vec3 = math.Vec3 { x: 8.6, y: 4.5, z: -0.5 }
+priv const START: math.Vec2 = math.Vec2 { x: 0.5, y: 18.6 }
+
+priv struct Visitor {
+    keys: engine_core.Bindings<Action>
+    walking: bool = false
+    /// The mouse turns the head, and its cursor is hidden.
+    looking: bool = false
+    at: math.Vec2 = START
+    velocity: math.Vec2 = math.Vec2 {}
+    /// The ground under the feet, which steps change smoothly.
+    height: f32 = 0.0
+    yaw: f32 = -0.16
+    pitch: f32 = 0.10
+    /// How far along the current stride, in radians, and how much the head moves with it.
+    stride: f32 = 0.0
+    bob: f32 = 0.0
+    /// What the player added to the gliding camera's way: a turn, a height and a distance.
+    around: f32 = 0.0
+    above: f32 = 0.0
+    nearer: f32 = 0.0
+    /// The camera where the last change of mode began, and how long ago that is.
+    from: engine_ecs.Transform = engine_ecs.Transform {}
+    since: f32 = 100.0
+    glide: f32 = 0.0
+    hovers: bool = false
+}
+
+/// The button to change modes, as the shader places it: its middle from the top left, how wide it is for
+/// its height, and that height, all as shares of the picture.
+priv const BUTTON_AT: math.Vec2 = math.Vec2 { x: 0.5, y: 0.895 }
+priv const BUTTON_WIDE: f32 = 5.625
+priv const BUTTON_HIGH: f32 = 0.062
+
+priv fn on_button(cursor: math.Vec2, aspect: f32) -> bool {
+    (cursor.y - BUTTON_AT.y).abs() < BUTTON_HIGH * 0.5 && (cursor.x - BUTTON_AT.x).abs() < BUTTON_HIGH * 0.5 * BUTTON_WIDE / aspect
+}
+
+/// How far round the gliding camera may go to the left and right, and how near: past that are the shrine,
+/// the rock and the temple's walls.
+priv const FURTHEST_ROUND: (f32, f32) = (-0.95, 1.25)
+priv const NEAREST: f32 = 13.5
+
+/// How far round it is by itself after `seconds`. It swings to and fro in front of the temple.
+priv fn swing(seconds: f32) -> f32 { 0.02 + 0.66 * (seconds * 0.055 + 0.35).sin() }
+
+priv fn gliding(v: Visitor) -> engine_ecs.Transform {
+    let s = v.glide
+    let yaw = (swing(s) + v.around).clamp(FURTHEST_ROUND.0, FURTHEST_ROUND.1)
+    let away = std.f32.clamp(20.5 + 2.6 * (s * 0.041 + 1.0).sin() - v.nearer, NEAREST, 24.0)
+    let high = std.f32.clamp(3.9 + 1.9 * (s * 0.047 + 0.4).sin() + v.above, 1.4, 12.0)
+    // No further than the clearing goes.
+    let to = SUBJECT.add(v3(yaw.sin() * away, 0.0, yaw.cos() * away))
+    let off = math.Vec2.new(to.x, to.z).sub(CLEARING)
+    let flat = CLEARING.add(off.scale(std.f32.min(1.0, (CLEAR - 3.0) / std.f32.max(off.length(), 0.01))))
+    let eye = v3(flat.x, std.f32.max(high, ground(flat) + 1.3), flat.y)
+    let way = SUBJECT.sub(eye).normalize_or_zero()
+    engine_ecs.Transform { translation: eye, rotation: math.Quat.from_rotation_y((-way.x).atan2(-way.z)).mul(math.Quat.from_rotation_x(way.y.asin())) }
+}
+
+/// The eyes of someone who walks. They go up and down twice in a stride, and from side to side once.
+priv fn standing(v: Visitor) -> engine_ecs.Transform {
+    let turn = math.Quat.from_rotation_y(v.yaw)
+    let sway = turn.mul_vec3(v3(v.stride.sin() * 0.022 * v.bob, 0.0, 0.0))
+    let y = v.height + EYES - (v.stride * 2.0).cos() * 0.030 * v.bob
+    let rolls = math.Quat.from_rotation_z(-v.stride.sin() * 0.0035 * v.bob)
+    engine_ecs.Transform { translation: v3(v.at.x, y, v.at.y).add(sway), rotation: turn.mul(math.Quat.from_rotation_x(v.pitch)).mul(rolls) }
+}
+
+priv fn switch_mode(mut t: Temple) needs { engine_core.Input } fails { engine_ecs.EcsError } {
+    t.visitor.from = t.world.transform(t.camera)?
+    t.visitor.since = 0.0
+    t.visitor.walking = !t.visitor.walking
+    t.visitor.velocity = math.Vec2 {}
+    t.visitor.bob = 0.0
+    hold_mouse(mut t, t.visitor.walking)
+}
+
+priv fn hold_mouse(mut t: Temple, hold: bool) needs { engine_core.Input } {
+    t.visitor.looking = hold
+    // If the system refuses, the keys still work.
+    let _ = engine_core.Input.lock_mouse(hold)
+}
+
+/// The mouse, once per frame.
+priv fn look(mut t: Temple, input: engine_core.Controls) fails { engine_ecs.EcsError } {
+    if t.visitor.looking {
+        t.visitor.yaw -= input.moved.x * TURN
+        t.visitor.pitch = (t.visitor.pitch - input.moved.y * TURN).clamp(-MOST_PITCH, MOST_PITCH)
+        if t.visitor.since >= CHANGE { t.world.face(t.camera, standing(t.visitor).rotation)? }
+    } else if !t.visitor.walking && input.held(engine_core.Button.MOUSE_LEFT) {
+        let by_itself = swing(t.visitor.glide)
+        t.visitor.around = (t.visitor.around - input.moved.x * 0.004).clamp(FURTHEST_ROUND.0 - by_itself, FURTHEST_ROUND.1 - by_itself)
+        t.visitor.above = (t.visitor.above + input.moved.y * 0.02).clamp(-4.0, 8.0)
+    }
+}
+
+/// What the player wants of one step, with the cursor at `cursor` in a picture of this `aspect`.
+priv fn visit(mut t: Temple, mut input: engine_core.Controls, cursor: math.Vec2, aspect: f32, seconds: f32) needs { engine_core.Input } fails { engine_ecs.EcsError } {
+    t.visitor.hovers = !t.visitor.looking && on_button(cursor, aspect)
+    let clicks = input.pressed(engine_core.Button.MOUSE_LEFT)
+    if t.visitor.keys.pressed(input, .Switch) || clicks && t.visitor.hovers {
+        switch_mode(mut t)?
+    } else if clicks && t.visitor.walking && !t.visitor.looking {
+        hold_mouse(mut t, true)
+    } else if t.visitor.looking && input.pressed(engine_core.Button.ESCAPE) {
+        hold_mouse(mut t, false)
+    }
+    // Escape gives the mouse back before it ends the program.
+    input.escape_quits = !t.visitor.looking
+    t.visitor.since += seconds
+    t.visitor.glide += seconds
+    if t.visitor.walking {
+        go(mut t.visitor, input, t.posts, seconds)
+    } else {
+        t.visitor.nearer = (t.visitor.nearer + input.scrolled * 1.2).clamp(-4.0, 9.0)
+    }
+    let to = if t.visitor.walking { standing(t.visitor) } else { gliding(t.visitor) }
+    let share = std.f32.smoothstep(0.0, 1.0, std.f32.min(t.visitor.since / CHANGE, 1.0))
+    let from = t.visitor.from
+    t.world.set_transform(t.camera, if share >= 1.0 { to } else {
+        engine_ecs.Transform { translation: from.translation.lerp(to.translation, share), rotation: from.rotation.slerp(to.rotation, share) }
+    })?
+}
+
+/// One step on foot.
+priv fn go(mut v: Visitor, input: engine_core.Controls, posts: [Post], seconds: f32) {
+    let wish = math.Vec2.new(v.keys.axis(input, .Left, .Right), v.keys.axis(input, .Back, .Ahead)).normalize_or_zero()
+    let (sin, cos) = std.f32.sin_cos(v.yaw)
+    let top = if v.keys.held(input, .Hurry) { HURRY } else { STROLL }
+    let want = math.Vec2.new(wish.x * cos - wish.y * sin, -wish.x * sin - wish.y * cos).scale(top)
+    v.velocity = v.velocity.lerp(want, 1.0 - (-9.0 * seconds).exp())
+    let to = if v.velocity.length() > 0.02 { walk(v.at, v.velocity.scale(seconds), posts) } else { v.at }
+    let gone = to.distance(v.at)
+    v.at = to
+    // Steps of the stairs and bumps are softened, but never by more than a little.
+    let y = floor_at(to, posts)
+    v.height = std.f32.clamp(std.f32.lerp(v.height, y, 1.0 - (-14.0 * seconds).exp()), y - 0.3, y + 0.3)
+    let pace = gone / seconds
+    v.stride += gone * std.f32.PI / (0.72 + 0.06 * pace)
+    v.bob = std.f32.lerp(v.bob, std.f32.min(pace / STROLL, 1.5), 1.0 - (-7.0 * seconds).exp())
+}
