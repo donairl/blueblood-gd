@@ -137,7 +137,7 @@ priv const OBJECT_BYTES: i64 = 96
 priv const SHADOW_BYTES: i64 = 1312
 priv const LAMP_BYTES: i64 = 1040
 priv const ENVIRONMENT_BYTES: i64 = 160
-priv const PARTICLE_BYTES: i64 = 144
+priv const PARTICLE_BYTES: i64 = 160
 
 /// Fails if any GL call since the last check went wrong.
 priv fn check_gl(what: str) needs { Gl } fails { engine_render.RenderError } {

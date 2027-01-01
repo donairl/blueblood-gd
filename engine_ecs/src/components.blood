@@ -108,6 +108,9 @@ pub struct Particles {
     /// that reaches them.
     pub color: math.Vec3
     pub glows: bool = false
+    /// Set, it is when they all leave together, just once, as a splash does: in nanoseconds, on the clock
+    /// the world is drawn by. Nothing is left after `life`.
+    pub burst: Option<u64> = .None
 }
 
 /// Vertical field of view in radians.

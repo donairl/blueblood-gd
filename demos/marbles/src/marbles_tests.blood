@@ -80,9 +80,9 @@ test "the oldest marble makes room for a new one" {
     }
 }
 
-/// Six meshes, seven shaders, two plain textures and nine from files, the sun's, the lamps' and the
+/// Seven meshes, seven shaders, two plain textures and nine from files, the sun's, the lamps' and the
 /// camera's depth maps, the sky's reflections and table, and the target.
-priv const RESOURCES: u64 = 30
+priv const RESOURCES: u64 = 31
 
 test "frames draw everything and free it, whatever fails to load" {
     for fail_at in 0..=RESOURCES {

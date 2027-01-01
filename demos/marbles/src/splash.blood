@@ -1,0 +1,84 @@
+namespace marbles
+
+/// How long the ripples of a splash last, in seconds.
+priv const RIPPLES_LAST: f32 = 1.5
+
+/// Most splashes at once. Each one more takes the oldest away.
+priv const MANY_SPLASHES: u64 = 48
+
+/// Where something fell into the water: the drops that it threw up, and the ripples that run from there.
+@derive(Copy)
+priv struct Splash { drops: engine_ecs.Entity, ripples: engine_ecs.Entity, place: math.Vec3, strength: f32, from_ns: u64 }
+
+/// Oldest first.
+priv struct Splashes { all: Vec<Splash>, rings: engine_ecs.MeshHandle, water: engine_ecs.MaterialHandle }
+
+/// Makes the splash of a ball with this `radius` that met the water at `place`, falling at `speed`.
+/// `now_ns` is on the clock that the world is drawn by.
+priv fn add_splash(mut s: Splashes, mut w: engine_ecs.World, place: math.Vec3, radius: f32, speed: f32, now_ns: u64) fails { engine_ecs.EcsError } {
+    if s.all.len() >= MANY_SPLASHES { remove_oldest(mut s, mut w)? }
+    // About 1 for a middling marble from halfway up the stairs.
+    let strength = std.f32.clamp(radius / 0.115 * speed / 6.0, 0.3, 2.0)
+    let up = 1.5 + 1.2 * strength
+    let drops = w.spawn(engine_ecs.Transform { translation: place })?
+    w.set_particles(drops, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount((150.0 + 250.0 * strength).to_u32())
+        // Until the highest are back in the water, which hides them.
+        life: engine_ecs.Seconds(2.0 * 1.4 * up / 9.8)
+        spread: math.Vec3.new(radius, 0.0, radius), velocity: math.Vec3.new(0.0, up, 0.0), scatter: engine_ecs.Reach(0.4 * up)
+        rise: -9.8, size: engine_ecs.Distance(0.017), color: math.Vec3.splat(0.9), burst: .Some(now_ns)
+    })?
+    let ripples = w.spawn(ripples_at(place, strength, 0.0))?
+    w.set_mesh(ripples, s.rings, s.water)?
+    s.all.push(Splash { drops, ripples, place, strength, from_ns: now_ns })
+}
+
+/// Spreads the ripples, and takes away the splashes that are over.
+priv fn move_splashes(mut s: Splashes, mut w: engine_ecs.World, now_ns: u64) fails { engine_ecs.EcsError } {
+    while s.all.len() > 0 && age_of(s.all[0], now_ns) >= RIPPLES_LAST { remove_oldest(mut s, mut w)? }
+    for one in s.all { w.set_transform(one.ripples, ripples_at(one.place, one.strength, age_of(one, now_ns)))? }
+}
+
+priv fn age_of(s: Splash, now_ns: u64) -> f32 { (now_ns - s.from_ns).to_f32() * 1.0e-9 }
+
+priv fn remove_oldest(mut s: Splashes, mut w: engine_ecs.World) fails { engine_ecs.EcsError } {
+    let gone = try { s.all.remove(0)? } catch { std.NotFound { .. } => return }
+    w.despawn(gone.drops)?
+    w.despawn(gone.ripples)?
+}
+
+/// Ripples run out fast at first, and sink back into the water as they do.
+priv fn ripples_at(place: math.Vec3, strength: f32, age: f32) -> engine_ecs.Transform {
+    let left = 1.0 - std.f32.clamp(age / RIPPLES_LAST, 0.0, 1.0)
+    let wide = strength.sqrt() * (0.15 + 0.95 * (1.0 - left * left))
+    let high = std.f32.max(0.05 * strength.sqrt() * left * left, 0.0005)
+    engine_ecs.Transform { translation: place.sub(math.Vec3.new(0.0, high * 0.1, 0.0)), scale: math.Vec3.new(wide, high, wide) }
+}
+
+/// Two round waves, one in the other, with a radius and a height of 1.
+priv fn ripple_rings() -> engine_render.MeshData {
+    let (around, across) = (64u32, 24u32)
+    let m = empty()
+    for r in 0..=across {
+        let t = r.to_f32() / across.to_f32()
+        let out = 0.25 + 0.75 * t
+        // The outer one is the higher. `slope` is how fast `high` grows with `out`.
+        let (sin, cos) = std.f32.sin_cos(t * std.f32.TAU)
+        let high = (0.5 + 0.5 * t) * sin * sin
+        let slope = (0.5 * sin * sin + (0.5 + 0.5 * t) * 2.0 * std.f32.TAU * sin * cos) / 0.75
+        for s in 0..=around {
+            let (x, z) = std.f32.sin_cos(s.to_f32() / around.to_f32() * std.f32.TAU)
+            let normal = math.Vec3.new(-slope * x, 1.0, -slope * z).normalize_or_zero()
+            // All at one place in the texture, so that its small waves are left out.
+            m.push_vertex(math.Vec3.new(out * x, high, out * z), normal, math.Vec3.splat(1.0), 0.0, 0.0)
+        }
+    }
+    for r in 0..across {
+        for s in 0..around {
+            let near = r * (around + 1) + s
+            let far = near + around + 1
+            for i in [near, far, near + 1, near + 1, far, far + 1] { m.indices.push(i) }
+        }
+    }
+    m
+}

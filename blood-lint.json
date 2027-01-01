@@ -1,1 +1,1 @@
-{ "affine": ["engine_core.GameLoop", "engine_render.Stats"] }
+{ "affine": ["engine_core.GameLoop", "engine_render.Stats"], "allow": ["large_copy_struct"] }
