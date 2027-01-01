@@ -178,3 +178,47 @@ test "a camera that dims light from all around draws the depth of what it sees" 
         assert depth.view_proj == view.view_proj
     }
 }
+
+test "the sun's further maps can take turns, and keep what they showed until theirs comes" {
+    provide { std.sys.MemFs, Renderer.Headless(WINDOW, std.u64.MAX) } {
+        write_files()?
+        let a = Assets.new()?
+        defer Assets.destroy(move a)
+        let shadows = Shadows.new(a.load_shader("/s.vert", "/s.frag")?)?
+        defer Shadows.destroy(move shadows)
+        shadows.in_turn = true
+
+        let w = engine_ecs.World.new(8)
+        let camera = w.spawn(engine_ecs.Transform {})?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        let down = math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(0.0, 1.0, 0.0))
+        let sun = w.spawn(engine_ecs.Transform { rotation: down })?
+        w.set_light(sun, engine_ecs.Light { shadow_distance: engine_ecs.Distance(20.0) })?
+        let scene = engine_core.Scene.new()
+        // All four at first, then the nearest with one of the others: 1, 2, 1, 3, and so on.
+        let (passes, before) = (0u64, ShadowParams {})
+        for picture in 0..9u64 {
+            // The camera goes on, so every map that is drawn is a new one.
+            w.set_transform(camera, engine_ecs.Transform { translation: math.Vec3.new(picture.to_f32() * 3.0, 0.0, 0.0) })?
+            scene.place(w, 1.0)
+            shadows.draw(a, w, mut scene, 1.0)
+            let .Some(now) = HeadlessStats.shadows() else { assert false; return }
+            let made = HeadlessStats.stats().shadow_passes - passes
+            passes += made
+            assert made == (if picture == 0 { 4u64 } else { 2u64 }) && now.cascades == 4
+            if picture > 0 {
+                let other = [1u64, 2u64, 1u64, 3u64][picture % 4]
+                for i in 0..4u64 { assert (now.sun[i] != before.sun[i]) == (i == 0 || i == other) }
+            }
+            before = now
+        }
+        // Without the sun there is nothing to keep, so all are drawn when it is back.
+        w.set_light(sun, engine_ecs.Light { color: math.Vec3.ZERO })?
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        w.set_light(sun, engine_ecs.Light { shadow_distance: engine_ecs.Distance(20.0) })?
+        scene.place(w, 1.0)
+        shadows.draw(a, w, mut scene, 1.0)
+        assert HeadlessStats.stats().shadow_passes == passes + 4
+    }
+}

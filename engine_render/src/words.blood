@@ -1,0 +1,149 @@
+/// Words and panels on the glass of the screen: scores, hints, menus.
+namespace engine_render
+
+/// The engine's own font, for programs that run from the root of its workspace: Noto Sans Medium, as
+/// `fonts/make.py` drew it.
+pub const FONT: str = "engine_render/fonts/sans.png"
+
+/// A place on the screen that words are fastened to, so that they stay there in a window of any shape.
+@derive(Copy, Eq, Show)
+pub enum Corner { TopLeft, Top, TopRight, Left, Middle, Right, BottomLeft, Bottom, BottomRight }
+
+/// How far across and down the screen it is, from 0 to 1.
+priv fn share_of(c: Corner) -> math.Vec2 {
+    match c {
+        .TopLeft => math.Vec2.new(0.0, 0.0)
+        .Top => math.Vec2.new(0.5, 0.0)
+        .TopRight => math.Vec2.new(1.0, 0.0)
+        .Left => math.Vec2.new(0.0, 0.5)
+        .Middle => math.Vec2.new(0.5, 0.5)
+        .Right => math.Vec2.new(1.0, 0.5)
+        .BottomLeft => math.Vec2.new(0.0, 1.0)
+        .Bottom => math.Vec2.new(0.5, 1.0)
+        .BottomRight => math.Vec2.new(1.0, 1.0)
+    }
+}
+
+/// How many letters and panels the screen holds at a time. More are left out.
+pub const MOST_LETTERS: u64 = 2048
+
+/// From the top of one line to the top of the next, as a share of the size.
+priv const LINE: f32 = 1.3
+
+/// What is on the screen for one frame: fill it anew before each `Stage.draw`, which shows and empties it.
+///
+///     stage.words.text(.TopLeft, math.Vec2.new(3.0, 3.0), 4.0, white, "Marbles: $count")
+///
+/// Sizes and distances are hundredths of the window's height, so they look the same in a window of any
+/// size. Colours are linear RGB, as everywhere.
+pub struct Words {
+    /// Four corners for each of `MOST_LETTERS`. A corner is its place and how much it hides, then the
+    /// share of its `Corner` and whether it is a panel, then its colour and its place in the font.
+    priv vertices: Vec<f32>
+    priv count: u64
+}
+
+pub fn Words.new() -> Words { Words { vertices: Vec.filled(MOST_LETTERS * 4 * VERTEX_FLOATS, 0.0f32), count: 0 } }
+
+pub fn Words.is_empty(w: Words) -> bool { w.count == 0 }
+
+/// How many letters and panels there are, without spaces.
+pub fn Words.len(w: Words) -> u64 { w.count }
+
+pub fn Words.clear(mut w: Words) {
+    for i in 0..w.count * 4 * VERTEX_FLOATS { w.vertices[i] = 0.0 }
+    w.count = 0
+}
+
+priv fn width_of(letter: u8) -> f32 {
+    let known = letter >= FONT_FIRST && (letter - FONT_FIRST).to_u64() < FONT_WIDTHS.len()
+    FONT_WIDTHS[if known { (letter - FONT_FIRST).to_u64() } else { ('?' - FONT_FIRST).to_u64() }]
+}
+
+/// How wide the longest line of `text` is at this size.
+pub fn text_width(text: str, size: f32) -> f32 {
+    let (widest, line) = (0.0f32, 0.0f32)
+    let bytes: [u8] = text
+    for b in bytes {
+        if b == '\n' { line = 0.0 } else { line += width_of(b) * size }
+        widest = std.f32.max(widest, line)
+    }
+    widest
+}
+
+/// How high all lines of `text` are together.
+pub fn text_height(text: str, size: f32) -> f32 {
+    let lines = 1.0f32
+    let bytes: [u8] = text
+    for b in bytes { if b == '\n' { lines += 1.0 } }
+    lines * LINE * size
+}
+
+/// Where something `size` big lies that is `at` from `corner`, measured from that corner's place: `at` goes
+/// into the screen, and from a middle to the right and down.
+priv fn placed(corner: Corner, at: math.Vec2, size: math.Vec2) -> math.Vec2 {
+    let share = share_of(corner)
+    math.Vec2.new(if share.x == 1.0 { -at.x } else { at.x }, if share.y == 1.0 { -at.y } else { at.y }).sub(share.mul(size))
+}
+
+priv fn Words.push(mut w: Words, corner: Corner, from: math.Vec2, size: math.Vec2, color: math.Vec3, opacity: f32, panel: bool, uv: math.Vec2, uv_size: math.Vec2) {
+    if w.count == MOST_LETTERS { return }
+    let share = share_of(corner)
+    let at = w.count * 4 * VERTEX_FLOATS
+    // Counter-clockwise on the screen, where down is more.
+    let corners = [(0.0f32, 0.0f32), (0.0f32, 1.0f32), (1.0f32, 1.0f32), (1.0f32, 0.0f32)]
+    for k in 0..4u64 {
+        let (x, y) = corners[k]
+        let v = [from.x + x * size.x, from.y + y * size.y, opacity, share.x, share.y, if panel { 1.0f32 } else { 0.0f32 }, color.x, color.y, color.z, uv.x + x * uv_size.x, uv.y + y * uv_size.y]
+        for i in 0..VERTEX_FLOATS { w.vertices[at + k * VERTEX_FLOATS + i] = v[i] }
+    }
+    w.count += 1
+}
+
+/// Writes `text`, with letters `size` high, `at` from `corner`: that is how far its nearest edges are from
+/// those of the screen, or from a middle, to the right and down. Lines end at `\n`, and each is set towards
+/// the corner. Only the letters of ASCII are there: any other shows as a question mark.
+pub fn Words.text(mut w: Words, corner: Corner, at: math.Vec2, size: f32, color: math.Vec3, text: str) {
+    let share = share_of(corner)
+    let from = placed(corner, at, math.Vec2.new(text_width(text, size), text_height(text, size)))
+    let whole = text_width(text, size)
+    let cell = size * FONT_CELL / FONT_EM
+    let uv_size = math.Vec2.new(1.0 / FONT_COLUMNS.to_f32(), 1.0 / FONT_ROWS.to_f32())
+    let bytes: [u8] = text
+    let (start, row) = (0u64, 0.0f32)
+    while start <= bytes.len() {
+        let end = start
+        while end < bytes.len() && bytes[end] != '\n' { end += 1 }
+        let line = bytes[start..end]
+        let wide = 0.0f32
+        for b in line { wide += width_of(b) * size }
+        let pen = from.x + share.x * (whole - wide)
+        for b in line {
+            let known = b >= FONT_FIRST && (b - FONT_FIRST).to_u64() < FONT_WIDTHS.len()
+            let i = if known { (b - FONT_FIRST).to_u64() } else { ('?' - FONT_FIRST).to_u64() }
+            if b != ' ' {
+                let corner_of_cell = math.Vec2.new(pen - size * FONT_LEFT / FONT_EM, from.y + row * LINE * size + size - size * FONT_BASE / FONT_EM)
+                let uv = math.Vec2.new((i % FONT_COLUMNS).to_f32(), (i / FONT_COLUMNS).to_f32()).mul(uv_size)
+                w.push(corner, corner_of_cell, math.Vec2.splat(cell), color, 1.0, false, uv, uv_size)
+            }
+            pen += FONT_WIDTHS[i] * size
+        }
+        start = end + 1
+        row += 1.0
+    }
+}
+
+/// A plain panel `size` big, to set words on. `opacity` is how much of what is behind it it hides.
+pub fn Words.panel(mut w: Words, corner: Corner, at: math.Vec2, size: math.Vec2, color: math.Vec3, opacity: engine_ecs.Share) {
+    w.push(corner, placed(corner, at, size), size, color, opacity, true, math.Vec2 {}, math.Vec2 {})
+}
+
+/// The triangles of `MOST_LETTERS` squares, for the mesh that `Words` fills.
+priv fn letter_mesh() -> MeshData {
+    let m = MeshData { vertices: Vec.filled(MOST_LETTERS * 4 * VERTEX_FLOATS, 0.0f32), indices: [] }
+    for i in 0..MOST_LETTERS.to_u32() { for k in [0u32, 1, 2, 0, 2, 3] { m.indices.push(i * 4 + k) } }
+    m
+}
+
+/// What `overlay.vert` needs to turn hundredths of the window's height into its own measure.
+priv fn screen_measure(aspect: f32) -> math.Mat4 { math.Mat4.from_scale(math.Vec3.new(0.02 / aspect, 0.02, 1.0)) }

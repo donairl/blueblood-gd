@@ -65,7 +65,7 @@ pub fn run(path: str, shot: Option<str>) needs { engine_render.Renderer, engine_
     defer engine_render.Stage.destroy(move stage)
     let v = View.new(mut stage, path)?
     if shot is .Some(picture) {
-        let _ = stage.draw(v.world, 0, 1.0)?
+        for _ in 0..engine_render.SETTLED { let _ = stage.draw(v.world, 0, 1.0)? }
         std.sys.Fs.write(picture, engine_render.capture_png()?)?
         return
     }

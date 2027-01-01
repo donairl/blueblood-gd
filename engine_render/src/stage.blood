@@ -4,13 +4,15 @@ namespace engine_render
 pub const SHADERS: str = "engine_render/shaders"
 
 /// All that `Stage` loads from there.
-pub const SHADER_FILES: [str; 10] = ["surface.vert", "pbr.frag", "fullscreen.vert", "depth.frag", "sky.vert", "sky.frag", "particle.vert", "particle.frag", "shrink.frag", "tonemap.frag"]
+pub const SHADER_FILES: [str; 12] = ["surface.vert", "pbr.frag", "fullscreen.vert", "depth.frag", "sky.vert", "sky.frag", "particle.vert", "particle.frag", "shrink.frag", "tonemap.frag", "overlay.vert", "overlay.frag"]
 
 /// Draws a world with everything the engine has: shadows, a sky, particles, bloom and tone mapping. A
 /// game with a look of its own can put the same parts together differently. Linear, so it must end in
 /// `Stage.destroy`.
 pub linear struct Stage {
     pub assets: Assets
+    /// What to write on the screen in the next picture. It shows once a font is there: see `load_font`.
+    pub words: Words
     /// For materials: `surface.vert` with `pbr.frag`.
     pub surface: ShaderHandle
     priv shadows: Shadows
@@ -21,6 +23,9 @@ pub linear struct Stage {
     priv specks: ShaderHandle
     priv smaller: ShaderHandle
     priv show: ShaderHandle
+    priv letters: ShaderHandle
+    /// The picture of the letters, and the mesh they are drawn with.
+    priv font: Option<(TextureHandle, engine_ecs.MeshHandle)>
     priv scene: engine_core.Scene
 }
 
@@ -32,16 +37,27 @@ pub fn Stage.new(sky: Sky, folder: str) -> Stage needs { Renderer, std.sys.Fs } 
     let specks = load(mut assets, folder, "particle.vert", "particle.frag")?
     let smaller = load(mut assets, folder, "fullscreen.vert", "shrink.frag")?
     let show = load(mut assets, folder, "fullscreen.vert", "tonemap.frag")?
+    let letters = load(mut assets, folder, "overlay.vert", "overlay.frag")?
     let shadows = Shadows.new(load(mut assets, folder, "surface.vert", "depth.frag")?)?
     errdefer Shadows.destroy(move shadows)
     let around = Environment.new(sky, load(mut assets, folder, "sky.vert", "sky.frag")?)?
     errdefer Environment.destroy(move around)
     let target = Renderer.create_target(Renderer.window_size())?
-    Stage { assets, surface, shadows, around, target, last: .None, specks, smaller, show, scene: engine_core.Scene.new() }
+    Stage { assets, words: Words.new(), surface, shadows, around, target, last: .None, specks, smaller, show, letters, font: .None, scene: engine_core.Scene.new() }
 }
 
 priv fn load(mut assets: Assets, folder: str, vert: str, frag: str) -> ShaderHandle needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError, std.Malformed } {
     assets.load_shader(std.path.join(folder, vert), std.path.join(folder, frag))?
+}
+
+/// Lets the sun's further shadows be drawn in turn, and not all in every picture: see `Shadows.in_turn`.
+pub fn Stage.shadows_in_turn(mut s: Stage, on: bool) { s.shadows.in_turn = on }
+
+/// Loads the picture of the letters, which is at `FONT` for programs that run from the root of the
+/// engine's workspace. Until then `words` are not shown.
+pub fn Stage.load_font(mut s: Stage, path: str) needs { Renderer, std.sys.Fs } fails { RenderError, std.sys.IoError } {
+    let picture = s.assets.load_texture(path, .Data)?
+    s.font = .Some((picture, s.assets.add_mesh(letter_mesh())?))
 }
 
 pub fn Stage.destroy(move s: Stage) needs { Renderer } {
@@ -52,8 +68,12 @@ pub fn Stage.destroy(move s: Stage) needs { Renderer } {
     Assets.destroy(move assets)
 }
 
+/// How many pictures to draw of a world that stands still before keeping one, as for a screenshot: surfaces
+/// look for what shades and mirrors in them over several pictures, and the first few are grainy.
+pub const SETTLED: u32 = 16
+
 /// Draws the shadows, then the world in linear HDR, then shows that in the window, as big as that is
-/// now. `now_ns` is for the particles, see `Assets.draw_particles`, and for `frame.time` in shaders. Returns how many meshes were in view.
+/// now, with `words` over it, which are then emptied. `now_ns` is for the particles, see `Assets.draw_particles`, and for `frame.time` in shaders. Returns how many meshes were in view.
 /// Call `Renderer.present` after it.
 pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) -> u64 needs { Renderer } fails { RenderError } {
     let size = Renderer.window_size()
@@ -70,10 +90,13 @@ pub fn Stage.draw(mut s: Stage, w: engine_ecs.World, now_ns: u64, alpha: f32) ->
     Renderer.begin_pass(s.target, math.Vec3.ZERO)
     let drawn = if s.last is .Some(last) { s.assets.draw_mirrored(w, mut s.scene, aspect, s.target, last) } else { s.assets.draw(w, mut s.scene, aspect) }
     s.last = if s.scene.view(w, aspect) is .Some(view) { .Some(view.view_proj) } else { .None }
+    s.scene.picture += 1
     s.around.draw(s.assets)
     s.assets.draw_particles(w, s.scene, s.specks, size, now_ns)
     s.assets.shrink(s.smaller, s.target)
     Renderer.begin_frame(math.Vec3.ZERO)
     s.assets.draw_fullscreen(s.show, s.target)
+    if s.font is .Some((picture, mesh)) { if !s.words.is_empty() { s.assets.draw_words(s.words, s.letters, mesh, picture, aspect)? } }
+    s.words.clear()
     drawn
 }

@@ -1,10 +1,11 @@
 namespace engine_core
 
-/// A key or a mouse button. A key is a place on the keyboard, named after what is printed there on
+/// A key, a mouse button or a button of a gamepad. A key is a place on the keyboard, named after what is printed there on
 /// a US one, so `W`, `A`, `S` and `D` lie together on every keyboard.
 @derive(Copy, Eq, Show)
 pub struct Button {
-    /// For a key its number in the USB keyboard table, and for a mouse button 512 more than its own.
+    /// For a key its number in the USB keyboard table, for a mouse button 512 more than its own, and for
+    /// one of a gamepad 1024 more than SDL's number for it.
     /// This is what to write in a settings file.
     pub code: u16
 }
@@ -54,6 +55,37 @@ pub const Button.ALT: Button = Button { code: 226 }
 pub const Button.MOUSE_LEFT: Button = Button { code: 513 }
 pub const Button.MOUSE_MIDDLE: Button = Button { code: 514 }
 pub const Button.MOUSE_RIGHT: Button = Button { code: 515 }
+// A gamepad's four buttons on the right are named by where they lie, as what is printed on them differs:
+// south is A on an Xbox pad, B on a Nintendo one and the cross on a PlayStation one.
+pub const Button.PAD_SOUTH: Button = Button { code: 1024 }
+pub const Button.PAD_EAST: Button = Button { code: 1025 }
+pub const Button.PAD_WEST: Button = Button { code: 1026 }
+pub const Button.PAD_NORTH: Button = Button { code: 1027 }
+pub const Button.PAD_BACK: Button = Button { code: 1028 }
+pub const Button.PAD_START: Button = Button { code: 1030 }
+pub const Button.PAD_LEFT_STICK: Button = Button { code: 1031 }
+pub const Button.PAD_RIGHT_STICK: Button = Button { code: 1032 }
+pub const Button.PAD_LEFT_SHOULDER: Button = Button { code: 1033 }
+pub const Button.PAD_RIGHT_SHOULDER: Button = Button { code: 1034 }
+pub const Button.PAD_UP: Button = Button { code: 1035 }
+pub const Button.PAD_DOWN: Button = Button { code: 1036 }
+pub const Button.PAD_LEFT: Button = Button { code: 1037 }
+pub const Button.PAD_RIGHT: Button = Button { code: 1038 }
+/// The triggers are buttons too, down while they are pulled more than half way.
+pub const Button.PAD_LEFT_TRIGGER: Button = Button { code: 1056 }
+pub const Button.PAD_RIGHT_TRIGGER: Button = Button { code: 1057 }
+
+/// Something on a gamepad that can be pushed a part of the way.
+@derive(Copy, Eq, Show)
+pub enum Axis { LeftX, LeftY, RightX, RightY, LeftTrigger, RightTrigger }
+
+/// Which of a gamepad's two sticks or triggers.
+@derive(Copy, Eq, Show)
+pub enum Hand { Left, Right }
+
+/// A stick pushed less than this share of its way counts as let go, for none of them comes to rest in
+/// the very middle.
+priv const DEAD: f32 = 0.18
 
 /// One thing the player did.
 @derive(Copy, Eq)
@@ -64,6 +96,9 @@ pub enum InputEvent {
     Moved { by: math.Vec2 }
     /// The wheel turned this many notches away from the player.
     Scrolled { by: f32 }
+    /// A stick or trigger of a gamepad is now this far: a stick from -1 to 1, to the right or towards
+    /// the player, and a trigger from 0 to 1.
+    Tilted { axis: Axis, to: f32 }
     /// Another window has the keyboard now, so this one will not hear of keys that go up.
     Unfocused
     /// The window was closed.
@@ -99,6 +134,8 @@ pub struct Controls {
     priv down: Vec<Button> = []
     priv pressed: Vec<Button> = []
     priv released: Vec<Button> = []
+    /// How far each `Axis` is, in their order.
+    priv tilts: [f32; 6] = [0.0; 6]
 }
 
 /// What a step sees when `events` have just happened, or nothing with `[]`. For tests of a game's rules.
@@ -116,6 +153,16 @@ priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
         match e {
             .Quit => { return false }
             .Moved { by } => { c.moved = c.moved.add(by) }
+            .Tilted { axis, to } => {
+                let i = axis_index(axis)
+                let (was, now) = (c.tilts[i] > 0.5, to > 0.5)
+                c.tilts[i] = to
+                // A trigger is a button as well.
+                if i >= 4 && was != now {
+                    let button = if i == 4 { Button.PAD_LEFT_TRIGGER } else { Button.PAD_RIGHT_TRIGGER }
+                    c.waiting.push(if now { InputEvent.Down { button } } else { InputEvent.Up { button } })
+                }
+            }
             _ => {
                 if c.escape_quits && e == (InputEvent.Down { button: Button.ESCAPE }) { return false }
                 c.waiting.push(e)
@@ -152,7 +199,7 @@ pub fn Controls.begin_step(mut c: Controls) {
             }
             .Unfocused => { c.released.append_move(std.mem.take(mut c.down)) }
             .Scrolled { by } => { c.scrolled += by }
-            .Moved { .. } | .Quit => {}
+            .Moved { .. } | .Tilted { .. } | .Quit => {}
         }
     }
     c.waiting = move later
@@ -166,6 +213,30 @@ pub fn Controls.pressed(c: Controls, b: Button) -> bool { c.pressed.contains(b) 
 
 /// Whether `b` was let go in this step.
 pub fn Controls.released(c: Controls, b: Button) -> bool { c.released.contains(b) }
+
+/// How far a stick of the gamepad is pushed: `x` to the right and `y` away from the player, and never
+/// longer than 1. All gamepads count as one.
+pub fn Controls.stick(c: Controls, hand: Hand) -> math.Vec2 {
+    let i = if hand == .Left { 0u64 } else { 2u64 }
+    let raw = math.Vec2.new(c.tilts[i], -c.tilts[i + 1])
+    let far = raw.length()
+    if far <= DEAD { return math.Vec2 {} }
+    raw.scale(std.f32.min((far - DEAD) / (1.0 - DEAD), 1.0) / far)
+}
+
+/// How far a trigger of the gamepad is pulled, from 0 to 1.
+pub fn Controls.trigger(c: Controls, hand: Hand) -> f32 { std.f32.clamp(c.tilts[if hand == .Left { 4 } else { 5 }], 0.0, 1.0) }
+
+priv fn axis_index(a: Axis) -> u64 {
+    match a {
+        .LeftX => 0
+        .LeftY => 1
+        .RightX => 2
+        .RightY => 3
+        .LeftTrigger => 4
+        .RightTrigger => 5
+    }
+}
 
 /// Any button that went down in this step, for a screen that asks for a new one.
 pub fn Controls.any_pressed(c: Controls) -> Option<Button> { c.pressed.get_cloned(0) }

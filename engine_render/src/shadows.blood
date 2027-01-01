@@ -11,7 +11,34 @@ priv const VIEW_SIDE: Extent = 1024
 
 /// The shadows of a scene's lights, and of the light from all around. Linear, so it must end in
 /// `Shadows.destroy`.
-pub linear struct Shadows { priv sun: ShadowMap, priv lamps: ShadowMap, priv view: ShadowMap, priv shader: ShaderHandle }
+pub linear struct Shadows {
+    /// Whether the sun's further maps are drawn in turn, two of the four in each picture, and not all in each:
+    /// the nearest always, the next in every second picture, the two furthest in every fourth. That is
+    /// for worlds where most of what casts shadows stands still: the sun's shadows take half as long to
+    /// draw, and those of things that move follow them a little late further away.
+    // ponytail: a map drawn a few pictures ago is around where the camera looked then, so when it turns fast
+    // the furthest shadows are missing at the edge of the picture until their turn comes.
+    pub in_turn: bool = false
+    priv sun: ShadowMap
+    priv lamps: ShadowMap
+    priv view: ShadowMap
+    priv shader: ShaderHandle
+    /// What the sun's maps show as they were last drawn, and whether they were.
+    priv sun_views: [math.Mat4; 4] = [math.Mat4.IDENTITY; 4]
+    priv sun_texels: [f32; 4] = [0.0; 4]
+    priv sun_drawn: bool = false
+    priv pictures: u64 = 0
+}
+
+/// Whether the sun's map `i` is drawn in picture `picture`, when they take turns.
+priv fn its_turn(i: u64, picture: u64) -> bool {
+    match i {
+        0 => true
+        1 => picture % 2 == 0
+        2 => picture % 4 == 1
+        _ => picture % 4 == 3
+    }
+}
 
 /// `shader` draws the casters: `surface.vert` with `depth.frag`.
 pub fn Shadows.new(shader: ShaderHandle) -> Shadows needs { Renderer } fails { RenderError } {
@@ -32,10 +59,10 @@ pub fn Shadows.destroy(move s: Shadows) needs { Renderer } {
 
 /// Draws the shadows that the world's camera can see, for the passes after it. Call `scene.place`
 /// first, and `begin_frame` or `begin_pass` before drawing anything else.
-pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) needs { Renderer } {
+pub fn Shadows.draw(mut s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, aspect: f32) needs { Renderer } {
     let params = ShadowParams {}
     if scene.view(w, aspect) is .Some(view) {
-        if view.light.color != math.Vec3.ZERO { s.draw_sun(a, w, mut scene, view, mut params) }
+        if view.light.color != math.Vec3.ZERO { s.draw_sun(a, w, mut scene, view, mut params) } else { s.sun_drawn = false }
         s.draw_lamps(a, w, mut scene, view, mut params)
         params.occlusion = std.f32.max(view.occlusion, 0.0)
         if params.occlusion > 0.0 || view.mirror > 0.0 {
@@ -43,18 +70,24 @@ pub fn Shadows.draw(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engin
             draw_depth(a, w, mut scene, view.view_proj, s.shader)
         }
     }
+    s.pictures += 1
     Renderer.set_shadows(params, s.sun, s.lamps, s.view)
 }
 
-priv fn Shadows.draw_sun(s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view: engine_core.View, mut params: ShadowParams) needs { Renderer } {
+priv fn Shadows.draw_sun(mut s: Shadows, a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, view: engine_core.View, mut params: ShadowParams) needs { Renderer } {
     let lens = engine_math.Lens { far: std.f32.min(view.lens.far, view.light.shadow_distance), ..view.lens }
     for i in 0..engine_math.CASCADES {
-        let c = lens.cascade(engine_math.CascadeIndex(i), view.to_light, SUN_SIDE)
-        params.sun[i] = c.view_proj
-        params.sun_texels[i] = c.texel
-        Renderer.begin_shadow_pass(s.sun, i.to_u32())
-        draw_depth(a, w, mut scene, c.view_proj, s.shader)
+        if !s.in_turn || !s.sun_drawn || its_turn(i, s.pictures) {
+            let c = lens.cascade(engine_math.CascadeIndex(i), view.to_light, SUN_SIDE)
+            s.sun_views[i] = c.view_proj
+            s.sun_texels[i] = c.texel
+            Renderer.begin_shadow_pass(s.sun, i.to_u32())
+            draw_depth(a, w, mut scene, c.view_proj, s.shader)
+        }
+        params.sun[i] = s.sun_views[i]
+        params.sun_texels[i] = s.sun_texels[i]
     }
+    s.sun_drawn = true
     params.cascades = engine_math.CASCADES.to_i32()
 }
 

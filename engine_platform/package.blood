@@ -2,6 +2,7 @@ Package {
     name: "engine_platform"
     caps: []
     deps: [
+        Dep { name: "engine_audio" }
         Dep { name: "engine_core" }
         Dep { name: "engine_render" }
         Dep { name: "math", source: .Blood }

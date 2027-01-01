@@ -115,6 +115,19 @@ pub layer Desktop(title: std.ffi.CStr, size: engine_render.Size): engine_render.
         Gl.draw_arrays(TRIANGLES, 0, 3)
         Gl.depth_func(LESS)
     }
+    fn draw_overlay(mesh: engine_render.Mesh, shader: engine_render.Shader, picture: engine_render.Texture, params: engine_render.ObjectParams) {
+        Gl.buffer_write_object(common.object, 0, OBJECT_BYTES, params)
+        Gl.disable(DEPTH_TEST)
+        Gl.enable(BLEND)
+        Gl.blend_func(ONE, ONE_MINUS_SRC_ALPHA)
+        Gl.front_face(COUNTER_CLOCKWISE)
+        Gl.use_program(shader.raw)
+        Gl.bind_texture_unit(0, picture.raw)
+        Gl.bind_vertex_array(mesh.raw.object)
+        Gl.draw_elements(TRIANGLES, mesh.raw.index_count.to_i32(), UNSIGNED_INT, mesh.raw.index_offset)
+        Gl.disable(BLEND)
+        Gl.enable(DEPTH_TEST)
+    }
     fn draw_particles(shader: engine_render.Shader, params: engine_render.ParticleParams) {
         Gl.buffer_write_particles(common.particles, 0, PARTICLE_BYTES, params)
         Gl.enable(BLEND)

@@ -196,6 +196,8 @@ priv fn draw_view(a: Assets, w: engine_ecs.World, mut scene: engine_core.Scene, 
         mirror: if last is .Some(_) { view.mirror } else { 0.0 }
         last_view_proj: last ?? math.Mat4.IDENTITY
         time: (scene.now_ns % HOUR_NS).to_f32() * 1.0e-9
+        picture: (scene.picture % 1024).to_f32()
+        remembers: if last is .Some(_) { 1.0 } else { 0.0 }
     })
     Renderer.set_lamps(list_lamps(scene.find_lamps(w, view)))
     draw_within(a, w, mut scene, engine_math.Frustum.from_view_proj_no(view.view_proj), .None)
@@ -293,6 +295,15 @@ pub fn Assets.draw_particles(a: Assets, w: engine_ecs.World, scene: engine_core.
             opacity: p.opacity
         })
     }
+}
+
+/// Shows `words` over the current pass, which is `aspect` wide for its height. `mesh` is theirs, as
+/// `Stage` makes it, `font` the picture of the letters, and `h` is `overlay.vert` with `overlay.frag`.
+pub fn Assets.draw_words(mut a: Assets, words: Words, h: ShaderHandle, mesh: engine_ecs.MeshHandle, font: TextureHandle, aspect: f32) needs { Renderer } fails { RenderError } {
+    let at = mesh.index.to_u64()
+    Renderer.update_mesh(a.meshes.view_linear()[at], words.vertices)?
+    let none = math.Vec3.ZERO
+    Renderer.draw_overlay(a.meshes.view_linear()[at], a.shaders.view_linear()[h.index], a.textures.view_linear()[font.index], ObjectParams { model: screen_measure(aspect), tint: none, metallic: 0.0, emissive: none, roughness: 0.0 })
 }
 
 /// Makes the smaller copies of `target`'s picture that bloom needs: `shader` is `fullscreen.vert` with

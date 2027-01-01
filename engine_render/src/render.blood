@@ -156,7 +156,11 @@ pub struct FrameParams {
     pub last_view_proj: math.Mat4 = math.Mat4.IDENTITY
     /// In seconds. It starts again every hour, before 32 bits get too coarse for it.
     pub time: f32 = 0.0
-    pub pad: [f32; 3] = [0.0; 3]
+    /// How many pictures there were before this one. It starts again at 1024.
+    pub picture: f32 = 0.0
+    /// 1 if the last picture is there for shaders to look at, as `last_view_proj` saw it.
+    pub remembers: f32 = 0.0
+    pub pad: f32 = 0.0
 }
 
 /// What differs between objects. The layout is the `Object` uniform block's (std140).
@@ -304,6 +308,9 @@ pub service Renderer {
     /// Runs `shader` once for every pixel of the pass that nothing has been drawn to, if its vertex
     /// stage puts it at the far plane.
     fn draw_background(shader: Shader);
+    /// Draws `mesh` over everything in the pass and mixes it in: what `shader` makes is already times the
+    /// share it hides. Nothing is in front of it. `picture` is texture unit 0. For words on the screen.
+    fn draw_overlay(mesh: Mesh, shader: Shader, picture: Texture, params: ObjectParams);
     /// Runs `shader` for three vertices per particle and mixes what it makes, which is already times the
     /// share it hides, into the pass. Things in front hide particles, but particles never hide what is
     /// drawn later, so draw them last.

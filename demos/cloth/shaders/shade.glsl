@@ -54,4 +54,4 @@ vec3 lit(Surface s, vec3 flat_normal) {
     return color;
 }
 
-void finish(vec3 color) { out_color = vec4(min(fogged(color, v_world - frame.eye), vec3(60000.0)), 1.0); }
+void finish(vec3 color) { out_color = vec4(min(fogged(color, v_world - frame.eye), vec3(60000.0)), open_kept); }

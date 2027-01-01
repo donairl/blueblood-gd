@@ -66,6 +66,8 @@ pub fn PlacedLamp.view_proj(l: PlacedLamp, i: u32, side: u32) -> math.Mat4 {
 /// every frame.
 pub struct Scene {
     /// What time it is for shaders that move things by themselves, such as water and leaves.
+    /// How many pictures were drawn before this one.
+    pub picture: u64 = 0
     pub now_ns: u64 = 0
     /// By place in `World.motions`.
     priv worlds: Vec<math.Transform>

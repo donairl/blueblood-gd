@@ -1,0 +1,200 @@
+namespace engine_audio
+
+/// The loudest that `frames` get.
+priv fn peak(frames: [f32]) -> f32 {
+    let most = 0.0f32
+    for x in frames { most = std.f32.max(most, x.abs()) }
+    most
+}
+
+/// How often `frames` go from below to above nothing: the waves in them.
+priv fn waves(frames: [f32], step: u64) -> u64 {
+    let (count, i) = (0u64, step)
+    while i < frames.len() {
+        if frames[i - step] < 0.0 && frames[i] >= 0.0 { count += 1 }
+        i += step
+    }
+    count
+}
+
+/// A WAV file with these samples of 16 bits.
+priv fn wav16(samples: [i32], channels: u64, rate: u64) -> Vec<u8> {
+    let out: Vec<u8> = b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00".to_vec()
+    for (n, many) in [(channels, 2u64), (rate, 4u64), (rate * channels * 2, 4u64), (channels * 2, 2u64), (16u64, 2u64)] {
+        for k in 0..many { out.push((n >> (k * 8) & 0xff).to_u8()) }
+    }
+    out.append_move(b"data".to_vec())
+    for k in 0..4u64 { out.push((samples.len() * 2 >> (k * 8) & 0xff).to_u8()) }
+    for s in samples {
+        let bits = (if s < 0 { s + 65536 } else { s }).to_u64()
+        out.push((bits & 0xff).to_u8())
+        out.push((bits >> 8).to_u8())
+    }
+    out
+}
+
+/// Whether these bytes are turned down as no WAV file.
+priv fn refused(bytes: [u8]) -> bool {
+    try {
+        let _ = Sound.from_wav(bytes)?
+        false
+    } catch {
+        AudioError.NotWav { .. } => true
+    }
+}
+
+test "a tone has its pitch and its length, and begins and ends without a click" {
+    for wave in [Wave.Sine, Wave.Triangle, Wave.Square, Wave.Saw] {
+        let s = tone(wave, Pitch(440.0), Span(0.5))
+        assert s.frames() == 24000 && !s.stereo && (s.seconds() - 0.5).abs() < 0.0001
+        let count = waves(s.samples, 1)
+        assert count >= 219 && count <= 221
+        assert peak(s.samples) > 0.95 && peak(s.samples) <= 1.0
+        assert s.samples[0].abs() < 0.01 && s.samples[23999].abs() < 0.01
+    }
+}
+
+test "noise is the same for the same seed, and duller with its high pitches gone" {
+    let (a, b, c) = (noise(Span(0.1), 7), noise(Span(0.1), 7), noise(Span(0.1), 8))
+    assert a.samples == b.samples && a.samples != c.samples
+    let sharp = waves(a.samples, 1)
+    a.dull(Pitch(400.0))
+    assert waves(a.samples, 1) * 4 < sharp && peak(a.samples) > 0.01
+}
+
+test "what is struck dies away by half in the time it is given" {
+    let s = tone(.Square, Pitch(100.0), Span(1.0))
+    s.ring_out(Span(0.25))
+    assert (s.samples[12100].abs() - 0.5).abs() < 0.03 && (s.samples[24100].abs() - 0.25).abs() < 0.02
+}
+
+test "a WAV file is read at any rate, and written as it was read" {
+    // A second of four waves in stereo at half the rate: the right is the left turned over.
+    let samples: Vec<i32> = []
+    for i in 0..24000u64 {
+        let x = (std.f32.sin(i.to_f32() / 24000.0 * 4.0 * std.f32.TAU) * 20000.0).to_i32()
+        samples.push(x)
+        samples.push(-x)
+    }
+    let s = Sound.from_wav(wav16(samples, 2, 24000))?
+    assert s.stereo && s.frames() == 48000
+    assert (peak(s.samples) - 20000.0 / 32768.0).abs() < 0.001
+    for i in [100u64, 7000u64, 30001u64] { assert s.samples[i * 2] == -s.samples[i * 2 + 1] }
+    let again = Sound.from_wav(s.to_wav())?
+    assert again.stereo && again.frames() == 48000
+    for i in [1u64, 5000u64, 95999u64] { assert (again.samples[i] - s.samples[i]).abs() < 0.0001 }
+    let mono = Sound.from_wav(wav16([0, 16384, -32768, 16384], 1, 48000))?
+    assert !mono.stereo && mono.samples == [0.0f32, 0.5, -1.0, 0.5].to_vec()
+}
+
+test "what is no WAV file says why, and does not trap" {
+    assert refused(b"OggS and so on")
+    let good = wav16([1, 2, 3, 4], 1, 48000)
+    for cut in 0..good.len() { assert refused(good[0..cut]) }
+    let packed = good.clone()
+    packed[20] = 85
+    assert refused(packed)
+}
+
+test "a sound plays once at its volume, on its side, and then it is over" {
+    let m = Mixer.new()
+    let beep = m.add(tone(.Sine, Pitch(1000.0), Span(0.01)))
+    let v = m.play(beep, Playing { volume: 0.5, pan: 1.0 })
+    assert m.is_playing(v) && m.playing() == 1
+    let out = m.mix(480)
+    let (left, right): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..480u64 {
+        left.push(out[i * 2])
+        right.push(out[i * 2 + 1])
+    }
+    assert peak(left) == 0.0 && (peak(right) - 0.5).abs() < 0.02
+    assert m.is_playing(v)
+    let _ = m.mix(10)
+    assert !m.is_playing(v) && m.playing() == 0 && peak(m.mix(100)) == 0.0
+}
+
+test "a sound that loops goes on until it is stopped, and stops without a click" {
+    let m = Mixer.new()
+    let hum = m.add(tone(.Square, Pitch(100.0), Span(0.05)))
+    let v = m.play(hum, Playing { volume: 0.4, loops: true })
+    for _ in 0..10u32 { assert peak(m.mix(4800)) > 0.39 }
+    // On into the middle of the sound, where it is loud.
+    let _ = m.mix(600)
+    m.stop(v)
+    assert !m.is_playing(v)
+    let last = m.mix(480)
+    // It falls away over the whole of what is mixed next, and is gone after that.
+    assert peak(last[0..40]) > 0.3 && peak(last[900..960]) < 0.05
+    assert m.playing() == 0
+}
+
+test "twice as fast is twice as high and half as long" {
+    let m = Mixer.new()
+    let note = m.add(tone(.Sine, Pitch(500.0), Span(0.1)))
+    let _ = m.play(note, Playing { speed: 2.0 })
+    let out = m.mix(4800)
+    let count = waves(out, 2)
+    assert count >= 49 && count <= 51
+    assert peak(out[0..4700]) > 0.6 && peak(out[4810..9600]) == 0.0
+}
+
+test "a sound in the world is softer further away, and in the speaker on its side" {
+    let m = Mixer.new()
+    let hum = m.add(tone(.Square, Pitch(200.0), Span(1.0)))
+    m.hear_from(math.Vec3.new(0.0, 0.0, 0.0), math.Quat.IDENTITY)
+    let v = m.play_at(hum, math.Vec3.new(0.0, 0.0, -1.0), Playing { volume: 0.5 })
+    let near = m.mix(4800)
+    assert (near[9000].abs() - 0.5).abs() < 0.01 && near[9000] == near[9001]
+    m.move_to(v, math.Vec3.new(8.0, 0.0, 0.0))
+    let _ = m.mix(4800)
+    let far = m.mix(4800)
+    // Four times as far as where it is as loud as it is, and to the right.
+    assert (far[9001].abs() - 0.125).abs() < 0.005 && far[9000].abs() < 0.03 && far[9000].abs() > 0.01
+    // Turned round, it is to the left.
+    m.hear_from(math.Vec3.ZERO, math.Quat.from_rotation_y(std.f32.PI))
+    let _ = m.mix(4800)
+    let turned = m.mix(4800)
+    assert (turned[9000].abs() - 0.125).abs() < 0.005 && turned[9001].abs() < 0.03
+}
+
+test "many loud sounds together stay within what the speakers can play" {
+    let m = Mixer.new()
+    let loud = m.add(tone(.Square, Pitch(300.0), Span(0.2)))
+    for _ in 0..40u32 { let _ = m.play(loud, Playing {}) }
+    assert m.playing() == MOST_VOICES
+    let out = m.mix(4800)
+    assert peak(out) > 0.9 && peak(out) <= 1.0
+    // A quiet one is not touched.
+    let quiet = Mixer.new()
+    let _ = quiet.play(quiet.add(tone(.Sine, Pitch(300.0), Span(0.2))), Playing { volume: 0.6 })
+    assert (peak(quiet.mix(4800)) - 0.6).abs() < 0.001
+}
+
+test "the speakers are kept a little ahead, and no further" {
+    provide { Speaker.Recorder } {
+        let m = Mixer.new()
+        let _ = m.play(m.add(tone(.Sine, Pitch(440.0), Span(1.0))), Playing {})
+        m.pump()
+        m.pump()
+        let heard = Heard.heard()
+        assert heard.len() == LEAD * 4 && waves(heard, 2) >= 60
+    }
+}
+
+test "a sound that is to begin later is silent until then" {
+    let m = Mixer.new()
+    let _ = m.play(m.add(tone(.Square, Pitch(1000.0), Span(0.5))), Playing { after: 0.01 })
+    // 480 frames of waiting, over two calls.
+    assert peak(m.mix(300)) == 0.0
+    let out = m.mix(1000)
+    assert peak(out[0..360]) == 0.0 && peak(out[360..2000]) > 0.8
+}
+
+test "when too many play, music that loops is kept" {
+    let m = Mixer.new()
+    let music = m.play(m.add(tone(.Sine, Pitch(200.0), Span(1.0))), Playing { loops: true })
+    let beep = m.add(tone(.Sine, Pitch(900.0), Span(1.0)))
+    let first = m.play(beep, Playing {})
+    for _ in 0..MOST_VOICES { let _ = m.play(beep, Playing {}) }
+    assert m.playing() == MOST_VOICES && m.is_playing(music) && !m.is_playing(first)
+}

@@ -1,21 +1,23 @@
 namespace marbles
 
-priv const USAGE: str = "usage: marbles [--shot FILE.png]   (run from the workspace root)"
+priv const USAGE: str = "usage: marbles [--shot FILE.png | --hear FILE.wav]   (run from the workspace root)"
 
-/// Opens the demo window, or with `--shot FILE` renders one frame to a PNG file.
+/// Opens the demo window, or with `--shot FILE` renders one frame to a PNG file, or with `--hear FILE` writes
+/// what the first seconds sound like to a WAV file.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let shot = args.len() == 2 && args[0] == "--shot"
-        if args.len() != 0 && !shot {
+        let hear = args.len() == 2 && args[0] == "--hear"
+        if args.len() != 0 && !shot && !hear {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
         try {
             let size = engine_render.Size { width: 1280, height: 720 }
-            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"Marbles on stairs: click to look around and throw, WASD to move, Esc to leave", size) } {
+            provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(c"Marbles on stairs", size), engine_platform.Speakers } {
                 try {
-                    run(if shot { .Some(args[1].clone()) } else { .None })?
+                    run(if shot { .Some(args[1].clone()) } else { .None }, if hear { .Some(args[1].clone()) } else { .None })?
                     0
                 } catch {
                     engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle => report("the scene could not be built")

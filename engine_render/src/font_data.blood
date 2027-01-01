@@ -1,0 +1,26 @@
+// Made by fonts/make.py together with fonts/sans.png. Do not change one without the other.
+namespace engine_render
+
+/// The font's picture: its cells' side, the size its letters were drawn at, and how many pixels the
+/// distance in it reaches, all in its pixels.
+priv const FONT_CELL: f32 = 48.0
+priv const FONT_EM: f32 = 32.0
+priv const FONT_REACH: f32 = 6.0
+/// Where a letter begins in its cell, and the line it stands on.
+priv const FONT_LEFT: f32 = 8.0
+priv const FONT_BASE: f32 = 36.0
+priv const FONT_COLUMNS: u64 = 16
+priv const FONT_ROWS: u64 = 6
+priv const FONT_FIRST: u8 = 32
+
+/// How far each letter moves on to the next, as a share of the size, from the space to the tilde.
+priv const FONT_WIDTHS: [f32; 95] = [
+    0.2600, 0.2730, 0.4290, 0.6460, 0.5720, 0.8520, 0.7370, 0.2370, 0.3120, 0.3120, 0.5480, 0.5720
+    0.2730, 0.3210, 0.2720, 0.3850, 0.5720, 0.5720, 0.5720, 0.5720, 0.5720, 0.5720, 0.5720, 0.5720
+    0.5720, 0.5720, 0.2720, 0.2730, 0.5720, 0.5720, 0.5720, 0.4470, 0.8990, 0.6550, 0.6540, 0.6350
+    0.7310, 0.5570, 0.5280, 0.7270, 0.7480, 0.3540, 0.2900, 0.6320, 0.5340, 0.9180, 0.7760, 0.7840
+    0.6100, 0.7840, 0.6320, 0.5500, 0.5620, 0.7380, 0.6150, 0.9410, 0.6110, 0.5840, 0.5740, 0.3300
+    0.3850, 0.3300, 0.5720, 0.4340, 0.3060, 0.5720, 0.6200, 0.4910, 0.6200, 0.5740, 0.3570, 0.6200
+    0.6270, 0.2700, 0.2700, 0.5590, 0.2700, 0.9470, 0.6270, 0.6110, 0.6200, 0.6200, 0.4230, 0.4860
+    0.3830, 0.6270, 0.5270, 0.8070, 0.5430, 0.5280, 0.4770, 0.3840, 0.5510, 0.3840, 0.5720
+]

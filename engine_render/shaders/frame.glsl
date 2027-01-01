@@ -16,4 +16,6 @@ layout(std140, binding = 0) uniform Frame {
     float mirror; // how far away surfaces look for things in view to reflect, or 0
     mat4 last_view_proj; // what `view_proj` was in the last picture
     float time; // in seconds, from 0 to 3600
+    float picture; // how many pictures there were before this one, from 0 to 1023
+    float remembers; // 1 if the last picture is there to look at, with last_view_proj
 } frame;

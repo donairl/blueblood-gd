@@ -1,0 +1,75 @@
+/// What is heard: glass on stone and on glass, splashes, a marble thrown, and the sea.
+namespace marbles
+
+priv struct Sounds {
+    mixer: engine_audio.Mixer
+    clink: engine_audio.SoundHandle
+    splash: engine_audio.SoundHandle
+    whoosh: engine_audio.SoundHandle
+}
+
+/// Softer hits than this, in metres per second, are not heard: marbles that roll touch things all the time.
+priv const SOFTEST: f32 = 0.45
+/// Most clinks that begin in one step, the hardest first.
+priv const CLINKS: u64 = 3
+
+priv fn pitch(hertz: f32) -> engine_audio.Pitch { engine_audio.Pitch(hertz) }
+
+priv fn span(seconds: f32) -> engine_audio.Span { engine_audio.Span(seconds) }
+
+/// All of them are made here, from waves and noise.
+priv fn new_sounds() -> Sounds {
+    let mixer = engine_audio.Mixer.new()
+    // Glass rings high and short, with a tick at the very beginning.
+    let clink = engine_audio.tone(.Sine, pitch(3150.0), span(0.09))
+    clink.add(engine_audio.tone(.Sine, pitch(5420.0), span(0.09)), 0.45)
+    clink.add(engine_audio.tone(.Sine, pitch(8200.0), span(0.09)), 0.2)
+    clink.ring_out(span(0.014))
+    let tick = engine_audio.noise(span(0.006), 3)
+    clink.add(tick, 0.5)
+    clink.turn_up(0.55)
+    let splash = engine_audio.noise(span(0.7), 11)
+    splash.dull(pitch(2400.0))
+    splash.ring_out(span(0.10))
+    splash.turn_up(2.2)
+    let whoosh = engine_audio.noise(span(0.22), 5)
+    whoosh.dull(pitch(900.0))
+    whoosh.ring_out(span(0.07))
+    whoosh.turn_up(2.5)
+    // The sea: a low hiss that swells and goes, again and again.
+    let sea = engine_audio.noise(span(5.0), 23)
+    sea.dull(pitch(420.0))
+    let frames = sea.samples.len()
+    for i in 0..frames { sea.samples[i] *= 0.55 - 0.45 * std.f32.cos(i.to_f32() / frames.to_f32() * std.f32.TAU) }
+    let waves = mixer.add(move sea)
+    let _ = mixer.play(waves, engine_audio.Playing { volume: 0.5, loops: true })
+    let (clink, splash, whoosh) = (mixer.add(move clink), mixer.add(move splash), mixer.add(move whoosh))
+    Sounds { mixer, clink, splash, whoosh }
+}
+
+/// How loud a hit at `speed` is, from 0 to 1.
+priv fn loudness(speed: f32) -> f32 { std.f32.clamp((speed - SOFTEST) / 6.0, 0.0, 1.0).sqrt() }
+
+/// Lets the hardest of this step's `hits` be heard: each is where it was, how hard, and how large the marble is.
+/// `step` is which step it is.
+priv fn clink_all(mut s: Sounds, mut hits: Vec<(math.Vec3, f32, f32)>, step: u64) {
+    for k in 0..CLINKS {
+        let (best, hardest) = (0u64, 0.0f32)
+        for i in 0..hits.len() {
+            let (_, speed, _) = hits[i]
+            if speed > hardest {
+                best = i
+                hardest = speed
+            }
+        }
+        if hardest < SOFTEST { return }
+        let (place, speed, radius) = hits[best]
+        hits[best] = (place, 0.0, radius)
+        // Small marbles ring higher.
+        let _ = s.mixer.play_at(s.clink, place, engine_audio.Playing {
+            volume: loudness(speed), speed: std.f32.clamp(0.11 / radius, 0.6, 1.5) * (0.94 + 0.12 * chance(step * 8 + k))
+            // Any time within the step, or the steps themselves are heard as a hum.
+            after: chance(step * 8 + k + 4) / STEPS_PER_SECOND.to_f32()
+        })
+    }
+}

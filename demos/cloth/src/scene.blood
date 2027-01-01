@@ -195,8 +195,7 @@ pub fn run(shot: Option<str>) needs { engine_render.Renderer, engine_core.Input,
     let seconds = game.step_ns().to_f32() * 1.0e-9
     if shot is .Some(path) {
         for _ in 0..SHOT_STEPS { g.step(engine_core.Controls.after([]), seconds)? }
-        // More than once for the reflections, which show the picture before.
-        for _ in 0..3u32 { let _ = g.draw(mut stage, g.ticks * game.step_ns(), 1.0)? }
+        for _ in 0..engine_render.SETTLED { let _ = g.draw(mut stage, g.ticks * game.step_ns(), 1.0)? }
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }

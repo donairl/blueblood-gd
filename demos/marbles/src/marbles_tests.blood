@@ -8,6 +8,8 @@ priv fn write_files() needs { std.sys.Fs } fails { std.sys.IoError, image.Error 
     for name in TEXTURES { std.sys.Fs.write("demos/marbles/textures/$name.png", pixel)? }
     std.sys.Fs.write(GLASS_FRAG, b"glsl")?
     std.sys.Fs.make_dir_all("engine_render/shaders")?
+    std.sys.Fs.make_dir_all("engine_render/fonts")?
+    std.sys.Fs.write(engine_render.FONT, pixel)?
     for name in engine_render.SHADER_FILES { std.sys.Fs.write("${engine_render.SHADERS}/$name", b"glsl")? }
 }
 
@@ -80,16 +82,16 @@ test "the oldest marble makes room for a new one" {
     }
 }
 
-/// Seven meshes, seven shaders, two plain textures and nine from files, the sun's, the lamps' and the
+/// Eight meshes, eight shaders, two plain textures and ten from files, the sun's, the lamps' and the
 /// camera's depth maps, the sky's reflections and table, and the target.
-priv const RESOURCES: u64 = 31
+priv const RESOURCES: u64 = 34
 
 test "frames draw everything and free it, whatever fails to load" {
     for fail_at in 0..=RESOURCES {
-        provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(2), engine_render.Renderer.Headless(SMALL, fail_at) } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.QuitAfter(2), engine_audio.Speaker.Silent, engine_render.Renderer.Headless(SMALL, fail_at) } {
             write_files()?
             std.sys.Clock.Test.set_step(std.time.millis(16))
-            let failed = try { run(.None)?; false } catch { engine_render.RenderError.OutOfMemory => true, _ => ? }
+            let failed = try { run(.None, .None)?; false } catch { engine_render.RenderError.OutOfMemory => true, _ => ? }
             let s = engine_render.HeadlessStats.stats()
             assert failed == (fail_at < RESOURCES) && s.created == fail_at && s.live == 0
             if !failed { assert s.presents == 2 && s.draws >= 20 }

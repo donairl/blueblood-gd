@@ -57,5 +57,5 @@ void main() {
     }
     color = fogged(color, v_world - frame.eye);
     // The picture cannot hold more than 65504, and bloom would spread an overflow all over it.
-    out_color = vec4(min(color, vec3(60000.0)), 1.0);
+    out_color = vec4(min(color, vec3(60000.0)), open_kept);
 }

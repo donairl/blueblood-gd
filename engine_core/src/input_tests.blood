@@ -145,3 +145,42 @@ test "a new button replaces the old ones, but never takes another action's or Es
     c.begin_step()
     assert k.held(c, .Left) && k.action_of(Button.A) is .None
 }
+
+priv fn tilt(axis: Axis, to: f32) -> InputEvent { InputEvent.Tilted { axis, to } }
+
+priv fn pull(to: f32) -> InputEvent { tilt(.RightTrigger, to) }
+
+/// Which way a player with W, A, S and D goes after `events`.
+priv fn way(events: [InputEvent]) -> math.Vec2 {
+    let keys = Bindings { all: [Binding { action: 0u8, button: Button.A }, Binding { action: 1u8, button: Button.D }, Binding { action: 2u8, button: Button.S }, Binding { action: 3u8, button: Button.W }].to_vec() }
+    keys.way(Controls.after(events), 0u8, 1u8, 2u8, 3u8, .Left)
+}
+
+test "a stick has a dead middle, is never longer than 1, and up is ahead" {
+    assert Controls.after([tilt(.LeftX, 0.1), tilt(.LeftY, -0.1)]).stick(.Left) == math.Vec2 {}
+    let c = Controls.after([tilt(.LeftX, 1.0), tilt(.LeftY, -1.0), tilt(.RightY, 0.59)])
+    let left = c.stick(.Left)
+    assert (left.length() - 1.0).abs() < 0.001 && left.x > 0.7 && left.y > 0.7
+    // Half of what is left of its way after the dead middle, towards the player.
+    assert (c.stick(.Right).y + 0.5).abs() < 0.001 && c.stick(.Right).x == 0.0
+}
+
+test "a trigger is a button that goes down past half way, once" {
+    let c = Controls {}
+    let _ = take_events(mut c, [pull(0.3), pull(0.7), pull(0.9)])
+    c.begin_step()
+    assert c.pressed(Button.PAD_RIGHT_TRIGGER) && (c.trigger(.Right) - 0.9).abs() < 0.001 && c.trigger(.Left) == 0.0
+    c.begin_step()
+    assert c.held(Button.PAD_RIGHT_TRIGGER) && !c.pressed(Button.PAD_RIGHT_TRIGGER)
+    let _ = take_events(mut c, [pull(0.2)])
+    c.begin_step()
+    assert c.released(Button.PAD_RIGHT_TRIGGER) && !c.held(Button.PAD_RIGHT_TRIGGER)
+}
+
+test "the way to go is the keys and the stick together, and no faster along a diagonal" {
+    assert way([]) == math.Vec2 {}
+    assert way([.Down { button: Button.W }]) == math.Vec2.new(0.0, 1.0)
+    let both = way([.Down { button: Button.W }, .Down { button: Button.D }])
+    assert (both.length() - 1.0).abs() < 0.001 && both.x == both.y
+    assert way([.Tilted { axis: .LeftX, to: -1.0 }]).x == -1.0
+}

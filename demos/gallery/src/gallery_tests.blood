@@ -2,9 +2,9 @@ namespace gallery
 
 priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
 
-/// Two meshes, six shaders, seven textures, the sun's, the lamps' and the camera's depth maps,
+/// Two meshes, seven shaders, seven textures, the sun's, the lamps' and the camera's depth maps,
 /// the sky's reflections and table, and the target.
-priv const RESOURCES: u64 = 21
+priv const RESOURCES: u64 = 22
 
 /// Everything but the crate behind the camera.
 priv const IN_VIEW: u64 = 9

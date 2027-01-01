@@ -1,0 +1,7 @@
+Package {
+    name: "engine_audio"
+    caps: []
+    deps: [
+        Dep { name: "math", source: .Blood }
+    ]
+}

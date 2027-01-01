@@ -1,0 +1,195 @@
+/// Plays many sounds at once into two speakers.
+namespace engine_audio
+
+/// How a sound is played.
+@derive(Copy)
+pub struct Playing {
+    /// 1 is as loud as the sound is.
+    pub volume: f32 = 1.0
+    /// From -1, all in the left speaker, to 1, all in the right. A sound with a place in the world has its
+    /// own.
+    pub pan: f32 = 0.0
+    /// How fast: 2 is twice as fast and as high, 0.5 half.
+    pub speed: f32 = 1.0
+    /// Whether it starts again at its end, until it is stopped.
+    pub loops: bool = false
+    /// How many seconds from now it begins. Sounds that a game starts in its steps all begin together, so
+    /// many a second make a hum of their own: a different small wait for each takes that away.
+    pub after: f32 = 0.0
+}
+
+/// A sound that a `Mixer` keeps.
+@derive(Copy, Eq, Show)
+pub struct SoundHandle { priv index: u64 }
+
+/// One playing of a sound. It stays a valid name after the sound has ended, for nothing.
+@derive(Copy, Eq, Show)
+pub struct Voice { priv id: u64 }
+
+/// How many sounds play at a time. One more ends the one that has played longest.
+pub const MOST_VOICES: u64 = 32
+
+/// At this distance and nearer, a sound in the world is as loud as it is. At twice that it is half.
+priv const NEAR: f32 = 2.0
+
+priv struct Channel {
+    id: u64
+    sound: u64
+    /// The frame it is at, and how far on to the next.
+    at: u64
+    between: f32
+    /// Frames until it begins.
+    wait: u64
+    how: Playing
+    place: Option<math.Vec3>
+    /// How loud it last was in each speaker.
+    left: f32 = 0.0
+    right: f32 = 0.0
+    begun: bool = false
+    ends: bool = false
+}
+
+/// Keeps sounds, and plays them together.
+///
+///     let click = mixer.add(engine_audio.tone(.Sine, 880.0, 0.1))
+///     let _ = mixer.play(click, engine_audio.Playing {})
+///     mixer.pump()                       // once in every frame
+pub struct Mixer {
+    /// How loud everything is.
+    pub volume: f32 = 1.0
+    priv sounds: Vec<Sound> = []
+    priv channels: Vec<Channel> = []
+    priv made: u64 = 0
+    /// Where the listener is, and which way is to their right.
+    priv ears: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    priv right: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+}
+
+pub fn Mixer.new() -> Mixer { Mixer {} }
+
+pub fn Mixer.add(mut m: Mixer, move sound: Sound) -> SoundHandle {
+    m.sounds.push(move sound)
+    SoundHandle { index: m.sounds.len() - 1 }
+}
+
+/// Starts `sound`, which is heard from the next `pump` or `mix` on.
+pub fn Mixer.play(mut m: Mixer, sound: SoundHandle, how: Playing) -> Voice { m.start(sound, how, .None) }
+
+/// Starts `sound` at a place in the world: softer the further it is from the listener, and in the
+/// speaker on its side. See `hear_from`.
+pub fn Mixer.play_at(mut m: Mixer, sound: SoundHandle, place: math.Vec3, how: Playing) -> Voice { m.start(sound, how, .Some(place)) }
+
+priv fn Mixer.start(mut m: Mixer, sound: SoundHandle, how: Playing, place: Option<math.Vec3>) -> Voice {
+    // What has played longest makes room, but not what loops, such as music, while anything else is there.
+    // ponytail: it goes at once, which can click. Fade it out if that is ever heard.
+    if m.channels.len() >= MOST_VOICES {
+        let oldest = 0u64
+        for i in 0..m.channels.len() { if !m.channels[i].how.loops { oldest = i; break } }
+        let _ = m.channels.remove(oldest) ?? Channel { id: 0, sound: 0, at: 0, between: 0.0, wait: 0, how, place: .None }
+    }
+    m.made += 1
+    let wait = (std.f32.clamp(how.after, 0.0, 60.0) * RATE.to_f32()).to_u64()
+    m.channels.push(Channel { id: m.made, sound: sound.index, at: 0, between: 0.0, wait, how, place })
+    Voice { id: m.made }
+}
+
+/// Where the listener is and how they are turned: usually as the camera.
+pub fn Mixer.hear_from(mut m: Mixer, place: math.Vec3, turn: math.Quat) {
+    m.ears = place
+    m.right = turn.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0))
+}
+
+priv fn Mixer.find(m: Mixer, v: Voice) -> Option<u64> {
+    for i in 0..m.channels.len() { if m.channels[i].id == v.id { return .Some(i) } }
+    .None
+}
+
+/// Whether it has not ended yet.
+pub fn Mixer.is_playing(m: Mixer, v: Voice) -> bool { m.find(v) is .Some(i) && !m.channels[i].ends }
+
+/// How many sounds are playing.
+pub fn Mixer.playing(m: Mixer) -> u64 { m.channels.len() }
+
+/// Ends a sound, quickly but without a click.
+pub fn Mixer.stop(mut m: Mixer, v: Voice) { if m.find(v) is .Some(i) { m.channels[i].ends = true } }
+
+pub fn Mixer.stop_all(mut m: Mixer) { for i in 0..m.channels.len() { m.channels[i].ends = true } }
+
+/// Changes how a sound is played while it plays: louder, higher, to the other side.
+pub fn Mixer.change(mut m: Mixer, v: Voice, how: Playing) { if m.find(v) is .Some(i) { m.channels[i].how = how } }
+
+/// Moves a sound that `play_at` started.
+pub fn Mixer.move_to(mut m: Mixer, v: Voice, place: math.Vec3) { if m.find(v) is .Some(i) { m.channels[i].place = .Some(place) } }
+
+/// How loud a channel is to be in the left and the right speaker.
+priv fn Mixer.levels(m: Mixer, c: Channel) -> (f32, f32) {
+    if c.ends { return (0.0, 0.0) }
+    let (volume, pan) = (c.how.volume * m.volume, c.how.pan)
+    if c.place is .Some(place) {
+        let away = place.sub(m.ears)
+        let far = away.length()
+        volume *= NEAR / std.f32.max(far, NEAR)
+        // Not all the way to one side: nobody hears with one ear only.
+        pan = if far > 0.001 { 0.8 * away.dot(m.right) / far } else { 0.0 }
+    }
+    let side = std.f32.clamp(pan, -1.0, 1.0)
+    (volume * std.f32.min(1.0 - side, 1.0), volume * std.f32.min(1.0 + side, 1.0))
+}
+
+/// Keeps what is louder than the speakers can be from crackling: quiet sound stays as it is, and the
+/// loudest is pressed together.
+priv fn tamed(x: f32) -> f32 {
+    let loud = x.abs()
+    if loud <= 0.7 { return x }
+    let over = (loud - 0.7) / 0.3
+    (0.7 + 0.3 * over / (1.0 + over)) * x.signum()
+}
+
+/// The next `frames` of everything that plays, left then right for each.
+pub fn Mixer.mix(mut m: Mixer, frames: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
+    if frames == 0 { return out }
+    let live: Vec<Channel> = []
+    for old in std.mem.take(mut m.channels) {
+        let c = old
+        let (left, right) = m.levels(c)
+        // A sound begins as loud as it is, and changes over the whole of these frames.
+        if !c.begun {
+            c.left = left
+            c.right = right
+            c.begun = true
+        }
+        let sound: view Sound = m.sounds[c.sound]
+        let (has, wide) = (sound.frames(), if sound.stereo { 2u64 } else { 1u64 })
+        let speed = std.f32.clamp(c.how.speed, 0.01, 64.0)
+        let over = false
+        let late = std.num.min(c.wait, frames)
+        c.wait -= late
+        for i in late..frames {
+            if c.at >= has {
+                if !c.how.loops || has == 0 { over = true; break }
+                c.at %= has
+            }
+            let next = if c.at + 1 < has { c.at + 1 } else if c.how.loops { 0 } else { c.at }
+            let share = (i.to_f32() + 1.0) / frames.to_f32()
+            let (l, r) = (c.left + (left - c.left) * share, c.right + (right - c.right) * share)
+            let a = sound.samples[c.at * wide]
+            let first = a + (sound.samples[next * wide] - a) * c.between
+            let second = if wide == 2 {
+                let b = sound.samples[c.at * 2 + 1]
+                b + (sound.samples[next * 2 + 1] - b) * c.between
+            } else { first }
+            out[i * 2] += first * l
+            out[i * 2 + 1] += second * r
+            let on = c.between + speed
+            c.at += on.to_u64()
+            c.between = on.fract()
+        }
+        c.left = left
+        c.right = right
+        if !over && !c.ends { live.push(c) }
+    }
+    m.channels = move live
+    for i in 0..out.len() { out[i] = tamed(out[i]) }
+    out
+}

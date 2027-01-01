@@ -11,6 +11,8 @@ pub struct Stats {
     pub shrinks: u64 = 0
     pub backgrounds: u64 = 0
     pub clouds: u64 = 0
+    /// How often words were drawn on the screen.
+    pub overlays: u64 = 0
     /// How often the picture before was given to shaders.
     pub lasts: u64 = 0
     pub shadow_passes: u64 = 0
@@ -170,6 +172,7 @@ pub layer Renderer.Headless(size: Size, fail_at: u64): Renderer, HeadlessStats {
             })
         }
     }
+    fn draw_overlay(mesh: Mesh, shader: Shader, picture: Texture, params: ObjectParams) { st.with_mutex { mut h => h.stats.overlays += 1 } }
     fn shrink(target: Target, shader: Shader) { st.with_mutex { mut h => h.stats.shrinks += 1 } }
     fn draw_fullscreen(shader: Shader, source: Target) { st.with_mutex { mut h => h.stats.fullscreen += 1 } }
     fn read_rgba() -> Vec<u8> fails { RenderError } {

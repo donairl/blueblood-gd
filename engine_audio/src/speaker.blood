@@ -1,0 +1,48 @@
+/// Where the sound goes.
+namespace engine_audio
+
+/// The speakers of the computer, or something in their place.
+pub service Speaker {
+    /// How many frames it was given that it has not played yet.
+    fn queued() -> u64;
+    /// Plays these after what it has: left then right for each frame, at `RATE`.
+    fn play(frames: [f32]);
+}
+
+/// How many frames the speakers are kept ahead of now: 70 thousandths of a second. Less, and a slow
+/// picture leaves a gap in the sound. More, and sounds come late.
+// ponytail: the game mixes between its pictures. A program that stalls for longer needs a thread of
+// its own for this, which SDL can call.
+pub const LEAD: u64 = 3360
+
+/// Gives the speakers what they need until the next picture. Call it once in every frame.
+pub fn Mixer.pump(mut m: Mixer) needs { Speaker } {
+    let has = Speaker.queued()
+    if has < LEAD { Speaker.play(m.mix(LEAD - has)) }
+}
+
+/// What a `Speaker.Recorder` was given.
+pub service Heard {
+    /// Everything so far, left then right for each frame.
+    fn heard() -> Vec<f32>;
+}
+
+priv fn new_tape() -> std.sync.Shared<std.sync.Mutex<Vec<f32>>> {
+    let empty: Vec<f32> = []
+    std.sync.Shared.new_mutex(move empty)
+}
+
+/// No speakers: it keeps what it is given, for tests and to write to a file. It is always empty, so every
+/// `pump` gives it `LEAD` frames.
+pub layer Speaker.Recorder: Speaker, Heard {
+    let tape: std.sync.Shared<std.sync.Mutex<Vec<f32>>> = new_tape()
+    fn queued() -> u64 { 0 }
+    fn play(frames: [f32]) { tape.with_mutex { mut t => for x in frames { t.push(x) } } }
+    fn heard() -> Vec<f32> { tape.with_mutex { mut t => t.clone() } }
+}
+
+/// No speakers, and nothing is kept.
+pub layer Speaker.Silent: Speaker {
+    fn queued() -> u64 { 0 }
+    fn play(frames: [f32]) {}
+}

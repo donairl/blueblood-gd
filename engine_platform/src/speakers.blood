@@ -1,0 +1,58 @@
+namespace engine_platform
+
+/// `SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK`: whatever the user listens to.
+priv const DEFAULT_SPEAKERS: u32 = 0xffff_ffff
+/// `SDL_AUDIO_F32`, which on this kind of computer is what Blood's `f32` is.
+priv const AUDIO_F32: u32 = 0x8120
+/// Bytes of a frame: two numbers of four.
+priv const SOUND_FRAME_BYTES: u64 = 8
+
+/// Opens the speakers for frames as `engine_audio` makes them. SDL changes them to what the device wants.
+priv fn open_speakers() -> Option<StreamPtr> needs { Sdl } {
+    if !Sdl.init_part(INIT_AUDIO) { return .None }
+    // `SDL_AudioSpec`: format, channels, frames per second.
+    let .Some(stream) = Sdl.open_audio(DEFAULT_SPEAKERS, [AUDIO_F32, 2, engine_audio.RATE], 0, 0) else {
+        Sdl.quit_part(INIT_AUDIO)
+        return .None
+    }
+    // They are opened paused.
+    let _ = Sdl.resume_audio(stream)
+    .Some(stream)
+}
+
+priv fn close_speakers(stream: Option<StreamPtr>) needs { Sdl } {
+    if stream is .Some(s) {
+        Sdl.close_audio(s)
+        Sdl.quit_part(INIT_AUDIO)
+    }
+}
+
+/// How many frames are left at `now` of what lasts until `until`, both in nanoseconds.
+priv fn frames_left(until: u64, now: u64) -> u64 { if until > now { (until - now) * engine_audio.RATE.to_u64() / 1_000_000_000 } else { 0 } }
+
+/// Until when `frames` more last, after what lasts until `until`.
+priv fn lasts_until(until: u64, now: u64, frames: u64) -> u64 { std.num.max(until, now) + frames * 1_000_000_000 / engine_audio.RATE.to_u64() }
+
+/// The computer's speakers, through SDL3. A computer without any is no reason not to play: then sounds
+/// take their time and are not heard.
+///
+///     provide { engine_platform.Sdl, engine_platform.Gl, engine_platform.Desktop(title, size), engine_platform.Speakers } { .. }
+pub layer Speakers: engine_audio.Speaker needs { Sdl } {
+    let stream: Option<StreamPtr> = open_speakers()
+    defer close_speakers(stream)
+    /// Without speakers: until when what was played would last.
+    let until: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
+
+    fn queued() -> u64 {
+        match stream {
+            .Some(s) => std.num.max(Sdl.audio_queued(s), 0).to_u64() / SOUND_FRAME_BYTES
+            .None => until.with_mutex { mut u => frames_left(u, Sdl.ticks_ns()) }
+        }
+    }
+    fn play(frames: [f32]) {
+        match stream {
+            .Some(s) => { let _ = Sdl.put_audio(s, frames, (frames.len() * 4).to_i32()) }
+            .None => until.with_mutex { mut u => u = lasts_until(u, Sdl.ticks_ns(), frames.len() / 2) }
+        }
+    }
+}

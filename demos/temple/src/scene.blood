@@ -359,6 +359,8 @@ priv const VIEWS: [(math.Vec2, f32, f32); 9] = [
 pub fn run(shot: Option<str>, view: Option<u64>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
     let stage = engine_render.Stage.new(EVENING, engine_render.SHADERS)?
     defer engine_render.Stage.destroy(move stage)
+    // Nearly all that casts a shadow here stands still.
+    stage.shadows_in_turn(true)
     let t = Temple.new(mut stage.assets)?
     add_statues(mut t.world, mut stage.assets, t.carved)?
     let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
@@ -373,8 +375,7 @@ pub fn run(shot: Option<str>, view: Option<u64>) needs { engine_render.Renderer,
             }
         }
         for _ in 0..600u32 { step(mut t, mut game.input, math.Vec2 {}, 1.0, game.step_ns())? }
-        // Once more for the reflections, which show the picture before.
-        for _ in 0..3u32 { let _ = stage.draw(t.world, t.ticks * game.step_ns(), 1.0)? }
+        for _ in 0..engine_render.SETTLED { let _ = stage.draw(t.world, t.ticks * game.step_ns(), 1.0)? }
         std.sys.Fs.write(path, engine_render.capture_png()?)?
         return
     }

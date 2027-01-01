@@ -97,11 +97,16 @@ float view_texel() {
     return 2.0 / (gl_FragCoord.w * min(length(m[0].xyz), length(m[1].xyz)) * float(textureSize(u_view, 0).x));
 }
 
+// What `openness` found, for the pixel's alpha: there the next picture finds it again.
+float open_kept = 1.0;
+
 // How much of the light from all around reaches this point: the share of short rays that nothing in
 // view blocks. `flat_normal` is the mesh's own.
-// Each pixel of a 2 x 2 block looks along its own quarter of the rays, and then they share.
-// ponytail: it runs for every pixel of every surface; move it to a smaller picture and blur that
-// if a profile shows it.
+// Each pixel of a 2 x 2 block looks along its own quarter of the rays, and then they share. Of those, it
+// looks along a quarter in each picture, and adds what the pictures before found, which is in the last
+// one's alpha. So a shader that calls this has to write `open_kept` there.
+// ponytail: what has just come into view, or moves, is wrong for a few pictures: it takes what was there
+// before. Keep the depth of the last picture too if that shows.
 // A shader may ask for fewer rays, in fours, where large surfaces come near the camera.
 #ifndef OPEN_RAYS
 #define OPEN_RAYS 32
@@ -109,6 +114,7 @@ float view_texel() {
 float openness(vec3 flat_normal) {
     const int RAYS = OPEN_RAYS;
     const int STEPS = 4;
+    const int EACH = max(RAYS / 16, 1); // rays of one pixel in one picture
     if (shadows.occlusion == 0.0) return 1.0;
     vec3 to_eye = frame.eye - v_world;
     vec4 from = frame.view_proj * vec4(v_world + flat_normal * 1.5 * view_texel(), 1.0);
@@ -118,10 +124,13 @@ float openness(vec3 flat_normal) {
     vec3 across = normalize(abs(flat_normal.y) > 0.9 ? cross(vec3(1.0, 0.0, 0.0), flat_normal) : cross(vec3(0.0, 1.0, 0.0), flat_normal));
     vec3 up = cross(flat_normal, across);
     int first = block_corner();
-    float turn = 6.2831853 * block_noise();
+    int picture = int(frame.picture);
+    // Turned anew once all rays have had their picture.
+    float turn = 6.2831853 * fract(block_noise() + 0.61803399 * float(picture >> 2));
     float open = 0.0;
-    for (int i = first; i < RAYS; i += 4) {
+    for (int k = 0; k < EACH; k++) {
         // Towards where a diffuse surface gets its light from, on a golden-angle spiral.
+        int i = (first + 4 * (picture & 3) + 16 * k) % RAYS;
         float share = (float(i) + 0.5) / float(RAYS);
         float angle = float(i) * 2.3999632 + turn;
         vec3 d = (across * cos(angle) + up * sin(angle)) * sqrt(share) + flat_normal * sqrt(1.0 - share);
@@ -134,7 +143,14 @@ float openness(vec3 flat_normal) {
         }
         open += clear;
     }
-    return block_share(vec3(open / float(RAYS / 4))).x;
+    open = block_share(vec3(open / float(EACH))).x;
+    if (frame.remembers > 0.0) {
+        vec4 was = frame.last_view_proj * vec4(v_world, 1.0);
+        vec2 uv = was.xy / was.w;
+        if (was.w > 0.0 && max(abs(uv.x), abs(uv.y)) < 1.0) open = mix(textureLod(u_last, uv * 0.5 + 0.5, 0.0).a, open, 0.15);
+    }
+    open_kept = open;
+    return open;
 }
 
 // What a white diffuse surface facing `n` reflects of the environment.
@@ -157,37 +173,59 @@ vec4 seen_in_view(vec3 from, vec3 dir, float roughness) {
     vec4 start = frame.view_proj * vec4(from, 1.0);
     vec4 along = frame.view_proj * vec4(dir * frame.mirror, 0.0);
     vec4 eye = frame.view_proj * vec4(frame.eye, 1.0);
-    float before = 0.0;
-    float first = (float(block_corner()) + block_noise()) / 4.0;
-    for (int i = 0; i < STEPS; i++) {
+    // Each pixel of a 2 x 2 block looks at every fourth place along its ray, and then they share the
+    // nearest place where one of them found something. 2 is for nothing.
+    float noise = block_noise();
+    float found = 2.0;
+    for (int i = block_corner(); i < STEPS; i += 4) {
         // Closer together near the surface, where things that touch it are.
-        float t = (float(i) + first) / float(STEPS);
+        float t = (float(i) + noise) / float(STEPS);
         t = max(t * t, 0.002);
         vec4 at = start + along * t;
         vec2 spot = at.xy / at.w;
         if (at.w <= 0.0 || max(abs(spot.x), abs(spot.y)) >= 1.0) break;
         if (in_view(at) < 0.5) {
             // Behind something: in it, or only hidden by it?
-            float deep = max((t - before) * frame.mirror * 1.5, 0.12);
-            if (in_view(mix(at, eye, min(deep / at.w, 0.5))) < 0.5) { before = t; continue; }
-            float low = before;
-            for (int j = 0; j < 5; j++) {
-                float middle = 0.5 * (low + t);
-                if (in_view(start + along * middle) < 0.5) t = middle; else low = middle;
-            }
-            vec3 hit = from + dir * frame.mirror * t;
-            vec4 was = frame.last_view_proj * vec4(hit, 1.0);
-            vec2 uv = was.xy / was.w;
-            if (was.w <= 0.0 || max(abs(uv.x), abs(uv.y)) >= 1.0) break;
-            float pixel = was.w / (length(transpose(frame.last_view_proj)[1].xyz) * 0.5 * float(textureSize(u_last, 0).y));
-            float blur = roughness * roughness * frame.mirror * t / pixel;
-            vec3 color = textureLod(u_last, uv * 0.5 + 0.5, log2(max(blur, 1.0))).rgb;
-            vec2 edge = smoothstep(vec2(1.0), vec2(0.8), abs(uv));
-            return vec4(min(color, vec3(50.0)), edge.x * edge.y * smoothstep(1.0, 0.7, t));
+            float step_before = max(float(i) - 1.0 + noise, 0.0) / float(STEPS);
+            float deep = max((t - step_before * step_before) * frame.mirror * 1.5, 0.12);
+            if (in_view(mix(at, eye, min(deep / at.w, 0.5))) < 0.5) continue;
+            found = t;
+            break;
         }
-        before = t;
     }
-    return vec4(0.0);
+    vec2 corner = vec2(ivec2(gl_FragCoord.xy) & 1);
+    float row = min(found, found + dFdxFine(found) * (1.0 - 2.0 * corner.x));
+    float t = min(row, row + dFdyFine(row) * (1.0 - 2.0 * corner.y));
+    // A neighbour's ray is not quite this one, where the surface is bumpy or ends: this one may come
+    // behind the same thing a little later, before the next place it looked at itself.
+    if (!(t > 0.0)) t = found;
+    if (t < found && in_view(start + along * t) >= 0.5) {
+        float place = round(sqrt(t) * float(STEPS) - noise);
+        t = found;
+        for (int k = 1; k < 4; k++) {
+            float next = (place + float(k) + noise) / float(STEPS);
+            next *= next;
+            if (next >= found) break;
+            if (in_view(start + along * next) < 0.5) { t = next; break; }
+        }
+    }
+    if (t > 1.0) return vec4(0.0);
+    // Between there and the place before it, where the surface is.
+    float low = max(sqrt(t) - 1.0 / float(STEPS), 0.0);
+    low *= low;
+    for (int j = 0; j < 5; j++) {
+        float middle = 0.5 * (low + t);
+        if (in_view(start + along * middle) < 0.5) t = middle; else low = middle;
+    }
+    vec3 hit = from + dir * frame.mirror * t;
+    vec4 was = frame.last_view_proj * vec4(hit, 1.0);
+    vec2 uv = was.xy / was.w;
+    if (was.w <= 0.0 || max(abs(uv.x), abs(uv.y)) >= 1.0) return vec4(0.0);
+    float pixel = was.w / (length(transpose(frame.last_view_proj)[1].xyz) * 0.5 * float(textureSize(u_last, 0).y));
+    float blur = roughness * roughness * frame.mirror * t / pixel;
+    vec3 color = textureLod(u_last, uv * 0.5 + 0.5, log2(max(blur, 1.0))).rgb;
+    vec2 edge = smoothstep(vec2(1.0), vec2(0.8), abs(uv));
+    return vec4(min(color, vec3(50.0)), edge.x * edge.y * smoothstep(1.0, 0.7, t));
 }
 
 // The light that comes from `dir` to this surface, which spreads it by its roughness.

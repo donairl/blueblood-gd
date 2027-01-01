@@ -39,3 +39,25 @@ test "pictures come no faster than the screen shows them, and a slow one is not 
     }
     assert hold_back(5, 9, 0) == (0, 9)
 }
+
+priv fn tilted(axis: u64, value: u64) -> Option<engine_core.InputEvent> { read_event(event_with(0x650, [(16u64, 3u64), (20u64, axis), (24u64, value)])) }
+
+test "a gamepad's sticks, triggers and buttons are read from the right places" {
+    assert tilted(0, 32767) == .Some(engine_core.InputEvent.Tilted { axis: .LeftX, to: 1.0 })
+    // -32768, which has no positive twin.
+    assert tilted(3, 0x8000) == .Some(engine_core.InputEvent.Tilted { axis: .RightY, to: -1.0 })
+    assert tilted(5, 16384) is .Some(.Tilted { axis: .RightTrigger, to }) && (to - 0.5).abs() < 0.001
+    assert tilted(6, 100) is .None
+    assert read_event(event_with(0x651, [(16u64, 3u64), (20u64, 0u64), (21u64, 1u64)])) == .Some(engine_core.InputEvent.Down { button: engine_core.Button.PAD_SOUTH })
+    assert read_event(event_with(0x652, [(16u64, 3u64), (20u64, 14u64)])) == .Some(engine_core.InputEvent.Up { button: engine_core.Button.PAD_RIGHT })
+}
+
+test "without speakers, sound still takes its time" {
+    let second = 1_000_000_000u64
+    // Nothing is left of what ended, and a fresh tenth of a second lasts that long from now.
+    assert frames_left(5 * second, 7 * second) == 0
+    let until = lasts_until(5 * second, 7 * second, 4800)
+    assert until == 7 * second + second / 10 && frames_left(until, 7 * second) == 4800
+    // More is played after what is left.
+    assert frames_left(lasts_until(until, 7 * second + second / 20, 4800), 7 * second + second / 20) == 7200
+}

@@ -1,0 +1,99 @@
+namespace engine_render
+
+priv const CHALK: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+
+/// Corner `k` of letter or panel `i`: where it is from its `Corner`, and the share of that.
+priv fn corner_of(w: Words, i: u64, k: u64) -> (math.Vec2, math.Vec2) {
+    let at = (i * 4 + k) * VERTEX_FLOATS
+    (math.Vec2.new(w.vertices[at], w.vertices[at + 1]), math.Vec2.new(w.vertices[at + 3], w.vertices[at + 4]))
+}
+
+test "text is as wide as its longest line and as high as all of them" {
+    assert text_width("", 4.0) == 0.0 && text_width("iii", 4.0) < text_width("mmm", 4.0)
+    assert (text_width("ab\nabab", 3.0) - 2.0 * text_width("ab", 3.0)).abs() < 0.0001
+    assert (text_width("ab", 6.0) - 2.0 * text_width("ab", 3.0)).abs() < 0.0001
+    assert (text_height("a\nb\nc", 2.0) - 3.0 * text_height("a", 2.0)).abs() < 0.0001
+    // What the font does not have is as wide as a question mark.
+    assert text_width("\t", 4.0) == text_width("?", 4.0)
+}
+
+test "words are letters without their spaces, until they are cleared" {
+    let w = Words.new()
+    assert w.is_empty()
+    w.text(.TopLeft, math.Vec2.new(3.0, 3.0), 4.0, CHALK, "a b\ncd")
+    assert w.len() == 4 && !w.is_empty()
+    w.panel(.Middle, math.Vec2 {}, math.Vec2.new(20.0, 10.0), CHALK, engine_ecs.Share(0.5))
+    assert w.len() == 5
+    w.clear()
+    assert w.is_empty()
+    for x in w.vertices { assert x == 0.0 }
+}
+
+test "a panel lies into the screen from its corner, and around a middle" {
+    let size = math.Vec2.new(20.0, 10.0)
+    let w = Words.new()
+    for c in [Corner.TopLeft, Corner.BottomRight, Corner.Middle, Corner.Top] { w.panel(c, math.Vec2.new(3.0, 2.0), size, CHALK, engine_ecs.Share(1.0)) }
+    // The first corner is the upper left one, the third the lower right one.
+    assert corner_of(w, 0, 0) == (math.Vec2.new(3.0, 2.0), math.Vec2.new(0.0, 0.0))
+    assert corner_of(w, 0, 2) == (math.Vec2.new(23.0, 12.0), math.Vec2.new(0.0, 0.0))
+    assert corner_of(w, 1, 0) == (math.Vec2.new(-23.0, -12.0), math.Vec2.new(1.0, 1.0))
+    assert corner_of(w, 1, 2) == (math.Vec2.new(-3.0, -2.0), math.Vec2.new(1.0, 1.0))
+    assert corner_of(w, 2, 0) == (math.Vec2.new(-7.0, -3.0), math.Vec2.new(0.5, 0.5))
+    assert corner_of(w, 3, 0) == (math.Vec2.new(-7.0, 2.0), math.Vec2.new(0.5, 0.0))
+}
+
+test "letters follow each other by their widths, and short lines go towards the corner" {
+    let w = Words.new()
+    w.text(.TopLeft, math.Vec2 {}, 4.0, CHALK, "il")
+    let ((first, _), (second, _)) = (corner_of(w, 0, 0), corner_of(w, 1, 0))
+    assert (second.x - first.x - FONT_WIDTHS[('i' - FONT_FIRST).to_u64()] * 4.0).abs() < 0.0001 && second.y == first.y
+    // Each letter is a cell of the font, which is larger than the letter.
+    let (far, _) = corner_of(w, 0, 2)
+    assert (far.x - first.x - 4.0 * FONT_CELL / FONT_EM).abs() < 0.0001 && far.x - first.x == far.y - first.y
+    // On the right, the short second line ends where the long first one does.
+    let r = Words.new()
+    r.text(.TopRight, math.Vec2 {}, 4.0, CHALK, "mm\nm")
+    let ((one, _), (two, _), (below, _)) = (corner_of(r, 0, 0), corner_of(r, 1, 0), corner_of(r, 2, 0))
+    assert (below.x - two.x).abs() < 0.0001 && one.x < two.x && (below.y - one.y - text_height("m", 4.0)).abs() < 0.0001
+    // Its own place in the font for each letter, and the same place for the same letter.
+    let uv = 9u64
+    assert r.vertices[uv] == r.vertices[4 * VERTEX_FLOATS + uv] && w.vertices[uv] != w.vertices[4 * VERTEX_FLOATS + uv]
+}
+
+test "more than the screen holds is left out" {
+    let w = Words.new()
+    for _ in 0..MOST_LETTERS / 8 + 5 { w.text(.Left, math.Vec2 {}, 2.0, CHALK, "abcdefgh") }
+    assert w.len() == MOST_LETTERS && w.vertices.len() == MOST_LETTERS * 4 * VERTEX_FLOATS
+    assert letter_mesh().indices.len() == MOST_LETTERS * 6 && letter_mesh().vertices.len() == w.vertices.len()
+}
+
+test "the screen is two high and as much wider as the window is" {
+    let p = screen_measure(2.0).transform_point3(math.Vec3.new(100.0, 100.0, 0.0))
+    assert (p.x - 1.0).abs() < 0.0001 && (p.y - 2.0).abs() < 0.0001
+}
+
+test "a stage shows words once it has a font, and empties them with every picture" {
+    provide { std.sys.MemFs, Renderer.Headless(Size { width: 64, height: 48 }, std.u64.MAX) } {
+        std.sys.Fs.make_dir_all("s")?
+        for name in SHADER_FILES { std.sys.Fs.write("s/$name", b"glsl")? }
+        std.sys.Fs.write("s/font.png", image.png_encode(image.Image { w: 1, h: 1, pixels: [255u8, 255u8, 255u8, 255u8] })?)?
+        let stage = Stage.new(NIGHT, "s")?
+        defer Stage.destroy(move stage)
+        let w = engine_ecs.World.new(4)
+        let camera = w.spawn(engine_ecs.Transform {})?
+        w.set_camera(camera, engine_ecs.Camera {})?
+        // Without a font they are not shown, and do not pile up.
+        stage.words.text(.Top, math.Vec2 {}, 4.0, CHALK, "early")
+        let _ = stage.draw(w, 0, 1.0)?
+        assert HeadlessStats.stats().overlays == 0 && stage.words.is_empty()
+        stage.load_font("s/font.png")?
+        // Nothing to say is nothing to draw.
+        let _ = stage.draw(w, 0, 1.0)?
+        assert HeadlessStats.stats().overlays == 0
+        stage.words.text(.Top, math.Vec2 {}, 4.0, CHALK, "now")
+        let _ = stage.draw(w, 0, 1.0)?
+        assert HeadlessStats.stats().overlays == 1 && stage.words.is_empty()
+        let _ = stage.draw(w, 0, 1.0)?
+        assert HeadlessStats.stats().overlays == 1
+    }
+}

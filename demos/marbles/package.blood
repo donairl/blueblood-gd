@@ -3,6 +3,7 @@ Package {
     entry: "marbles.main"
     caps: [.Fs, .Clock, .Env, .Stdio]
     deps: [
+        Dep { name: "engine_audio" }
         Dep { name: "engine_core" }
         Dep { name: "engine_ecs" }
         Dep { name: "engine_physics" }

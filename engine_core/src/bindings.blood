@@ -32,6 +32,14 @@ pub fn Bindings.axis<A: std.Eq>(b: Bindings<A>, input: Controls, less: A, more: 
     (if b.held(input, more) { 1.0 } else { 0.0 }) - (if b.held(input, less) { 1.0 } else { 0.0 })
 }
 
+/// Which way the player wants to go: `x` to the right and `y` ahead, never longer than 1. It is the four
+/// actions' buttons and a stick of the gamepad together.
+pub fn Bindings.way<A: std.Eq>(b: Bindings<A>, input: Controls, left: A, right: A, back: A, ahead: A, hand: Hand) -> math.Vec2 {
+    let sum = math.Vec2.new(b.axis(input, left, right), b.axis(input, back, ahead)).add(input.stick(hand))
+    let far = sum.length()
+    if far > 1.0 { sum.scale(1.0 / far) } else { sum }
+}
+
 /// What `button` does.
 pub fn Bindings.action_of<A: std.Clone>(b: Bindings<A>, button: Button) -> Option<A> {
     for x in b.all { if x.button == button { return .Some(x.action.clone()) } }

@@ -101,5 +101,5 @@ void main() {
     float bounced = 0.04 + 0.96 * pow(1.0 - max(dot(normal, to_eye), 0.0), 5.0);
     color = mix(color, light_from(reflect(-to_eye, normal), s.roughness) * open, bounced);
     color += reflected(s, frame.to_light) * frame.light_color * sun;
-    out_color = vec4(min(fogged(color, v_world - frame.eye), vec3(60000.0)), 1.0);
+    out_color = vec4(min(fogged(color, v_world - frame.eye), vec3(60000.0)), open_kept);
 }
