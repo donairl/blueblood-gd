@@ -5,8 +5,14 @@ under "Changed".
 
 ## Unreleased
 
+### Added
+
+- Cloth that lies or hangs still goes to sleep, as bodies do, and costs almost nothing until something moves it.
+  `Cloth.is_asleep` asks and `Cloth.wake` wakes it. `Physics.sleeping = false` turns this off as well.
+
 ### Changed
 
+- Cloth only looks at the bodies that are really near it, not also at their neighbours in the tree.
 - Games for the browser are built with `blood run web_build.main -- PACKAGE OUT`, a program in Blood, in place of the
   Python script `engine_web/build.py`. What it makes is the same.
 - The engine's font, the temple's textures and the models of the viewer and the robot demo are made by `make_assets`, in

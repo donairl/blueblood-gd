@@ -253,3 +253,133 @@ test "folds keep off each other where that is asked for, and pass through each o
     assert nearest_in_heap(false)? < 0.3
     assert nearest_in_heap(true)? > 0.85
 }
+
+/// A towel that sleeps on a block, and how the block got there. A ball lies far off.
+priv struct Nap { yard: Yard, cloth: Cloth, block: engine_ecs.Entity, ball: engine_ecs.Entity }
+
+priv fn nap() -> Nap fails { engine_ecs.EcsError, PhysicsError } {
+    let y = yard()
+    let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+    let under = y.put(Body { shape: block(0.3, 0.1, 0.3) }, still(0.0, 0.1, 0.0))?
+    let ball = y.put(Body { shape: ball(0.2), mass: Mass(1.0) }, still(20.0, 0.2, 0.0))?
+    let c = flat(Weave { columns: Strands(9), rows: Strands(9), width: Length(0.8), height: Length(0.8) }, 0.25)
+    assert c.pin_here(0, 0)
+    let steps = 0u32
+    while !c.is_asleep() {
+        y.drape(mut c, STILL_AIR, 1)?
+        steps += 1
+        assert steps < 1200
+    }
+    // Not before it has been still for as long as that takes.
+    assert steps >= 30
+    Nap { yard: move y, cloth: move c, block: under, ball }
+}
+
+test "a cloth that lies still falls asleep, and then does not move at all" {
+    let n = nap()?
+    let places = n.cloth.points().to_vec()
+    n.yard.drape(mut n.cloth, STILL_AIR, 120)?
+    assert n.cloth.is_asleep() && n.cloth.points().to_vec() == places
+    let shown: Vec<math.Vec3> = []
+    n.cloth.between(0.5, mut shown)
+    assert shown == places
+}
+
+test "until it sleeps, a cloth moves as one that never does" {
+    let (y, z) = (yard(), yard())
+    z.physics.sleeping = false
+    for shape in [block(0.3, 0.1, 0.3), ball(0.2)] {
+        let _ = y.put(Body { shape }, still(0.0, 0.1, 0.0))?
+        let _ = z.put(Body { shape }, still(0.0, 0.1, 0.0))?
+    }
+    let weave = Weave { columns: Strands(9), rows: Strands(9), width: Length(0.6), height: Length(0.6) }
+    let (c, d) = (flat(weave, 0.6), flat(weave, 0.6))
+    let steps = 0u32
+    while !c.is_asleep() {
+        y.drape(mut c, STILL_AIR, 1)?
+        z.drape(mut d, STILL_AIR, 1)?
+        assert c.points().to_vec() == d.points().to_vec()
+        steps += 1
+        assert steps < 1200
+    }
+    z.drape(mut d, STILL_AIR, 120)?
+    assert !d.is_asleep()
+    // What it would have done since is too little to see.
+    for i in 0..81u64 { assert c.points()[i].distance(d.points()[i]) < 0.02 }
+}
+
+@derive(Copy, Eq)
+priv enum Change { Nothing, FarOff, SamePin, Wind, Gravity, Pin, Unpin, Wake, Moved, Gone, Slippery, Trigger, Arrives, NoSleeping }
+
+test "what may move a sleeping cloth wakes it, and nothing else does" {
+    let slept = [Change.Nothing, Change.FarOff, Change.SamePin]
+    for change in [Change.Nothing, Change.FarOff, Change.SamePin, Change.Wind, Change.Gravity, Change.Pin, Change.Unpin, Change.Wake, Change.Moved, Change.Gone, Change.Slippery, Change.Trigger, Change.Arrives, Change.NoSleeping] {
+        let n = nap()?
+        let wind = STILL_AIR
+        let corner = n.cloth.points()[0]
+        let solid = Body { shape: block(0.3, 0.1, 0.3) }
+        match change {
+            .Nothing => {}
+            .FarOff => n.yard.physics.set_speed(n.ball, Speed { velocity: math.Vec3.new(0.0, 0.0, 2.0) })?
+            .SamePin => { let _ = n.cloth.pin(0, 0, corner) }
+            .Wind => { wind = math.Vec3.new(0.0, 0.0, 1.0) }
+            .Gravity => { n.yard.physics.gravity = math.Vec3.new(0.0, -5.0, 0.0) }
+            .Pin => { let _ = n.cloth.pin(0, 0, corner.add(math.Vec3.new(0.0, 0.05, 0.0))) }
+            .Unpin => { let _ = n.cloth.unpin(0, 0) }
+            .Wake => n.cloth.wake()
+            .Moved => n.yard.world.set_transform(n.block, engine_ecs.Transform { translation: math.Vec3.new(0.01, 0.1, 0.0) })?
+            .Gone => n.yard.world.despawn(n.block)?
+            .Slippery => n.yard.physics.set_body(n.yard.world, n.block, Body { dynamic_friction: Friction(0.0), ..solid })?
+            .Trigger => n.yard.physics.set_body(n.yard.world, n.block, Body { trigger: true, ..solid })?
+            .Arrives => { let _ = n.yard.put(Body { shape: ball(0.1), mass: Mass(1.0) }, still(0.0, 0.35, 0.0))? }
+            .NoSleeping => { n.yard.physics.sleeping = false }
+        }
+        n.yard.drape(mut n.cloth, wind, 1)?
+        let sleeps = false
+        for s in slept { sleeps = sleeps || s == change }
+        assert n.cloth.is_asleep() == sleeps
+    }
+}
+
+test "a cloth stays awake on a body that swings, and sleeps once that does" {
+    let y = yard()
+    let crate = y.put(Body { shape: block(0.3, 0.1, 0.3), mass: Mass(20.0), damping: Damping(1.0), spin_damping: Damping(5.0) }, still(0.0, 2.0, 0.0))?
+    let _ = y.physics.add_joint(y.physics.spring(crate, .None, y.place(crate)?, math.Vec3.new(0.0, 3.0, 0.0), 1.0, 0.1)?)?
+    let c = flat(Weave { columns: Strands(9), rows: Strands(9), width: Length(0.5), height: Length(0.5), friction: Friction(2.0) }, 2.13)
+    let steps = 0u32
+    while !c.is_asleep() {
+        y.run(1)?
+        c.step(y.physics, STILL_AIR, TICK)
+        c.push_back(mut y.physics)
+        assert !c.is_asleep() || y.physics.is_asleep(crate)
+        steps += 1
+        assert steps < 2400
+    }
+    // A knock from below, and both are awake.
+    y.physics.push(crate, math.Vec3.new(0.0, 20.0, 0.0), y.place(crate)?)?
+    y.drape(mut c, STILL_AIR, 1)?
+    assert !c.is_asleep()
+}
+
+test "a cloth sleeps on something light on the floor, but not while it weighs it down on a spring" {
+    for hangs in [true, false] {
+        let y = yard()
+        let _ = y.put(FLOOR, still(0.0, 0.0, 0.0))?
+        let high = if hangs { 2.0f32 } else { 0.1f32 }
+        let crate = y.put(Body { shape: block(0.4, 0.1, 0.4), mass: Mass(1.0), damping: Damping(2.0), spin_damping: Damping(5.0) }, still(0.0, high, 0.0))?
+        // Held above its middle, so that it does not tip over under the cloth.
+        if hangs { let _ = y.physics.add_joint(y.physics.spring(crate, .None, math.Vec3.new(0.0, 3.0, 0.0), math.Vec3.new(0.0, 4.0, 0.0), 2.0, 1.0)?)? }
+        let c = flat(Weave { columns: Strands(9), rows: Strands(9), width: Length(0.7), height: Length(0.7), heft: Heft(1.6), friction: Friction(2.0) }, high + 0.13)
+        let (low, top) = (std.f32.INFINITY, -std.f32.INFINITY)
+        for n in 0u32..1200u32 {
+            y.run(1)?
+            c.step(y.physics, STILL_AIR, TICK)
+            c.push_back(mut y.physics)
+            if n < 600 { continue }
+            assert c.is_asleep() != hangs && c.points()[40].y > y.place(crate)?.y
+            low = std.f32.min(low, y.place(crate)?.y)
+            top = std.f32.max(top, y.place(crate)?.y)
+        }
+        assert top - low < 0.005
+    }
+}
