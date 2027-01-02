@@ -1,0 +1,60 @@
+namespace engine_physics
+
+/// What `Net.tighten` does, one tie after the other.
+priv fn tighten_singly(mut n: Net, part: f32, back: bool) {
+    if !back { rows_singly(mut n, part, back) }
+    for i in 0..n.rows {
+        let r = nth(i, n.rows, back)
+        for k in 0..4u64 {
+            let t = n.sorts[2 + nth(k, 4, back)]
+            if r < t.rows { for at in 0..t.wide { pull_one(mut n, t, r * n.columns + at, part) } }
+        }
+    }
+    if back { rows_singly(mut n, part, back) }
+}
+
+priv fn rows_singly(mut n: Net, part: f32, back: bool) {
+    for r in 0..n.rows {
+        for i in 0..n.columns {
+            let at = nth(i, n.columns, back)
+            for k in 0..2u64 {
+                let t = n.sorts[nth(k, 2, back)]
+                if at < t.wide { pull_one(mut n, t, r * n.columns + at, part) }
+            }
+        }
+    }
+}
+
+priv fn pull_one(mut n: Net, t: Ties, at: u64, part: f32) {
+    let (a, b) = (at + t.a, at + t.b)
+    let (from, to, ease) = (n.now.get(a), n.now.get(b), n.ease[a] + n.ease[b])
+    let way = to.sub(from)
+    let far = std.f32.sqrt(way.x * way.x + way.y * way.y + way.z * way.z)
+    if far == 0.0 || ease == 0.0 { return }
+    let share = (far - t.rest) / (far * (ease + 2.0 * t.give / (part * part)))
+    n.now.set(a, from.add(way.scale(share * n.ease[a])))
+    n.now.set(b, to.sub(way.scale(share * n.ease[b])))
+}
+
+/// A crumpled net with some points pinned, and two at the same place.
+priv fn crumpled(columns: Strands, rows: Strands) -> Net {
+    let n = new_net(Weave { columns, rows, width: Length(1.0), height: Length(1.3) })
+    for i in 0..n.columns * n.rows {
+        let a = i.to_f32()
+        n.now.set(i, math.Vec3.new(std.f32.sin(a * 1.7), std.f32.sin(a * 2.9 + 1.0), 0.3 * std.f32.sin(a * 0.7 + 2.0)))
+        n.set_ease(i, if i % 11 == 3 { 0.0 } else { 1.0 + (i % 5).to_f32() })
+    }
+    n.now.set(1, n.now.get(0))
+    n
+}
+
+test "eight ties at a time do the same as one after the other, whatever the size" {
+    for (columns, rows) in [(Strands(2), Strands(2)), (Strands(3), Strands(9)), (Strands(8), Strands(8)), (Strands(9), Strands(3)), (Strands(17), Strands(16)), (Strands(33), Strands(29))] {
+        let (n, m) = (crumpled(columns, rows), crumpled(columns, rows))
+        for back in [false, true, false] {
+            n.tighten(0.002, back)
+            tighten_singly(mut m, 0.002, back)
+            for i in 0..n.columns * n.rows { assert n.now.get(i) == m.now.get(i) }
+        }
+    }
+}

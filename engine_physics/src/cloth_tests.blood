@@ -19,8 +19,12 @@ pub fn Yard.drape(mut y: Yard, mut c: Cloth, wind: math.Vec3, steps: u32) fails 
 /// The most any thread is longer than it was made, as a share.
 priv fn longest(c: Cloth) -> f32 {
     let worst = 0.0f32
-    for t in c.ties {
-        if t.give == 0.0 { worst = std.f32.max(worst, c.places[t.a].distance(c.places[t.b]) / t.rest - 1.0) }
+    for t in c.net.sorts {
+        if t.give != 0.0 { continue }
+        for r in 0..t.rows {
+            let at = r * c.columns()
+            for i in 0..t.wide { worst = std.f32.max(worst, c.places[at + t.a + i].distance(c.places[at + t.b + i]) / t.rest - 1.0) }
+        }
     }
     worst
 }

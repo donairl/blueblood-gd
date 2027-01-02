@@ -1,0 +1,40 @@
+/// `blood bench engine_physics`: one step of a cloth on its own.
+namespace engine_physics
+
+/// A ball on the floor.
+priv fn lone_ball() -> Physics fails { engine_ecs.EcsError, PhysicsError } {
+    let (w, p) = (engine_ecs.World.new(4), Physics.new())
+    for (shape, high) in [(Shape.Plane, 0.0f32), (Shape.Sphere { radius: Length(0.6) }, 1.1f32)] {
+        let e = w.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, high, 0.0) })?
+        p.set_body(w, e, Body { shape })?
+    }
+    p.step(mut w, 1.0 / 60.0)?
+    p.sleeping = false
+    p
+}
+
+/// Of 2401 points that keep apart, over that ball, as in `demos/cloth`.
+pub fn bench_cloth_blanket(mut b: std.perf.Bencher) -> u64 {
+    let p = try { lone_ball()? } catch {
+        e => {
+            assert e.message() == "no failure"
+            Physics.new()
+        }
+    }
+    let side = Length(2.4)
+    let c = Cloth.new(Weave { columns: Strands(49), rows: Strands(49), width: side, height: side, heft: Heft(0.3), keeps_apart: true }, math.Vec3.new(0.1, 1.8, 0.0), math.Quat.from_rotation_x(-0.5 * std.f32.PI))
+    for _ in 0..180u32 { c.step(p, math.Vec3.ZERO, 1.0 / 60.0) }
+    while b.step() { c.step(p, math.Vec3.ZERO, 1.0 / 60.0) }
+    c.points().len()
+}
+
+/// Of 925 points in the wind.
+pub fn bench_cloth_flag(mut b: std.perf.Bencher) -> u64 {
+    let p = Physics.new()
+    let c = Cloth.new(Weave { columns: Strands(37), rows: Strands(25), width: Length(1.8), height: Length(1.2), heft: Heft(0.15) }, math.Vec3.ZERO, math.Quat.IDENTITY)
+    for r in 0..25u64 { let _ = c.pin_here(0, r) }
+    let wind = math.Vec3.new(6.0, 0.0, 2.0)
+    for _ in 0..180u32 { c.step(p, wind, 1.0 / 60.0) }
+    while b.step() { c.step(p, wind, 1.0 / 60.0) }
+    c.points().len()
+}

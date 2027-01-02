@@ -1,0 +1,175 @@
+/// The points of a cloth and the ties between them, worked out eight at a time.
+///
+/// Ties of one sort that lie side by side have no point in common, so the order among them does not matter.
+namespace engine_physics
+
+priv const LANES: u64 = 8
+
+/// Eight vectors.
+@derive(Copy)
+priv struct Eight { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8> }
+
+@inline(always)
+pub fn Eight.add(a: Eight, b: Eight) -> Eight { Eight { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline(always)
+pub fn Eight.sub(a: Eight, b: Eight) -> Eight { Eight { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline(always)
+pub fn Eight.scale(a: Eight, by: simd<f32, 8>) -> Eight { Eight { x: a.x * by, y: a.y * by, z: a.z * by } }
+
+@inline(always)
+pub fn Eight.dot(a: Eight, b: Eight) -> simd<f32, 8> { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// Vectors in three columns. There is room behind the last, as eight are read where fewer are left.
+priv struct Points { x: Vec<f32>, y: Vec<f32>, z: Vec<f32> }
+
+priv fn new_points(room: u64) -> Points { Points { x: Vec.filled(room, 0.0f32), y: Vec.filled(room, 0.0f32), z: Vec.filled(room, 0.0f32) } }
+
+@inline
+pub fn Points.get(p: Points, i: u64) -> math.Vec3 { math.Vec3.new(p.x[i], p.y[i], p.z[i]) }
+
+@inline
+pub fn Points.set(mut p: Points, i: u64, v: math.Vec3) {
+    p.x[i] = v.x
+    p.y[i] = v.y
+    p.z[i] = v.z
+}
+
+@inline(always)
+pub fn Points.load(p: Points, at: u64) -> Eight {
+    Eight { x: std.simd.f32x8.load_slice(p.x, at), y: std.simd.f32x8.load_slice(p.y, at), z: std.simd.f32x8.load_slice(p.z, at) }
+}
+
+@inline(always)
+pub fn Points.store(mut p: Points, v: Eight, at: u64) {
+    std.simd.f32x8.store_slice(v.x, mut p.x, at)
+    std.simd.f32x8.store_slice(v.y, mut p.y, at)
+    std.simd.f32x8.store_slice(v.z, mut p.z, at)
+}
+
+/// Ties of one sort: `wide` of them from each of the first `rows` rows. The first leads from point `a` to
+/// point `b`, counted from where the row begins, and each of the others from and to one further right.
+@derive(Copy)
+priv struct Ties { a: u64, b: u64, wide: u64, rows: u64, rest: f32, give: f32 }
+
+priv struct Net {
+    columns: u64
+    rows: u64
+    /// Where the points are, row by row, and one over the mass of each: 0 for what is pinned.
+    now: Points
+    ease: Vec<f32>
+    /// The first two sorts stay within a row, and the others lead to one further down.
+    sorts: [Ties; 6]
+    /// The same points for the ties within a row: eight rows at a time, and of these first what is in the
+    /// first column, then what is in the second.
+    turned: Points
+    turned_ease: Vec<f32>
+}
+
+priv fn new_net(weave: Weave) -> Net {
+    let (columns, rows) = (weave.columns.to_u64(), weave.rows.to_u64())
+    let (dx, dy) = (weave.width / (columns - 1).to_f32(), weave.height / (rows - 1).to_f32())
+    let across = std.f32.sqrt(dx * dx + dy * dy)
+    let room = (rows + LANES) * columns + LANES
+    Net {
+        columns
+        rows
+        now: new_points(room)
+        ease: Vec.filled(room, 0.0f32)
+        sorts: [
+            Ties { a: 0, b: 1, wide: columns - 1, rows, rest: dx, give: weave.stretch }
+            Ties { a: 0, b: 2, wide: columns - 2, rows, rest: 2.0 * dx, give: weave.bend }
+            Ties { a: 0, b: columns, wide: columns, rows: rows - 1, rest: dy, give: weave.stretch }
+            Ties { a: 0, b: columns + 1, wide: columns - 1, rows: rows - 1, rest: across, give: weave.shear }
+            Ties { a: 1, b: columns, wide: columns - 1, rows: rows - 1, rest: across, give: weave.shear }
+            Ties { a: 0, b: 2 * columns, wide: columns, rows: rows - 2, rest: 2.0 * dy, give: weave.bend }
+        ]
+        turned: new_points(room)
+        turned_ease: Vec.filled(room, 0.0f32)
+    }
+}
+
+/// Sets how easily each point moves, which is 0 for what is pinned.
+pub fn Net.set_ease(mut n: Net, i: u64, ease: f32) {
+    let (row, column) = (i / n.columns, i % n.columns)
+    n.ease[i] = ease
+    n.turned_ease[row / LANES * LANES * n.columns + column * LANES + row % LANES] = ease
+}
+
+/// Brings the ends of `lanes` ties to their distance, or some of the way if they give. The first leads from
+/// point `a` to point `b`, and each of the others from and to the next.
+@inline(always)
+priv fn pull(mut p: Points, ease: [f32], t: Ties, a: u64, b: u64, lanes: u64, part: f32) {
+    let (from, to) = (p.load(a), p.load(b))
+    let (ease_a, ease_b) = (std.simd.f32x8.load_slice(ease, a), std.simd.f32x8.load_slice(ease, b))
+    let way = to.sub(from)
+    let (far, both, none) = (std.simd.f32x8.sqrt(way.dot(way)), ease_a + ease_b, std.simd.f32x8.splat(0.0))
+    let real = std.simd.boolx8.from_bitmask(0xffu32 >> (LANES - lanes).to_u32()) & (far > none) & (both > none)
+    // Twice what it gives, because each part of a step does this twice.
+    let gives = std.simd.f32x8.splat(2.0 * t.give / (part * part))
+    let share = std.simd.f32x8.select(real, (far - std.simd.f32x8.splat(t.rest)) / (far * (both + gives)), none)
+    // `a` first: past the end of a row its lanes reach into those of `b`, and hold what was there before.
+    p.store(from.add(way.scale(share * ease_a)), a)
+    p.store(to.sub(way.scale(share * ease_b)), b)
+}
+
+/// Number `i` of `count`, from the end if `back`.
+@inline(always)
+priv fn nth(i: u64, count: u64, back: bool) -> u64 { if back { count - 1 - i } else { i } }
+
+/// Goes through every tie once, or with `back` through all of them in the opposite order.
+pub fn Net.tighten(mut n: Net, part: f32, back: bool) {
+    if !back { n.tighten_rows(part, back) }
+    for i in 0..n.rows {
+        let r = nth(i, n.rows, back)
+        for k in 0..4u64 {
+            let t = n.sorts[2 + nth(k, 4, back)]
+            if r >= t.rows { continue }
+            let at = 0u64
+            while at < t.wide {
+                pull(mut n.now, n.ease, t, r * n.columns + t.a + at, r * n.columns + t.b + at, std.num.min(t.wide - at, LANES), part)
+                at += LANES
+            }
+        }
+    }
+    if back { n.tighten_rows(part, back) }
+}
+
+/// The ties within the rows. In one row each has a point in common with the next, so eight rows go together.
+priv fn Net.tighten_rows(mut n: Net, part: f32, back: bool) {
+    let r = 0u64
+    while r < n.rows {
+        let first = r * n.columns
+        for i in 0..n.columns {
+            let v = Eight { x: every(n.now.x, first + i, n.columns), y: every(n.now.y, first + i, n.columns), z: every(n.now.z, first + i, n.columns) }
+            n.turned.store(v, first + i * LANES)
+        }
+        for i in 0..n.columns {
+            let column = nth(i, n.columns, back)
+            for k in 0..2u64 {
+                let t = n.sorts[nth(k, 2, back)]
+                if column < t.wide { pull(mut n.turned, n.turned_ease, t, first + (t.a + column) * LANES, first + (t.b + column) * LANES, LANES, part) }
+            }
+        }
+        for i in 0..n.columns {
+            let v = n.turned.load(first + i * LANES)
+            spread(v.x, mut n.now.x, first + i, n.columns)
+            spread(v.y, mut n.now.y, first + i, n.columns)
+            spread(v.z, mut n.now.z, first + i, n.columns)
+        }
+        r += LANES
+    }
+}
+
+/// Eight numbers that lie `step` apart.
+@inline(always)
+priv fn every(from: [f32], at: u64, step: u64) -> simd<f32, 8> {
+    std.simd.f32x8.from_array([from[at], from[at + step], from[at + 2 * step], from[at + 3 * step], from[at + 4 * step], from[at + 5 * step], from[at + 6 * step], from[at + 7 * step]])
+}
+
+@inline(always)
+priv fn spread(v: simd<f32, 8>, mut to: [f32], at: u64, step: u64) {
+    let all = std.simd.f32x8.to_array(v)
+    for k in 0..LANES { to[at + k * step] = all[k] }
+}
