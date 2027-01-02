@@ -77,6 +77,13 @@ pub struct Cloth {
     priv shoves: Vec<Shove>
     /// Points that may come too near each other within this step.
     priv close: Vec<(u32, u32)>
+    /// For how many seconds every point has stayed near its anchor while nothing around changed, and it
+    /// sleeps once that is long enough: see `is_asleep`.
+    priv rest: f32
+    priv anchors: Vec<math.Vec3>
+    /// The wind and the gravity, and the bodies near it, when something last changed.
+    priv felt: (math.Vec3, math.Vec3)
+    priv around: Vec<Obstacle>
 }
 
 /// Parts of a step. More make the cloth stiffer.
@@ -90,7 +97,7 @@ priv const AIR: f32 = 1.2
 pub fn Cloth.new(weave: Weave, place: math.Vec3, turn: math.Quat) -> Cloth {
     let (columns, rows) = (weave.columns.to_u64(), weave.rows.to_u64())
     let (dx, dy) = (weave.width / (columns - 1).to_f32(), weave.height / (rows - 1).to_f32())
-    let c = Cloth { weave, places: [], before: [], speeds: [], pins: [], ease: [], ties: [], tethers: [], tethered: false, shoves: [], close: [] }
+    let c = Cloth { weave, places: [], before: [], speeds: [], pins: [], ease: [], ties: [], tethers: [], tethered: false, shoves: [], close: [], rest: 0.0, anchors: [], felt: (math.Vec3.ZERO, math.Vec3.ZERO), around: [] }
     for r in 0..rows {
         for i in 0..columns {
             let flat = math.Vec3.new(i.to_f32() * dx - 0.5 * weave.width, 0.5 * weave.height - r.to_f32() * dy, 0.0)
@@ -103,6 +110,7 @@ pub fn Cloth.new(weave: Weave, place: math.Vec3, turn: math.Quat) -> Cloth {
         }
     }
     c.before = c.places.clone()
+    c.anchors = c.places.clone()
     let across = std.f32.sqrt(dx * dx + dy * dy)
     for r in 0..rows {
         for i in 0..columns {
@@ -141,6 +149,7 @@ pub fn Cloth.index(c: Cloth, column: u64, row: u64) -> Option<u64> {
 pub fn Cloth.pin(mut c: Cloth, column: u64, row: u64, place: math.Vec3) -> bool {
     let .Some(i) = c.index(column, row) else { return false }
     if c.pins[i] is .None { c.tethered = false }
+    if c.pins[i] != .Some(place) { c.wake() }
     c.pins[i] = .Some(place)
     true
 }
@@ -156,8 +165,18 @@ pub fn Cloth.unpin(mut c: Cloth, column: u64, row: u64) -> bool {
     let .Some(i) = c.index(column, row) else { return false }
     c.pins[i] = .None
     c.tethered = false
+    c.wake()
     true
 }
+
+/// Whether it sleeps. A cloth of which no point has gone 5 mm in half a second stays as it is, and costs
+/// next to nothing, until something wakes it: another wind or gravity, a pin that goes elsewhere or lets go,
+/// `wake`, or a body near it that comes, moves, changes or goes away. Setting `Physics.sleeping` to false
+/// keeps cloth awake as well.
+pub fn Cloth.is_asleep(c: Cloth) -> bool { c.rest >= SLEEP_AFTER }
+
+/// Wakes it, if it sleeps.
+pub fn Cloth.wake(mut c: Cloth) { c.rest = 0.0 }
 
 /// Moves the cloth `seconds` on, among the bodies of `p`. Call it after each `Physics.step`, with the same
 /// length of time. `wind` is how fast the air moves, in metres per second.
@@ -166,6 +185,12 @@ pub fn Cloth.step(mut c: Cloth, p: Physics, wind: math.Vec3, seconds: f32) {
     if !c.tethered { c.tether() }
     let obstacles = c.find_obstacles(p, seconds)
     c.shoves.clear()
+    if c.is_disturbed(p, obstacles, wind) {
+        c.wake()
+        c.felt = (wind, p.gravity)
+        c.around = obstacles.clone()
+    }
+    if c.is_asleep() { return }
     for o in obstacles { c.shoves.push(Shove { who: o.who, push: math.Vec3.ZERO, turn: math.Vec3.ZERO }) }
     let apart = c.own_room()
     if c.weave.keeps_apart { c.find_close(apart, seconds) }
@@ -193,6 +218,39 @@ pub fn Cloth.step(mut c: Cloth, p: Physics, wind: math.Vec3, seconds: f32) {
         for k in 0..obstacles.len() { c.keep_out(obstacles[k], k, old, (1.0 - done) * seconds, part) }
         for i in 0..c.places.len() { c.speeds[i] = c.places[i].sub(old[i]).scale(1.0 / part) }
     }
+    c.settle(seconds)
+}
+
+/// Whether anything that moves the cloth is not as it was when `felt` and `around` were written down.
+priv fn Cloth.is_disturbed(c: Cloth, p: Physics, obstacles: [Obstacle], wind: math.Vec3) -> bool {
+    if !p.sleeping || (wind, p.gravity) != c.felt { return true }
+    for o in obstacles {
+        let known = false
+        for k in c.around { known = known || k.who == o.who }
+        if !known { return true }
+    }
+    // One may be missing in `obstacles` only because the cloth got slower and looks less far.
+    // Even the smallest move counts, or it could sleep on what rises without its weight.
+    for k in c.around {
+        let .Some(now) = c.obstacle(p, k.who) else { return true }
+        if now.shape != k.shape || now.friction != k.friction || !same_pose(now.pose, k.pose) { return true }
+    }
+    false
+}
+
+/// Counts for how long it has been still, and stops it once that is long enough.
+priv fn Cloth.settle(mut c: Cloth, seconds: f32) {
+    let near = c.rest > 0.0
+    for i in 0..c.places.len() {
+        if !near { break }
+        near = c.places[i].distance(c.anchors[i]) < STAYS
+    }
+    if !near {
+        c.rest = 0.0
+        for i in 0..c.places.len() { c.anchors[i] = c.places[i] }
+    }
+    c.rest += seconds
+    if c.is_asleep() { for i in 0..c.speeds.len() { c.speeds[i] = math.Vec3.ZERO } }
 }
 
 /// How much faster the air makes each point within `part` seconds. It only presses on the face of the
@@ -271,17 +329,26 @@ priv fn Cloth.find_obstacles(c: Cloth, p: Physics, seconds: f32) -> Vec<Obstacle
     }
     let room = math.Vec3.splat(c.weave.thickness + NEAR + (fastest + p.gravity.length() * seconds) * seconds)
     let near: Vec<u32> = []
-    p.tree.near(math.Aabb.new(box.min.sub(room), box.max.add(room)), mut near)
+    let reach = math.Aabb.new(box.min.sub(room), box.max.add(room))
+    p.tree.near(reach, mut near)
     let found: Vec<engine_ecs.Entity> = p.planes.clone()
-    for n in near { found.push(p.who[n.to_u64()]) }
-    let out: Vec<Obstacle> = []
-    for e in found {
+    for n in near {
+        // The tree also gives some that are only near one that is.
+        let e = p.who[n.to_u64()]
         let .Some(i) = p.bodies.index_of(e) else { continue }
-        let (body, state) = (p.bodies.items()[i], p.states.items()[i])
-        if body.trigger || body.layer & c.weave.mask == 0 || c.weave.layer & body.mask == 0 || body.shape is .Mesh { .. } { continue }
-        out.push(Obstacle { shape: body.shape.rounded(), pose: state.pose, speed: state.speed, friction: std.f32.sqrt(body.dynamic_friction * c.weave.friction), who: e })
+        if bounds_of(p, p.bodies.items()[i].shape, p.states.items()[i].pose).intersects(reach) { found.push(e) }
     }
+    let out: Vec<Obstacle> = []
+    for e in found { if c.obstacle(p, e) is .Some(o) { out.push(o) } }
     out
+}
+
+/// What `e` is to the cloth, if the two can touch.
+priv fn Cloth.obstacle(c: Cloth, p: Physics, e: engine_ecs.Entity) -> Option<Obstacle> {
+    let .Some(i) = p.bodies.index_of(e) else { return .None }
+    let (body, state) = (p.bodies.items()[i], p.states.items()[i])
+    if body.trigger || body.layer & c.weave.mask == 0 || c.weave.layer & body.mask == 0 || body.shape is .Mesh { .. } { return .None }
+    .Some(Obstacle { shape: body.shape.rounded(), pose: state.pose, speed: state.speed, friction: std.f32.sqrt(body.dynamic_friction * c.weave.friction), who: e })
 }
 
 /// Pushes points out of a body, as it was `ago` seconds before the end of the step, and rubs them against it.

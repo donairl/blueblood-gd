@@ -164,7 +164,10 @@ pub fn hang_curtain(mut w: engine_ecs.World, mut assets: engine_render.Assets, l
   curtain slows a ball. Without that call it leaves bodies alone, which is right for flags and cheap.
 - `Weave { keeps_apart: true, .. }` keeps its folds off each other, for blankets that fall into a heap. Hanging
   cloth does not need it.
-- In a release build, a step takes about 1.6 ms for each 1000 points.
+- It goes to sleep once no point has moved 5 mm in half a second, and then costs almost nothing. `c.is_asleep()`
+  asks, `c.wake()` wakes. Another wind, a pin that moves, and bodies near it that come, move, change or go wake it
+  by themselves. Wind that changes in every step keeps it awake: give what lies out of the wind `math.Vec3.ZERO`.
+- In a release build, a step takes about 1.6 ms for each 1000 points that are awake.
   Several cloths can step at the same time with `std.tasks.par_for_chunks_mut`, as `demos/cloth` does.
 
 Keys and mouse buttons. A game names its own actions and never asks for a key in its rules:
