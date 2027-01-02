@@ -1,0 +1,44 @@
+namespace web_build
+
+priv fn get(path: str) -> Option<str> { path_asked_for("GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n") }
+
+test "a browser gets files of the folder and nothing outside it" {
+    assert get("/") == .Some("index.html")
+    assert get("/engine_render/shaders/pbr.frag?v=2") == .Some("engine_render/shaders/pbr.frag")
+    assert get("/a%20b.png") == .Some("a b.png")
+    for path in ["/../secret", "/a/../../secret", "/%2e%2e/secret", "/%2E%2e%2fsecret", "//etc/../../passwd", "/%", "/%zz", "/a%00b", "secret"] {
+        assert get(path) is .None
+    }
+    assert get("//etc/passwd") == .Some("etc/passwd")
+    for request in ["", "GET", "\r\n\r\n", "POST / HTTP/1.1\r\n\r\n"] { assert path_asked_for(request) is .None }
+}
+
+test "an answer says what it is and how long" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("out")?
+        std.sys.Fs.write("out/game.wasm", b"\0asm")?
+        let (head, body) = answer("out", "GET /game.wasm HTTP/1.1\r\n\r\n")
+        assert head.starts_with("HTTP/1.1 200 OK\r\n") && head.contains("Content-Type: application/wasm\r\n") && head.contains("Content-Length: 4\r\n") && head.ends_with("\r\n\r\n")
+        assert body == b"\0asm"
+        let (missing, _) = answer("out", "GET /favicon.ico HTTP/1.1\r\n\r\n")
+        assert missing.starts_with("HTTP/1.1 404 ")
+    }
+}
+
+test "the folder gets the page, the files and a list of them, also with the engine in a folder of its own" {
+    provide { std.sys.MemFs } {
+        for (folder, name) in [("sub/engine_web/page", "index.html"), ("sub/engine_web/page", "blueblood.js"), ("sub/engine_web/page", "glsl.js"), ("art/deep", "b.png"), ("art", "a.glb")] {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write(std.path.join(folder, name), b"12")?
+        }
+        assert engine_folder()? == "sub"
+        let files = files_of(["art", "./art/a.glb"])?
+        assert files == ["art/a.glb", "art/deep/b.png"].to_vec()
+        assert lay_out("sub", "build/web", files)? == 10
+        assert std.sys.Fs.read_text("build/web/files.json")? == "[\"art/a.glb\",\"art/deep/b.png\"]"
+        assert std.sys.Fs.read("build/web/art/deep/b.png")? == b"12" && std.sys.Fs.exists("build/web/glsl.js")?
+        for wrong in ["nowhere", "../outside", "/etc", "art/../.."] {
+            assert try { files_of([wrong.clone()])?; false } catch { Trouble { .. } => true, _ => ? }
+        }
+    }
+}

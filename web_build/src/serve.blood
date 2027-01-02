@@ -1,0 +1,105 @@
+namespace web_build
+
+priv const PORT: u16 = 8000
+/// Browsers open several connections at once, and some of them only in case.
+priv const WORKERS: u64 = 16
+priv const PATIENCE: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
+priv const LONGEST_REQUEST: u64 = 16_384
+
+/// Shows `folder` to browsers on this computer, and to nobody else, until the program is stopped. It is for trying a
+/// game out, not for the internet.
+priv fn serve(folder: str) needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port: PORT }, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("http://localhost:$PORT   (Ctrl+C ends it)")
+    std.tasks.for_n_unordered(WORKERS, WORKERS) { _ => while serve_one(listener, folder) {} }
+}
+
+/// Answers one request. Returns false if there can be no more of them.
+priv fn serve_one(listener: std.os.Fd, folder: str) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let peer = try { std.sys.Net.accept(listener)? } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("no more browsers can be served here: $kind")
+            return false
+        }
+    }
+    defer std.sys.Net.close_quiet(move peer)
+    try {
+        let request = with_timeout(PATIENCE) { read_request(peer)? }
+        let (head, body) = answer(folder, request)
+        std.sys.Net.send(peer, std.bytes.of_str(head))?
+        std.sys.Net.send(peer, body)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("a browser went away: $kind")
+            true
+        }
+        // It opened the connection only in case.
+        std.tasks.Timeout {} => true
+    }
+}
+
+/// All up to the empty line, or what there is if the browser stops before it.
+priv fn read_request(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < LONGEST_REQUEST {
+        if std.sys.Net.recv_upto(peer, mut got, 4096)? == 0 { break }
+        if std.text.from_utf8_lossy(got).contains("\r\n\r\n") { break }
+    }
+    std.text.from_utf8_lossy(got)
+}
+
+/// The file that a request asks for, as a path inside the folder, or nothing if it asks for something else.
+pub fn path_asked_for(request: str) -> Option<str> {
+    let line = request.split("\r\n")
+    let words = line[0].split(" ")
+    if words.len() != 3 || words[0] != "GET" || !words[1].starts_with("/") { return .None }
+    let asked = decode(words[1].split("?")[0]) ?? return .None
+    let path = std.path.normalize(".$asked")
+    if path == "." { return .Some("index.html") }
+    if path.starts_with("/") || path == ".." || path.starts_with("../") || path.contains("\0") { return .None }
+    .Some(path)
+}
+
+/// `%20` and the like, as the letters they stand for.
+priv fn decode(s: str) -> Option<str> {
+    let raw = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < raw.len() {
+        if raw[i] != '%' {
+            out.push(raw[i])
+            i += 1
+            continue
+        }
+        if i + 2 >= raw.len() { return .None }
+        out.push((digit(raw[i + 1])? * 16 + digit(raw[i + 2])?))
+        i += 3
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+priv fn digit(c: u8) -> Option<u8> {
+    match c {
+        x if x >= '0' && x <= '9' => .Some(c - '0')
+        x if x >= 'a' && x <= 'f' => .Some(c - 'a' + 10)
+        x if x >= 'A' && x <= 'F' => .Some(c - 'A' + 10)
+        _ => .None
+    }
+}
+
+/// What browsers insist on knowing: they run neither a script nor a page of an unknown kind.
+pub fn kind_of(path: str) -> str {
+    for (end, kind) in [(".html", "text/html; charset=utf-8"), (".js", "text/javascript"), (".json", "application/json"), (".wasm", "application/wasm"), (".png", "image/png")] { if path.ends_with(end) { return kind.clone() } }
+    "application/octet-stream"
+}
+
+priv fn answer(folder: str, request: str) -> (str, Vec<u8>) needs { std.sys.Fs } {
+    let (status, kind, body) = match path_asked_for(request) {
+        .Some(path) => try { ("200 OK", kind_of(path), std.sys.Fs.read(std.path.join(folder, path))?) } catch { std.sys.IoError { .. } => ("404 Not Found", "text/plain", b"There is no such file.".to_vec()) }
+        .None => ("400 Bad Request", "text/plain", b"Only files can be asked for.".to_vec())
+    }
+    // A game that was built again has to be fetched again.
+    ("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", move body)
+}

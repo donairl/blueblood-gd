@@ -1,0 +1,122 @@
+namespace web_build
+
+priv const USAGE: str = "usage: blood run web_build.main -- PACKAGE OUT [FILE_OR_FOLDER ..] [--serve]   (from the workspace root)
+
+Builds a game for the browser into the folder OUT, which any web server can give out. The engine's shaders and font
+come along by themselves; name whatever else the game reads, by the paths it uses. --serve shows the folder at
+http://localhost:8000 afterwards. BLOOD names the compiler, if it is not `blood`, and WASM_LD the linker, if it is
+not `wasm-ld`."
+
+/// Set to the real linker when the compiler runs this program in the linker's place.
+priv const LINKER: str = "BLUEBLOOD_WASM_LD"
+
+/// What was wrong, in words for the person at the keyboard.
+pub struct Trouble { pub text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if std.sys.Env.var(LINKER) is .Some(linker) { return link(linker, args) }
+        let words: Vec<str> = []
+        let serves = false
+        for a in args {
+            if a == "--serve" { serves = true } else if a.starts_with("-") { words.clear(); break } else { words.push(a.clone()) }
+        }
+        if words.len() < 2 {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        try {
+            build(words[0], words[1], words[2..])?
+            if serves { provide { std.tasks.PoolTasks } { serve(words[1])? } }
+            0
+        } catch {
+            Trouble { text } => report(text)
+            std.sys.IoError { path, kind } => report("$path: $kind")
+        }
+    }
+}
+
+priv fn report(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("web_build: $text")
+    1
+}
+
+/// Runs the linker with two more words: what the page does for the game is not there to link with, and the page
+/// needs the game's memory. Saying so in package.blood would stop the tests, which are linked for this computer and
+/// not for a browser.
+priv fn link(linker: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let all = ["--allow-undefined", "--export-memory"].to_vec()
+    for a in args { all.push(a.clone()) }
+    try {
+        let done = std.sys.Process.run_status(std.sys.Command { program: linker.clone(), args: all, cwd: "", stdout: .Inherit, stderr: .Inherit, timeout_ns: 0 })?
+        if done.status is .Code { code } { code } else { 1 }
+    } catch { std.sys.IoError { path, kind } => report("$path: $kind") }
+}
+
+priv fn compile(package: str, wasm: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    let .Some(linker) = std.sys.which(std.sys.Env.var("WASM_LD") ?? "wasm-ld", .AllowScripts) else { fail Trouble { text: "wasm-ld is missing: it comes with LLVM's lld" } }
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name != "BLOOD_WASM_LD" && name != LINKER { env.push("$name=$value") } }
+    env.push("BLOOD_WASM_LD=${std.sys.Process.self_path()?}")
+    env.push("$LINKER=$linker")
+    let args = ["build", package.clone(), "--release", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", wasm.clone()].to_vec()
+    let done = std.sys.Process.run_status(std.sys.Command { program: std.sys.Env.var("BLOOD") ?? "blood", args, cwd: "", env: .Some(env), stdout: .Inherit, stderr: .Inherit, timeout_ns: 0 })?
+    if done.status != (.Code { code: 0 }) { fail Trouble { text: "$package was not built" } }
+}
+
+/// The folder that holds the engine's packages: this one, or one in it where the engine is a submodule.
+pub fn engine_folder() -> str needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    let mark = "engine_web/page/index.html"
+    if std.sys.Fs.exists(mark)? { return "" }
+    for e in std.sys.Fs.list(".")? { if e.kind == .Dir && std.sys.Fs.exists(std.path.join(e.name, mark))? { return e.name.clone() } }
+    fail Trouble { text: "engine_web is not here: run this from the folder with workspace.blood" }
+}
+
+/// The files that the game can read, sorted and each once, by the paths it uses.
+pub fn files_of(wanted: [str]) -> Vec<str> needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    let files: Vec<str> = []
+    for w in wanted {
+        let path = std.path.normalize(w)
+        if path.starts_with("/") || path == ".." || path.starts_with("../") { fail Trouble { text: "$w is outside the workspace, and a page cannot reach it" } }
+        if !std.sys.Fs.exists(path)? { fail Trouble { text: "$w: there is nothing there" } }
+        if std.sys.Fs.stat(path)?.kind != .Dir {
+            files.push(path)
+            continue
+        }
+        for e in std.fs_ops.walk_dir(path)? { if !e.is_dir { files.push(std.path.normalize(e.path)) } }
+    }
+    files.sort()
+    files.dedup()
+    files
+}
+
+priv fn copy(from_path: str, to: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?
+    let bytes = std.sys.Fs.read(from_path)?
+    let size = bytes.len()
+    std.sys.Fs.write(to, bytes)?
+    size
+}
+
+/// Puts everything but the game itself into `out`: the page, and `files` with a list of them. Returns their size.
+pub fn lay_out(engine: str, out: str, files: Vec<str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = 0u64
+    for f in files { size += copy(f, std.path.join(out, f))? }
+    for name in ["index.html", "blueblood.js", "glsl.js"] { size += copy(std.path.join(engine, "engine_web/page/$name"), std.path.join(out, name))? }
+    std.sys.Fs.write(std.path.join(out, "files.json"), std.bytes.of_str(std.json.encode(files)))?
+    size
+}
+
+priv fn build(package: str, out: str, more: [str]) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let engine = engine_folder()?
+    let wanted = [std.path.join(engine, "engine_render/shaders"), std.path.join(engine, "engine_render/fonts/sans.png")].to_vec()
+    for m in more { wanted.push(m.clone()) }
+    // Before the slow part, so that a wrong name is told at once.
+    let files = files_of(wanted)?
+    std.sys.Fs.make_dir_all(out)?
+    let wasm = std.path.join(out, "game.wasm")
+    compile(package, wasm)?
+    let size = lay_out(engine, out, files)? + std.sys.Fs.stat(wasm)?.len
+    std.sys.Stdio.eprintln("$out: ${files.len()} files and the game, ${size / 1000} kB")
+}

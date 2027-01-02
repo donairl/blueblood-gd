@@ -56,7 +56,7 @@ What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
 ## Requirements
 
 - Linux on x86-64. Other systems are not set up: only Linux has link settings. Games can also be built for
-  [browsers](docs/web.md), which takes `wasm-ld` and Python.
+  [browsers](docs/web.md), which takes `wasm-ld`.
 - Blood 0.0.29, the version `workspace.blood` pins, and Clang 16 or newer, which Blood needs
 - SDL3 and libOpenGL (part of GLVND), with their development files
 - A graphics driver with OpenGL 4.5
@@ -83,7 +83,7 @@ Press Esc or close the window to quit.
 A game can run in a browser as well, with WebGL2: see [docs/web.md](docs/web.md).
 
 ```sh
-python3 engine_web/build.py web_starter build/web --serve   # then open http://localhost:8000
+blood run web_build.main -- web_starter build/web --serve   # then open http://localhost:8000
 ```
 
 In the temple demo a camera glides round the clearing until you click the button at the bottom, which
@@ -164,6 +164,7 @@ Python script without dependencies:
 | `engine_render` | Meshes, materials, textures, shaders, text and the drawing passes, without any OpenGL calls |
 | `engine_platform` | The SDL3 window, speakers and gamepads, and the OpenGL 4.5 backend |
 | `engine_web` | The same for a browser: WebGL2, WebAudio, and a page to show it in |
+| `web_build` | Builds a game into a folder for a web server, and shows it |
 | `demos/*` | Programs that use the engine |
 
 A few rules hold throughout:

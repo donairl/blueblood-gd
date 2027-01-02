@@ -4,12 +4,17 @@
 WebGL2. A game for the desktop is not changed by it.
 
 ```sh
-python3 engine_web/build.py web_starter build/web --serve     # then open http://localhost:8000
+blood run web_build.main -- web_starter build/web --serve     # then open http://localhost:8000
 ```
 
 `build/web` is all there is to put on a web server: a page, two scripts, `game.wasm` and the files that the game
-reads. It takes Blood, `wasm-ld` (from LLVM's lld) and Python. Name what else your game reads after the folder, by the
+reads. It takes Blood and `wasm-ld` (from LLVM's lld), nothing else. Name what else your game reads after the folder, by the
 paths it uses, such as `demos/mygame/models`.
+
+The two scripts are JavaScript because a browser gives WebGL, sound and input to nothing else: WebAssembly has to
+ask for them through it. A game needs none of its own.
+
+Where the engine is a submodule, the workspace also has to name `engine_audio`, `engine_web` and `web_build`.
 
 ## What differs from the desktop
 
