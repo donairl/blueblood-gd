@@ -1,0 +1,571 @@
+/// RANGKA-7. A walking robot, 2.37 m tall, made to be exported for a game and put on bones there.
+/// Units are metres, +Y is up, the robot looks along +Z, and it stands on the origin.
+///
+/// This is a film for Bloodshot, not a part of the engine: see `skills/bloodshot/SKILL.md`.
+/// Every piece is named "b<bone> m<look>", so that `make_robot.py` can put it on its bone.
+namespace bloodshot.robot
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+// The bones, in the order of `BONES` in make_robot.py. The right side follows the left.
+priv const HIPS: u64 = 0
+priv const SPINE: u64 = 1
+priv const CHEST: u64 = 2
+priv const NECK: u64 = 3
+priv const HEAD: u64 = 4
+priv const LEFT: u64 = 5
+priv const RIGHT: u64 = 11
+priv const ARM: u64 = 0
+priv const FORE: u64 = 1
+priv const HAND: u64 = 2
+priv const THIGH: u64 = 3
+priv const SHIN: u64 = 4
+priv const FOOT: u64 = 5
+priv const BONES: u64 = 17
+
+// The looks, in the order of `ROBOT_LOOKS` in make_robot.py.
+priv const STEEL: u64 = 0
+priv const DARK: u64 = 1
+priv const PLATE: u64 = 2
+priv const PAINT: u64 = 3
+priv const CHROME: u64 = 4
+priv const RUBBER: u64 = 5
+priv const LIGHT: u64 = 6
+priv const CORE: u64 = 7
+priv const GLASS: u64 = 8
+priv const LOOKS: u64 = 9
+
+priv fn look(i: u64) -> bloodshot.Material3D {
+    if i == STEEL { return bloodshot.Material3D { albedo: v(0.56, 0.58, 0.62), metallic: 1.0, roughness: 0.32 } }
+    if i == DARK { return bloodshot.Material3D { albedo: v(0.045, 0.05, 0.055), metallic: 0.7, roughness: 0.42 } }
+    if i == PLATE { return bloodshot.Material3D { albedo: v(0.86, 0.87, 0.88), roughness: 0.28 } }
+    if i == PAINT { return bloodshot.Material3D { albedo: v(0.95, 0.22, 0.03), roughness: 0.32 } }
+    if i == CHROME { return bloodshot.Material3D { albedo: v(0.92, 0.93, 0.95), metallic: 1.0, roughness: 0.08 } }
+    if i == RUBBER { return bloodshot.Material3D { albedo: v(0.015, 0.015, 0.017), roughness: 0.75 } }
+    if i == LIGHT { return bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(0.9, 5.1, 6.0) } }
+    if i == CORE { return bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(4.5, 1.9, 0.36) } }
+    bloodshot.Material3D { albedo: v(0.70, 0.90, 1.0), roughness: 0.05, ior: 1.5 }
+}
+
+/// All the pieces: one mesh for each bone and look.
+priv struct Kit { meshes: Vec<bloodshot.Mesh3D> }
+
+priv fn kit() -> Kit {
+    let meshes: Vec<bloodshot.Mesh3D> = []
+    for _i in 0..(BONES * LOOKS) { meshes.push(bloodshot.Mesh3D {}) }
+    Kit { meshes }
+}
+
+priv fn put(mut k: Kit, bone: u64, look: u64, m: bloodshot.Mesh3D) {
+    k.meshes[bone * LOOKS + look].push_mesh(m, bloodshot.Transform3D {})
+}
+
+priv fn put_at(mut k: Kit, bone: u64, look: u64, m: bloodshot.Mesh3D, xf: bloodshot.Transform3D) {
+    k.meshes[bone * LOOKS + look].push_mesh(m, xf)
+}
+
+// ---------------------------------------------------------------- shapes
+
+priv fn tube(a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32, around: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: around, cap: true })
+    m
+}
+
+/// A ball with its own radius along each axis.
+priv fn ball(c: bloodshot.V3, r: bloodshot.V3, detail: u32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, detail), bloodshot.Transform3D { origin: c }.scaled(r.x, r.y, r.z))
+    m
+}
+
+priv fn round(c: bloodshot.V3, r: f32) -> bloodshot.Mesh3D { ball(c, v(r, r, r), 2u32) }
+
+/// A ring of round section around `axis`.
+priv fn hoop(c: bloodshot.V3, axis: bloodshot.V3, major: f32, minor: f32, around: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.mesh_torus(major, minor, around, 6), bloodshot.Transform3D.align_y(c, axis))
+    m
+}
+
+/// A box with round edges, leaning back by `lean` around X.
+priv fn block(c: bloodshot.V3, size: bloodshot.V3, r: f32, lean: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_box(size, r, if r < 0.007 { 1 } else { 2 }, bloodshot.Transform3D { origin: c }.pitch(lean))
+    m
+}
+
+/// The head of a bolt, lying along `axis`.
+priv fn bolt(c: bloodshot.V3, axis: bloodshot.V3, across: f32, height: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.hex_nut(across, height, 0.0, height * 0.2), bloodshot.Transform3D.align_y(c, axis))
+    m
+}
+
+/// A hollow sleeve around the upright line through (`x`, `z`): `outer` goes up its outside as (radius, height),
+/// the wall is `wall` thick, and `deep` makes it less or more deep than it is wide.
+priv fn sleeve(x: f32, z: f32, deep: f32, outer: [(f32, f32)], wall: f32, around: u32) -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    for (r, y) in outer { path.push(bloodshot.profile3d(r, y)) }
+    let n = outer.len
+    for i in 0..n {
+        let (r, y) = outer[n - 1 - i]
+        path.push(bloodshot.profile3d(r - wall, y))
+    }
+    let (r0, y0) = outer[0]
+    path.push(bloodshot.profile3d(r0, y0))
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.lathe_profile(path.view_of(), bloodshot.LatheOptions { segments: around }), bloodshot.Transform3D { origin: v(x, 0.0, z) }.scaled(1.0, 1.0, deep))
+    m
+}
+
+/// A solid turned shape around the upright line through (`x`, `z`), from the axis at the bottom to the axis at the top.
+priv fn turned(x: f32, z: f32, deep: f32, outer: [(f32, f32)], around: u32) -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = []
+    let (_ra, ya) = outer[0]
+    let (_rb, yb) = outer[outer.len - 1]
+    path.push(bloodshot.profile3d(0.0, ya))
+    for (r, y) in outer { path.push(bloodshot.profile3d(r, y)) }
+    path.push(bloodshot.profile3d(0.0, yb))
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.lathe_profile(path.view_of(), bloodshot.LatheOptions { segments: around }), bloodshot.Transform3D { origin: v(x, 0.0, z) }.scaled(1.0, 1.0, deep))
+    m
+}
+
+/// A plate seen from the side: `outline` is (z, y), and it is `width` wide around `x`.
+priv fn profile(x: f32, width: f32, bevel: f32, outline: [(f32, f32)]) -> bloodshot.Mesh3D {
+    let pts: Vec<bloodshot.Point2> = []
+    for (z, y) in outline { pts.push(bloodshot.pt2(z, y)) }
+    let none: Vec<Vec<bloodshot.Point2>> = []
+    let flat = bloodshot.Mesh3D.extrude_polygon(pts.view_of(), none.view_of(), bloodshot.ExtrudeOptions { depth: width, bevel, bevel_segments: 2u32 })
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(flat, bloodshot.Transform3D { x: v(0.0, 0.0, 1.0), y: v(0.0, 1.0, 0.0), z: v(1.0, 0.0, 0.0), origin: v(x, 0.0, 0.0) })
+    m
+}
+
+/// A shape from distances, with `cell` between samples, brought down to about `tris` triangles.
+priv fn carved(ops: Vec<bloodshot.SdfOp3D>, low: bloodshot.V3, high: bloodshot.V3, cell: f32, tris: u32) -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let d = high.sub(low)
+    let fine = bloodshot.sdf_mesh(ops.view_of(), bloodshot.SdfGrid3D {
+        min: low, max: high
+        nx: std.f32.ceil(d.x / cell).to_u32(), ny: std.f32.ceil(d.y / cell).to_u32(), nz: std.f32.ceil(d.z / cell).to_u32()
+        max_tris: 3_000_000u32
+    })?
+    fine.welded(cell * 0.05).decimated(bloodshot.DecimateSpec { target_tris: tris, crease_deg: 42.0 })
+}
+
+// ---------------------------------------------------------------- the shells
+
+/// A flat cut: what is on the side that `normal` points to is taken away.
+priv fn cut(point: bloodshot.V3, normal: bloodshot.V3) -> bloodshot.SdfOp3D { .Plane { point, normal: normal.unit() } }
+
+priv fn chest_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.0, 1.745, -0.005), half: v(0.175, 0.045, 0.05), radius: 0.075 }
+        .Box { center: v(0.0, 1.585, 0.0), half: v(0.105, 0.035, 0.035), radius: 0.06 }
+        .SmoothUnion { k: 0.06 }
+        .Sphere { center: v(0.105, 1.735, 0.075), radius: 0.10 }
+        .SmoothUnion { k: 0.03 }
+        .Sphere { center: v(-0.105, 1.735, 0.075), radius: 0.10 }
+        .SmoothUnion { k: 0.03 }
+        cut(v(0.0, 0.0, 0.166), v(0.0, 0.0, 1.0))
+        .SmoothIntersect { k: 0.012 }
+        .Sphere { center: v(0.0, 1.665, 0.165), radius: 0.082 }
+        .SmoothSubtract { k: 0.012 }
+        .Cylinder { a: v(0.0, 1.80, 0.0), b: v(0.0, 1.96, 0.0), radius: 0.062 }
+        .Subtract
+        .Sphere { center: v(0.36, 1.80, 0.0), radius: 0.105 }
+        .Subtract
+        .Sphere { center: v(-0.36, 1.80, 0.0), radius: 0.105 }
+        .Subtract
+        // The gaps between its plates: the dark body shows in them.
+        .Box { center: v(0.0, 1.572, 0.0), half: v(0.4, 0.0045, 0.4), radius: 0.0 }
+        .Subtract
+        .Box { center: v(0.0, 1.53, 0.12), half: v(0.0045, 0.042, 0.12), radius: 0.0 }
+        .Subtract
+        .Box { center: v(0.165, 1.78, 0.12), half: v(0.004, 0.2, 0.12), radius: 0.0 }
+        .Subtract
+        .Box { center: v(-0.165, 1.78, 0.12), half: v(0.004, 0.2, 0.12), radius: 0.0 }
+        .Subtract
+    ]
+    carved(ops, v(-0.32, 1.46, -0.18), v(0.32, 1.92, 0.21), 0.0035, 4200u32)?
+}
+
+priv fn pelvis_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.0, 1.10, 0.0), half: v(0.095, 0.03, 0.04), radius: 0.06 }
+        .Box { center: v(0.0, 1.02, 0.045), half: v(0.03, 0.04, 0.02), radius: 0.035 }
+        .SmoothUnion { k: 0.04 }
+        .Sphere { center: v(0.17, 1.05, 0.0), radius: 0.098 }
+        .SmoothSubtract { k: 0.01 }
+        .Sphere { center: v(-0.17, 1.05, 0.0), radius: 0.098 }
+        .SmoothSubtract { k: 0.01 }
+    ]
+    carved(ops, v(-0.21, 0.92, -0.15), v(0.21, 1.23, 0.16), 0.004, 1800u32)?
+}
+
+priv fn helmet() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.0, 2.135, -0.01), half: v(0.028, 0.035, 0.045), radius: 0.072 }
+        .Box { center: v(0.0, 2.055, 0.05), half: v(0.03, 0.012, 0.022), radius: 0.03 }
+        .SmoothUnion { k: 0.03 }
+        .Box { center: v(0.0, 2.128, 0.12), half: v(0.14, 0.016, 0.085), radius: 0.01 }
+        .SmoothSubtract { k: 0.006 }
+    ]
+    carved(ops, v(-0.14, 1.98, -0.17), v(0.14, 2.28, 0.15), 0.0035, 2400u32)?
+}
+
+/// The left shoulder's cover: a dome that is hollow below.
+priv fn pauldron() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Sphere { center: v(0.385, 1.815, 0.0), radius: 0.118 }
+        .Sphere { center: v(0.365, 1.79, 0.0), radius: 0.092 }
+        .Subtract
+        .Plane { point: v(0.0, 1.77, 0.0), normal: v(0.0, -1.0, 0.0) }
+        .Intersect
+        .Plane { point: v(0.30, 0.0, 0.0), normal: v(-1.0, 0.0, 0.0) }
+        .Intersect
+        cut(v(0.0, 0.0, 0.098), v(0.0, 0.0, 1.0)), .SmoothIntersect { k: 0.02 }
+        cut(v(0.0, 0.0, -0.098), v(0.0, 0.0, -1.0)), .SmoothIntersect { k: 0.02 }
+        cut(v(0.385, 1.918, 0.0), v(-0.35, 1.0, 0.0)), .SmoothIntersect { k: 0.02 }
+        // Two plates, one over the other.
+        .Box { center: v(0.4, 1.822, 0.0), half: v(0.2, 0.004, 0.2), radius: 0.0 }
+        .Subtract
+    ]
+    carved(ops, v(0.28, 1.75, -0.14), v(0.52, 1.95, 0.14), 0.0035, 2400u32)?
+}
+
+/// The left upper arm's cover.
+priv fn arm_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.376, 1.585, 0.0), half: v(0.022, 0.075, 0.02), radius: 0.038 }
+        cut(v(0.422, 1.472, 0.0), v(1.0, -0.15, 0.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.330, 1.472, 0.0), v(-1.0, -0.15, 0.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.0, 1.472, 0.044), v(0.0, -0.15, 1.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.0, 1.472, -0.044), v(0.0, -0.15, -1.0)), .SmoothIntersect { k: 0.012 }
+        .Cylinder { a: v(0.368, 1.80, 0.0), b: v(0.382, 1.38, 0.0), radius: 0.041 }
+        .Subtract
+        .Box { center: v(0.442, 1.59, 0.0), half: v(0.012, 0.072, 0.010), radius: 0.002 }
+        .Subtract
+    ]
+    carved(ops, v(0.29, 1.45, -0.08), v(0.46, 1.72, 0.08), 0.003, 1000u32)?
+}
+
+/// The left forearm's cover, with a fin on its outside.
+priv fn fore_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.38, 1.215, 0.0), half: v(0.022, 0.095, 0.02), radius: 0.038 }
+        .Box { center: v(0.44, 1.25, 0.0), half: v(0.006, 0.06, 0.016), radius: 0.010 }
+        .SmoothUnion { k: 0.02 }
+        cut(v(0.424, 1.082, 0.0), v(1.0, -0.12, 0.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.336, 1.082, 0.0), v(-1.0, -0.12, 0.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.0, 1.082, 0.042), v(0.0, -0.12, 1.0)), .SmoothIntersect { k: 0.012 }
+        cut(v(0.0, 1.082, -0.042), v(0.0, -0.12, -1.0)), .SmoothIntersect { k: 0.012 }
+        .Cylinder { a: v(0.38, 1.40, 0.0), b: v(0.38, 1.0, 0.0), radius: 0.034 }
+        .Subtract
+    ]
+    carved(ops, v(0.30, 1.06, -0.08), v(0.48, 1.37, 0.08), 0.003, 1000u32)?
+}
+
+/// The left thigh's cover: higher on the outside, narrower at the knee, in two plates.
+priv fn thigh_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.17, 0.815, 0.005), half: v(0.045, 0.115, 0.05), radius: 0.04 }
+        cut(v(0.232, 0.66, 0.0), v(1.0, -0.22, 0.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.108, 0.66, 0.0), v(-1.0, -0.22, 0.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.0, 0.66, 0.070), v(0.0, -0.22, 1.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.0, 0.66, -0.062), v(0.0, -0.22, -1.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.17, 0.955, 0.0), v(-0.5, 1.0, 0.0)), .SmoothIntersect { k: 0.01 }
+        .Cylinder { a: v(0.17, 1.1, 0.0), b: v(0.17, 0.5, 0.0), radius: 0.05 }
+        .Subtract
+        .Box { center: v(0.17, 0.735, 0.0), half: v(0.2, 0.004, 0.2), radius: 0.0 }
+        .Subtract
+        .Box { center: v(0.17, 0.84, 0.104), half: v(0.014, 0.082, 0.014), radius: 0.002 }
+        .Subtract
+    ]
+    carved(ops, v(0.07, 0.64, -0.10), v(0.27, 0.99, 0.11), 0.0035, 1500u32)?
+}
+
+/// The left shin's cover: higher at the front, narrower at the ankle, in two plates.
+priv fn shin_shell() -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let ops: Vec<bloodshot.SdfOp3D> = [
+        .Box { center: v(0.17, 0.335, 0.012), half: v(0.035, 0.125, 0.04), radius: 0.04 }
+        cut(v(0.222, 0.17, 0.0), v(1.0, -0.18, 0.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.118, 0.17, 0.0), v(-1.0, -0.18, 0.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.0, 0.17, 0.064), v(0.0, -0.20, 1.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.0, 0.17, -0.050), v(0.0, -0.25, -1.0)), .SmoothIntersect { k: 0.015 }
+        cut(v(0.17, 0.485, 0.0), v(0.0, 1.0, -0.5)), .SmoothIntersect { k: 0.01 }
+        .Cylinder { a: v(0.17, 0.6, 0.0), b: v(0.17, 0.1, 0.0), radius: 0.048 }
+        .Subtract
+        .Box { center: v(0.17, 0.245, 0.0), half: v(0.2, 0.004, 0.2), radius: 0.0 }
+        .Subtract
+    ]
+    carved(ops, v(0.08, 0.15, -0.09), v(0.26, 0.52, 0.11), 0.0035, 1500u32)?
+}
+
+// ---------------------------------------------------------------- the body
+
+priv fn body(mut k: Kit) fails { bloodshot.Error } {
+    let x = v(1.0, 0.0, 0.0)
+    let z = v(0.0, 0.0, 1.0)
+
+    // Hips: a white shell with a socket each side, and a dark ball in each for the leg.
+    put(mut k, HIPS, PLATE, pelvis_shell()?)
+    put(mut k, HIPS, DARK, bloodshot.Mesh3D.ring(0.0, 0.118, 0.05, 0.008, 32).clone_at(v(0.0, 1.195, 0.0)))
+    put(mut k, HIPS, PAINT, block(v(0.0, 1.148, 0.094), v(0.15, 0.024, 0.02), 0.006, 0.0))
+    put(mut k, HIPS, LIGHT, block(v(0.0, 1.11, -0.098), v(0.11, 0.012, 0.012), 0.003, 0.0))
+    put(mut k, HIPS, STEEL, bolt(v(0.0, 1.03, 0.112), z, 0.032, 0.012))
+    for s in [1.0f32, -1.0f32] {
+        put(mut k, HIPS, DARK, round(v(s * 0.17, 1.05, 0.0), 0.076))
+        put(mut k, HIPS, STEEL, tube(v(s * 0.225, 1.05, 0.0), v(s * 0.258, 1.05, 0.0), 0.046, 0.040, 20))
+        put(mut k, HIPS, LIGHT, hoop(v(s * 0.246, 1.05, 0.0), x, 0.052, 0.008, 24))
+        put(mut k, HIPS, STEEL, bolt(v(s * 0.262, 1.05, 0.0), x, 0.034, 0.012))
+        // A piston each side of the waist: the sleeve on the hips, and the rod comes down into it from the chest.
+        put(mut k, HIPS, DARK, tube(v(s * 0.118, 1.17, -0.025), v(s * 0.132, 1.36, -0.03), 0.022, 0.022, 12))
+        put(mut k, CHEST, CHROME, tube(v(s * 0.125, 1.27, -0.028), v(s * 0.145, 1.55, -0.035), 0.011, 0.011, 10))
+    }
+
+    // The waist: a dark bellows that bends, with the backbone behind it.
+    let folds: Vec<(f32, f32)> = []
+    for i in 0..=14u32 {
+        let t = i.to_f32() / 14.0
+        let out = if i % 2u32 == 0u32 { 0.0f32 } else { 0.013f32 }
+        folds.push((0.112 + 0.032 * t + out, 1.185 + 0.375 * t))
+    }
+    put(mut k, SPINE, RUBBER, turned(0.0, 0.0, 0.60, folds.view_of(), 28u32))
+    for i in 0..6u32 {
+        let y = 1.215 + 0.062 * i.to_f32()
+        put(mut k, SPINE, STEEL, turned(0.0, -0.088, 1.0, [(0.030, y - 0.021), (0.038, y - 0.013), (0.038, y + 0.013), (0.030, y + 0.021)], 14u32))
+        put(mut k, SPINE, LIGHT, ball(v(0.0, y, -0.127), v(0.009, 0.009, 0.006), 1u32))
+    }
+
+    // The chest: a white shell with the reactor sunk into its front.
+    put(mut k, CHEST, PLATE, chest_shell()?)
+    put(mut k, CHEST, DARK, ball(v(0.0, 1.69, -0.01), v(0.19, 0.16, 0.10), 2u32))
+    put(mut k, CHEST, CORE, ball(v(0.0, 1.665, 0.094), v(0.056, 0.056, 0.018), 2u32))
+    put(mut k, CHEST, GLASS, ball(v(0.0, 1.665, 0.104), v(0.068, 0.068, 0.030), 2u32))
+    put(mut k, CHEST, CHROME, hoop(v(0.0, 1.665, 0.134), z, 0.075, 0.009, 32))
+    put(mut k, CHEST, CHROME, hoop(v(0.0, 1.665, 0.124), z, 0.034, 0.004, 20))
+    for i in 0..3u32 {
+        let a = 2.0944 * i.to_f32() + 0.5236
+        let dir = v(std.f32.cos(a), std.f32.sin(a), 0.0)
+        put(mut k, CHEST, STEEL, tube(v(0.0, 1.665, 0.122).add(dir.mul(0.036)), v(0.0, 1.665, 0.128).add(dir.mul(0.072)), 0.005, 0.005, 6))
+    }
+    put(mut k, CHEST, DARK, bloodshot.Mesh3D.ring(0.040, 0.082, 0.05, 0.010, 28).clone_at(v(0.0, 1.87, 0.0)))
+    put(mut k, CHEST, DARK, tube(v(-0.33, 1.80, 0.0), v(0.33, 1.80, 0.0), 0.05, 0.05, 16))
+    for s in [1.0f32, -1.0f32] {
+        put(mut k, CHEST, PAINT, block(v(s * 0.165, 1.868, 0.0), v(0.11, 0.022, 0.15), 0.008, 0.0))
+        put(mut k, CHEST, LIGHT, block(v(s * 0.118, 1.555, 0.093), v(0.05, 0.010, 0.012), 0.003, 0.0))
+    }
+
+    // The pack on its back, with two nozzles that glow.
+    put(mut k, CHEST, DARK, block(v(0.0, 1.71, -0.158), v(0.27, 0.24, 0.10), 0.03, 0.0))
+    put(mut k, CHEST, PLATE, block(v(0.0, 1.745, -0.203), v(0.15, 0.12, 0.03), 0.012, 0.0))
+    put(mut k, CHEST, PAINT, block(v(0.0, 1.665, -0.206), v(0.15, 0.018, 0.016), 0.005, 0.0))
+    for s in [1.0f32, -1.0f32] {
+        put(mut k, CHEST, LIGHT, block(v(s * 0.108, 1.73, -0.207), v(0.014, 0.13, 0.010), 0.003, 0.0))
+        put(mut k, CHEST, STEEL, sleeve(s * 0.078, -0.165, 1.0, [(0.034, 1.505), (0.046, 1.52), (0.048, 1.60)], 0.008, 20u32))
+        put(mut k, CHEST, CORE, tube(v(s * 0.078, 1.535, -0.165), v(s * 0.078, 1.548, -0.165), 0.038, 0.038, 16))
+    }
+
+    // The neck: a column in rings.
+    put(mut k, NECK, STEEL, tube(v(0.0, 1.84, 0.0), v(0.0, 2.04, 0.0), 0.034, 0.030, 16))
+    for i in 0..3u32 { put(mut k, NECK, DARK, hoop(v(0.0, 1.915 + 0.038 * i.to_f32(), 0.0), v(0.0, 1.0, 0.0), 0.036, 0.011, 20)) }
+    for s in [1.0f32, -1.0f32] { put(mut k, NECK, CHROME, tube(v(s * 0.052, 1.87, -0.03), v(s * 0.046, 2.04, -0.02), 0.008, 0.008, 8)) }
+
+    // The head: a white helmet, cut across for one long eye behind glass.
+    let front = -1.5708f32
+    put(mut k, HEAD, PLATE, helmet()?)
+    put(mut k, HEAD, DARK, ball(v(0.0, 2.135, -0.005), v(0.090, 0.095, 0.100), 2u32))
+    put_at(mut k, HEAD, LIGHT, bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions { r_inner: 0.088, r_outer: 0.0985, height: 0.011, start_rad: front - 0.62, sweep_rad: 1.24, segments: 14 }), bloodshot.Transform3D { origin: v(0.0, 2.128, 0.0) })
+    put_at(mut k, HEAD, GLASS, bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions { r_inner: 0.097, r_outer: 0.103, height: 0.046, start_rad: front - 1.45, sweep_rad: 2.90, segments: 22 }), bloodshot.Transform3D { origin: v(0.0, 2.128, 0.0) })
+    put(mut k, HEAD, PAINT, block(v(0.0, 2.236, -0.03), v(0.022, 0.026, 0.16), 0.008, -0.10))
+    for s in [1.0f32, -1.0f32] {
+        put(mut k, HEAD, DARK, tube(v(s * 0.086, 2.105, -0.03), v(s * 0.114, 2.105, -0.03), 0.040, 0.036, 18))
+        put(mut k, HEAD, LIGHT, hoop(v(s * 0.113, 2.105, -0.03), x, 0.025, 0.005, 18))
+        put(mut k, HEAD, STEEL, bolt(v(s * 0.117, 2.105, -0.03), x, 0.026, 0.008))
+    }
+    put(mut k, HEAD, STEEL, tube(v(0.100, 2.13, -0.045), v(0.118, 2.36, -0.085), 0.006, 0.004, 6))
+    put(mut k, HEAD, CORE, round(v(0.118, 2.366, -0.086), 0.011))
+}
+
+// ---------------------------------------------------------------- an arm and a leg
+
+/// The covers of the left side. The right side uses them in a mirror.
+priv struct Shells { pad: bloodshot.Mesh3D, arm: bloodshot.Mesh3D, fore: bloodshot.Mesh3D, thigh: bloodshot.Mesh3D, shin: bloodshot.Mesh3D }
+
+/// The arm and the leg of one side: `s` is 1 for the left and -1 for the right, and `first` is its first bone.
+priv fn limbs(mut k: Kit, s: f32, first: u64, shells: Shells) {
+    let side = bloodshot.Transform3D {}.scaled(s, 1.0, 1.0)
+    let x = v(1.0, 0.0, 0.0)
+    let up = v(0.0, 1.0, 0.0)
+
+    // The shoulder and the upper arm.
+    let arm = first + ARM
+    put_at(mut k, arm, DARK, round(v(0.36, 1.80, 0.0), 0.070), side)
+    put_at(mut k, arm, PLATE, shells.pad, side)
+    put_at(mut k, arm, PAINT, block(v(0.498, 1.832, 0.0), v(0.016, 0.046, 0.10), 0.005, 0.0), side)
+    put_at(mut k, arm, DARK, tube(v(0.366, 1.77, 0.0), v(0.38, 1.43, 0.0), 0.036, 0.032, 14), side)
+    put_at(mut k, arm, PLATE, shells.arm, side)
+    put_at(mut k, arm, LIGHT, block(v(0.431, 1.59, 0.0), v(0.008, 0.13, 0.012), 0.003, 0.0), side)
+    put_at(mut k, arm, STEEL, tube(v(0.372, 1.70, -0.070), v(0.376, 1.57, -0.068), 0.016, 0.016, 10), side)
+    put_at(mut k, arm, CHROME, tube(v(0.376, 1.58, -0.068), v(0.38, 1.44, -0.05), 0.008, 0.008, 8), side)
+
+    // The elbow and the forearm.
+    let fore = first + FORE
+    put_at(mut k, fore, DARK, round(v(0.38, 1.40, 0.0), 0.054), side)
+    put_at(mut k, fore, STEEL, tube(v(0.318, 1.40, 0.0), v(0.442, 1.40, 0.0), 0.030, 0.030, 16), side)
+    put_at(mut k, fore, LIGHT, hoop(v(0.440, 1.40, 0.0), x, 0.034, 0.007, 20), side)
+    put_at(mut k, fore, STEEL, bolt(v(0.446, 1.40, 0.0), x, 0.028, 0.010), side)
+    put_at(mut k, fore, STEEL, tube(v(0.38, 1.40, 0.0), v(0.38, 1.04, 0.0), 0.026, 0.024, 12), side)
+    put_at(mut k, fore, PLATE, shells.fore, side)
+    put_at(mut k, fore, PAINT, sleeve(0.38, 0.0, 0.96, [(0.050, 1.100), (0.054, 1.105), (0.056, 1.13), (0.053, 1.135)], 0.012, 24u32), side)
+    put_at(mut k, fore, LIGHT, block(v(0.456, 1.25, 0.0), v(0.008, 0.09, 0.012), 0.003, 0.0), side)
+    for z in [-0.022f32, 0.022f32] { put_at(mut k, fore, CHROME, tube(v(0.38, 1.36, z - 0.055), v(0.38, 1.26, z * 1.2 - 0.058), 0.007, 0.007, 8), side) }
+
+    // The hand: a palm, four fingers of two joints that curl in, and a thumb.
+    let hand = first + HAND
+    put_at(mut k, hand, DARK, round(v(0.38, 1.03, 0.0), 0.032), side)
+    put_at(mut k, hand, DARK, block(v(0.38, 0.965, 0.0), v(0.034, 0.085, 0.078), 0.010, 0.0), side)
+    put_at(mut k, hand, PLATE, block(v(0.402, 0.968, 0.0), v(0.014, 0.064, 0.064), 0.006, 0.0), side)
+    for i in 0..4u32 {
+        let z = -0.029 + 0.0193 * i.to_f32()
+        let short = if i == 0u32 || i == 3u32 { 0.008f32 } else { 0.0f32 }
+        let a = v(0.38, 0.922, z)
+        let b = v(0.372, 0.872 + short, z)
+        let c = v(0.358, 0.832 + short * 1.6, z)
+        put_at(mut k, hand, STEEL, tube(a, b, 0.0088, 0.0082, 8), side)
+        put_at(mut k, hand, STEEL, tube(b, c, 0.0080, 0.0066, 8), side)
+        put_at(mut k, hand, DARK, ball(a, v(0.0105, 0.0105, 0.0105), 1u32), side)
+        put_at(mut k, hand, DARK, ball(b, v(0.0095, 0.0095, 0.0095), 1u32), side)
+    }
+    put_at(mut k, hand, STEEL, tube(v(0.376, 0.985, 0.040), v(0.366, 0.935, 0.062), 0.010, 0.009, 8), side)
+    put_at(mut k, hand, STEEL, tube(v(0.366, 0.935, 0.062), v(0.356, 0.898, 0.064), 0.0088, 0.007, 8), side)
+    put_at(mut k, hand, DARK, ball(v(0.366, 0.935, 0.062), v(0.0105, 0.0105, 0.0105), 1u32), side)
+
+    // The thigh.
+    let thigh = first + THIGH
+    put_at(mut k, thigh, STEEL, tube(v(0.17, 1.05, 0.0), v(0.17, 0.58, 0.0), 0.038, 0.034, 14), side)
+    put_at(mut k, thigh, PLATE, shells.thigh, side)
+    put_at(mut k, thigh, DARK, tube(v(0.17, 0.69, 0.0), v(0.17, 0.93, 0.0), 0.053, 0.053, 16), side)
+    put_at(mut k, thigh, PAINT, block(v(0.256, 0.86, 0.0), v(0.012, 0.15, 0.052), 0.005, 0.0), side)
+    put_at(mut k, thigh, LIGHT, block(v(0.17, 0.84, 0.088), v(0.016, 0.15, 0.010), 0.003, 0.0), side)
+    put_at(mut k, thigh, DARK, tube(v(0.17, 0.965, -0.112), v(0.17, 0.79, -0.108), 0.020, 0.020, 12), side)
+    put_at(mut k, thigh, CHROME, tube(v(0.17, 0.80, -0.108), v(0.17, 0.635, -0.072), 0.010, 0.010, 8), side)
+
+    // The knee and the shin.
+    let shin = first + SHIN
+    put_at(mut k, shin, DARK, round(v(0.17, 0.58, 0.0), 0.064), side)
+    put_at(mut k, shin, STEEL, tube(v(0.092, 0.58, 0.0), v(0.248, 0.58, 0.0), 0.034, 0.034, 18), side)
+    for o in [1.0f32, -1.0f32] {
+        put_at(mut k, shin, LIGHT, hoop(v(0.17 + o * 0.076, 0.58, 0.0), x, 0.040, 0.008, 22), side)
+        put_at(mut k, shin, STEEL, bolt(v(0.17 + o * 0.082, 0.58, 0.0), x, 0.032, 0.010), side)
+        put_at(mut k, shin, STEEL, tube(v(0.17 + o * 0.030, 0.56, 0.0), v(0.17 + o * 0.024, 0.14, 0.0), 0.020, 0.018, 10), side)
+    }
+    put_at(mut k, shin, PLATE, profile(0.17, 0.092, 0.012, [(0.050, 0.525), (0.084, 0.545), (0.096, 0.595), (0.082, 0.645), (0.050, 0.655)]), side)
+    put_at(mut k, shin, PLATE, shells.shin, side)
+    put_at(mut k, shin, DARK, tube(v(0.17, 0.20, 0.0), v(0.17, 0.46, 0.0), 0.051, 0.051, 16), side)
+    put_at(mut k, shin, PAINT, block(v(0.17, 0.37, 0.091), v(0.020, 0.13, 0.010), 0.004, 0.0), side)
+    put_at(mut k, shin, DARK, tube(v(0.17, 0.47, -0.092), v(0.17, 0.30, -0.086), 0.020, 0.020, 12), side)
+    put_at(mut k, shin, CHROME, tube(v(0.17, 0.31, -0.086), v(0.17, 0.165, -0.060), 0.010, 0.010, 8), side)
+
+    // The foot: a dark sole under a white toe and heel.
+    let foot = first + FOOT
+    put_at(mut k, foot, DARK, round(v(0.17, 0.12, 0.0), 0.052), side)
+    put_at(mut k, foot, STEEL, tube(v(0.108, 0.12, 0.0), v(0.232, 0.12, 0.0), 0.024, 0.024, 14), side)
+    put_at(mut k, foot, DARK, profile(0.17, 0.128, 0.008, [(-0.102, 0.0), (0.238, 0.0), (0.252, 0.016), (0.240, 0.046), (-0.092, 0.046), (-0.108, 0.022)]), side)
+    put_at(mut k, foot, PLATE, profile(0.17, 0.120, 0.014, [(0.034, 0.040), (0.236, 0.040), (0.246, 0.058), (0.196, 0.094), (0.086, 0.110), (0.034, 0.092)]), side)
+    put_at(mut k, foot, PLATE, profile(0.17, 0.104, 0.012, [(-0.106, 0.040), (-0.040, 0.040), (-0.040, 0.090), (-0.078, 0.102), (-0.110, 0.068)]), side)
+    put_at(mut k, foot, PAINT, block(v(0.17, 0.070, 0.249), v(0.07, 0.014, 0.012), 0.004, 0.0), side)
+    put_at(mut k, foot, STEEL, tube(v(0.17, 0.10, -0.025), v(0.17, 0.065, -0.075), 0.016, 0.016, 10), side)
+    for o in [1.0f32, -1.0f32] { put_at(mut k, foot, LIGHT, block(v(0.17 + o * 0.064, 0.026, 0.07), v(0.006, 0.010, 0.22), 0.002, 0.0), side) }
+    let _ = up
+}
+
+// ---------------------------------------------------------------- the film
+
+@derive(Copy)
+priv struct Piece { mesh: bloodshot.MeshId, bone: u64, look: u64 }
+
+priv struct Knobs { floor: bool, view: i64 }
+
+pub struct Robot {
+    priv floor_shown: bool
+    priv view: i64
+    priv pieces: Vec<Piece>
+    priv floor: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+impl bloodshot.Painter for Robot {
+    fn draw(r: Robot, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let _ = sample
+        v.stack("robot", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let eye = if r.view == 1 { bloodshot.v3(-2.9, 1.9, -4.6) } else if r.view == 2 { bloodshot.v3(0.9, 2.0, 1.75) } else if r.view == 3 { bloodshot.v3(1.3, 0.75, 1.9) } else { bloodshot.v3(2.5, 1.55, 4.9) }
+            let target = if r.view == 2 { bloodshot.v3(0.0, 1.78, 0.0) } else if r.view == 3 { bloodshot.v3(0.1, 0.5, 0.0) } else { bloodshot.v3(0.0, 1.2, 0.0) }
+            let camera = bloodshot.Camera3D.photograph(eye, target, eye.sub(target).length(), 0.024, 0.05, 16.0)
+            stage.scene3d.begin_shutter(camera, camera, bloodshot.Trace3D { spp: 48u32, bounces: 4u32, sample_key: .Some(7u64), environment: bloodshot.v3(0.25, 0.28, 0.32), exposure: 1.0 })
+            for p in r.pieces {
+                let b = p.bone
+                let m = p.look
+                stage.scene3d.instance(p.mesh, bloodshot.Transform3D {}, look(m))
+                stage.scene3d.set_instance_name("b$b m$m")
+            }
+            // For the picture only: a game has a floor and lamps of its own.
+            if r.floor_shown { stage.scene3d.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.v3(0.22, 0.23, 0.25), roughness: 0.7 }) }
+            stage.scene3d.area_light(r.card, bloodshot.v3(-3.2, 4.2, 3.6), bloodshot.v3(0.0, 1.3, 0.0), bloodshot.v3(0.0, 1.0, 0.0), 2.6, 2.6, bloodshot.v3(150.0, 140.0, 125.0))
+            stage.scene3d.area_light(r.card, bloodshot.v3(3.8, 1.8, 2.6), bloodshot.v3(0.0, 1.2, 0.0), bloodshot.v3(0.0, 1.0, 0.0), 2.0, 2.0, bloodshot.v3(28.0, 34.0, 44.0))
+            stage.scene3d.area_light(r.card, bloodshot.v3(0.5, 3.6, -3.4), bloodshot.v3(0.0, 1.4, 0.0), bloodshot.v3(0.0, 1.0, 0.0), 2.0, 2.0, bloodshot.v3(70.0, 74.0, 90.0))
+        }
+    }
+}
+
+priv fn film(knobs: Knobs) -> bloodshot.Scene<Robot> fails { bloodshot.Error } {
+    let k = kit()
+    body(mut k)?
+    let shells = Shells { pad: pauldron()?, arm: arm_shell()?, fore: fore_shell()?, thigh: thigh_shell()?, shin: shin_shell()? }
+    limbs(mut k, 1.0, LEFT, shells)
+    limbs(mut k, -1.0, RIGHT, shells)
+
+    let g = bloodshot.Geometry3D {}
+    let pieces: Vec<Piece> = []
+    let at: u64 = 0
+    for mesh in k.meshes {
+        if mesh.indices.len() > 0 { pieces.push(Piece { mesh: g.add(mesh.clone_at(bloodshot.v3(0.0, 0.0, 0.0))), bone: at / LOOKS, look: at % LOOKS }) }
+        at += 1
+    }
+    let rig = Robot {
+        floor_shown: knobs.floor, view: knobs.view, pieces: move pieces
+        floor: g.add(bloodshot.Mesh3D.cyclorama(16.0, 8.0, -6.0, 2.0, 7.0)), card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Robot")
+    seq.seek(bloodshot.ms(500))
+    bloodshot.Scene<Robot> {
+        title: "Robot", duration_ns: bloodshot.ms(500), rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+/// A copy of a mesh, moved by `by`.
+priv fn bloodshot.Mesh3D.clone_at(m: bloodshot.Mesh3D, by: bloodshot.V3) -> bloodshot.Mesh3D {
+    let out = bloodshot.Mesh3D {}
+    out.push_mesh(m, bloodshot.Transform3D { origin: by })
+    out
+}
+
+priv fn bind_controls(mut p: bloodshot.FilmParams) -> Result<Knobs, bloodshot.Error> {
+    try {
+        let floor = p.boolean(bloodshot.BoolParam { name: "floor", initial: true, help: "Show the floor; turn it off for an export" })?
+        let view = p.integer(bloodshot.IntParam { name: "view", initial: 0, min: 0, max: 3, help: "0 front, 1 back, 2 head and chest, 3 legs" })?
+        .Ok(Knobs { floor, view })
+    } catch { e => .Err(e) }
+}
+
+priv fn build_film(knobs: Knobs) -> Result<bloodshot.Scene<Robot>, bloodshot.Error> {
+    try { .Ok(film(knobs)?) } catch { e => .Err(e) }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } { bloodshot.run_parametric_cli(std.os.args(), bind_controls, build_film) }
+}

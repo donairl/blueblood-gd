@@ -15,7 +15,9 @@ In a game that has the engine as a submodule, the paths below are inside that su
 1. Read the nearest example: `demos/starter` (the least a game needs), `demos/gallery` (textures, lamps, fog,
    particles), `demos/marbles` (meshes, triggers, own shader, a camera the player flies), `demos/temple` (walking with
    collisions, a button on the screen, wind and water in shaders, many plants from a few meshes), `demos/cloth` (a
-   few flags, curtains and a blanket, with light that comes through the cloth in `fabric.frag`). To start a game, follow `docs/new-project.md`.
+   few flags, curtains and a blanket, with light that comes through the cloth in `fabric.frag`), `demos/robot` (a
+   model on bones that walks, made in Bloodshot and put on its bones by a script, lamps and sparks that follow its
+   bones, a camera that films it). To start a game, follow `docs/new-project.md`.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -34,7 +36,7 @@ In a game that has the engine as a submodule, the paths below are inside that su
    SDL_VIDEODRIVER=offscreen blood run marbles.main -- --shot /tmp/shot.png
    ```
 
-   `cloth`, `cube`, `gallery`, `marbles`, `temple` and `viewer` take `--shot`. `starter` does not.
+   `cloth`, `cube`, `gallery`, `marbles`, `robot`, `temple` and `viewer` take `--shot`. `starter` does not.
 
 Run programs from the folder with `workspace.blood`: shaders and textures are found from there. Run
 `blood check` alone after an edit, before starting several `blood` commands at once. `blood test 'marbles.*'`
@@ -332,7 +334,8 @@ there, and without it the contact shadows are grainy.
   `Play { loops: false, speed: 2.0, fade: 0.3 }` plays once, twice as fast, and takes 0.3 s to get there from how
   the actor stands. `actor.is_over(model)` says when such a clip has ended, `actor.playing(model)` names the clip,
   and `actor.bone(model, "head")` is where a bone is in the actor's own space, for what it carries. `model.rig` has
-  the names: `rig.clips[i].name`, `rig.bones[i].name`. `demos/viewer/src/viewer.blood` does all of it.
+  the names: `rig.clips[i].name`, `rig.bones[i].name`, and `actor.time()` is how far into its clip it is.
+  `demos/viewer/src/viewer.blood` does all of it, and `demos/robot` hangs lamps on bones.
 - An actor is moved by its `entity`, like a spawned model. Its clips do not move it through the world: a walk
   stays on the spot, and the game moves the entity.
 - The vertices are worked out on the CPU, about 35 ns for each in a release build: 0.08 ms for the walker's 2400.

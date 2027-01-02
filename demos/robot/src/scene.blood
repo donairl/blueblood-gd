@@ -1,0 +1,217 @@
+/// A walking machine on bones goes round a hall at night: lamps through mist, a wet floor that mirrors
+/// them, and sparks under its feet. Both models are written by `models/make_robot.py`.
+namespace robot
+
+pub const ROBOT: str = "demos/robot/models/robot.glb"
+pub const HALL: str = "demos/robot/models/hall.glb"
+
+priv const NIGHT: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.010, y: 0.016, z: 0.034 }
+    horizon: math.Vec3 { x: 0.050, y: 0.075, z: 0.130 }
+    ground: math.Vec3 { x: 0.012, y: 0.014, z: 0.018 }
+}
+
+priv const STEPS_PER_SECOND: u32 = 60
+/// The moment that `--shot` shows, unless it is told another.
+pub const SHOT_AFTER: f32 = 21.0
+
+// As in `make_robot.py`: how far from the middle the track is, how fast the walk clip takes the robot, how
+// long its two steps take, how far ahead of its middle a foot comes down and how far to the side, and where
+// the lamps hang.
+priv const TRACK: f32 = 7.0
+pub const SPEED: f32 = 0.9455
+priv const CYCLE: f32 = 1.1
+priv const LANDS: math.Vec2 = math.Vec2 { x: 0.15, y: 0.312 }
+priv const PYLONS: u32 = 8
+priv const LAMP_AT: math.Vec2 = math.Vec2 { x: 7.35, y: 6.1 }
+
+/// How long it takes to get going and to come to a stand.
+priv const EASE: f32 = 0.6
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+pub struct Game {
+    priv world: engine_ecs.World
+    priv robot: engine_render.Model
+    priv actor: engine_render.Actor
+    priv camera: engine_ecs.Entity
+    /// The light in its chest, the one it looks with, and the sparks under each foot.
+    priv core: engine_ecs.Entity
+    priv eye: engine_ecs.Entity
+    priv sparks: [engine_ecs.Entity; 2]
+    /// A lamp on the reactor that follows it round.
+    priv follow: engine_ecs.Entity
+    priv walking: bool
+    /// How much of its speed it has, from 0 to 1.
+    priv pace: f32
+    /// How far round the track it is, in radians.
+    priv round: f32
+    priv seconds: f32
+    priv ticks: u64
+}
+
+/// Where the robot stands when it is `round` radians along the track, facing the way it goes.
+priv fn standing(round: f32) -> engine_ecs.Transform {
+    engine_ecs.Transform { translation: v3(TRACK * std.f32.cos(round), 0.0, TRACK * std.f32.sin(round)), rotation: math.Quat.from_rotation_y(-round) }
+}
+
+/// The turn that looks along `way` with the head up.
+priv fn looking(way: math.Vec3) -> math.Quat {
+    let flat = std.f32.sqrt(way.x * way.x + way.z * way.z)
+    math.Quat.from_rotation_y(std.f32.atan2(-way.x, -way.z)).mul(math.Quat.from_rotation_x(std.f32.atan2(way.y, flat)))
+}
+
+/// Where the camera is: outside the track, so that the reactor stands behind the robot. It swings from
+/// ahead of the robot to behind it and back, nearer and further, lower and higher, and looks at its chest.
+priv fn filming(round: f32, seconds: f32) -> engine_ecs.Transform {
+    let robot = standing(round)
+    let about = round + 0.35 + 1.25 * std.f32.sin(0.085 * seconds + 0.9)
+    let away = 4.3 + 0.9 * std.f32.sin(0.11 * seconds + 0.4)
+    let up = 1.35 + 0.65 * std.f32.sin(0.07 * seconds + 2.0)
+    let from = robot.translation.add(v3(away * std.f32.cos(about), up, away * std.f32.sin(about)))
+    // Not among the pylons.
+    let far = std.f32.sqrt(from.x * from.x + from.z * from.z)
+    let kept = std.f32.min(far, 10.45) / std.f32.max(far, 0.001)
+    let from = v3(from.x * kept, from.y, from.z * kept)
+    engine_ecs.Transform { translation: from, rotation: looking(robot.translation.add(v3(0.0, 1.18, 0.0)).sub(from)) }
+}
+
+/// The lamp at the top of the reactor, turned to the robot's chest.
+priv fn following(round: f32) -> engine_ecs.Transform {
+    let from = v3(1.2 * std.f32.cos(round), 6.9, 1.2 * std.f32.sin(round))
+    engine_ecs.Transform { translation: from, rotation: looking(standing(round).translation.add(v3(0.0, 1.3, 0.0)).sub(from)) }
+}
+
+priv fn metres(x: f32) -> engine_ecs.Distance { engine_ecs.Distance.check(x) ?? engine_ecs.Distance(1.0) }
+
+pub fn Game.new(mut stage: engine_render.Stage) -> Game needs { engine_render.Renderer, std.sys.Fs } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError } {
+    let world = engine_ecs.World.new(256)
+    let hall = stage.assets.load_model(HALL, stage.surface)?
+    let _ = hall.spawn(mut world, engine_ecs.Transform {})?
+    let robot = stage.assets.load_model(ROBOT, stage.surface)?
+    let actor = robot.act(mut world, mut stage.assets, standing(0.0))?
+    let _ = actor.play(robot, "walk", engine_render.Play { fade: 0.0 })
+
+    // A little of the moon from high behind, so that nothing is quite black.
+    let moon = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(v3(0.0, 0.0, 1.0), v3(-0.45, 1.0, -0.6).normalize_or_zero()) })?
+    world.set_light(moon, engine_ecs.Light { color: v3(0.22, 0.32, 0.55), shadow_distance: metres(34.0) })?
+    let mist = world.spawn(engine_ecs.Transform {})?
+    world.set_fog(mist, engine_ecs.Fog { density: engine_ecs.Reach(0.021), fade: metres(7.0), color: v3(0.62, 0.78, 1.0), forward: engine_ecs.Turn(0.55) })?
+
+    // A lamp over the track at each pylon, cold and warm in turn, straight down.
+    for k in 0..PYLONS {
+        let a = std.f32.TAU * (k.to_f32() + 0.5) / PYLONS.to_f32()
+        let lamp = world.spawn(engine_ecs.Transform { translation: v3(LAMP_AT.x * std.f32.cos(a), LAMP_AT.y, LAMP_AT.x * std.f32.sin(a)), rotation: math.Quat.from_rotation_x(-0.5 * std.f32.PI) })?
+        let color = if k % 2 == 0 { v3(60.0, 105.0, 150.0) } else { v3(165.0, 88.0, 34.0) }
+        world.set_lamp(lamp, engine_ecs.Lamp { color, beam: .Spot { inner: engine_ecs.ConeAngle(0.34), outer: engine_ecs.ConeAngle(0.62) }, range: metres(10.0) })?
+    }
+    let reactor = world.spawn(engine_ecs.Transform { translation: v3(0.0, 2.6, 0.0) })?
+    world.set_lamp(reactor, engine_ecs.Lamp { color: v3(26.0, 10.5, 2.4), beam: .Point, range: metres(11.0), shadows: false })?
+    world.set_particles(reactor, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(90), life: engine_ecs.Seconds(2.2), spread: v3(0.5, 1.6, 0.5), velocity: v3(0.0, 1.5, 0.0), scatter: engine_ecs.Reach(0.12)
+        size: metres(0.016), color: v3(12.0, 4.4, 0.8), glows: true
+    })?
+
+    // Dust in the light, and steam that comes up by every other pylon.
+    let dust = world.spawn(engine_ecs.Transform { translation: v3(0.0, 3.2, 0.0) })?
+    world.set_particles(dust, engine_ecs.Particles {
+        count: engine_ecs.ParticleCount(5000), life: engine_ecs.Seconds(16.0), spread: v3(12.0, 3.2, 12.0), velocity: v3(0.05, 0.02, -0.03), scatter: engine_ecs.Reach(0.09)
+        size: metres(0.010), color: v3(0.85, 0.92, 1.0), opacity: engine_ecs.Share(0.9)
+    })?
+    for k in 0..PYLONS / 2 {
+        let a = std.f32.TAU * (k.to_f32() * 2.0 + 0.5) / PYLONS.to_f32()
+        let vent = world.spawn(engine_ecs.Transform { translation: v3(9.6 * std.f32.cos(a), 0.1, 9.6 * std.f32.sin(a)) })?
+        world.set_particles(vent, engine_ecs.Particles {
+            count: engine_ecs.ParticleCount(46), life: engine_ecs.Seconds(6.0), spread: v3(0.25, 0.05, 0.25), velocity: v3(0.0, 0.62, 0.0), scatter: engine_ecs.Reach(0.16)
+            drag: engine_ecs.Reach(0.12), size: metres(0.55), color: v3(0.75, 0.82, 0.9), opacity: engine_ecs.Share(0.05)
+        })?
+    }
+
+    // What the robot carries: they are put where its bones are before each picture.
+    let core = world.spawn(engine_ecs.Transform {})?
+    world.set_parent(core, .Some(actor.entity))?
+    world.set_lamp(core, engine_ecs.Lamp { color: v3(1.6, 0.62, 0.12), beam: .Point, range: metres(2.6), shadows: false })?
+    let eye = world.spawn(engine_ecs.Transform {})?
+    world.set_parent(eye, .Some(actor.entity))?
+    world.set_lamp(eye, engine_ecs.Lamp { color: v3(10.0, 34.0, 42.0), beam: .Spot { inner: engine_ecs.ConeAngle(0.16), outer: engine_ecs.ConeAngle(0.30) }, range: metres(11.0) })?
+    let follow = world.spawn(following(0.0))?
+    world.set_lamp(follow, engine_ecs.Lamp { color: v3(150.0, 150.0, 165.0), beam: .Spot { inner: engine_ecs.ConeAngle(0.10), outer: engine_ecs.ConeAngle(0.22) }, range: metres(14.0) })?
+    let sparks = [world.spawn(engine_ecs.Transform {})?, world.spawn(engine_ecs.Transform {})?]
+
+    let camera = world.spawn(filming(0.0, 0.0))?
+    world.set_camera(camera, engine_ecs.Camera {
+        fov_y: engine_ecs.FovY(0.72), near: metres(0.1), far: metres(90.0), exposure: engine_ecs.Exposure(1.0)
+        occlusion: engine_ecs.Reach(0.5), bloom: engine_ecs.Share(0.13), mirror: engine_ecs.Reach(18.0)
+    })?
+    Game { world, robot, actor, camera, core, eye, sparks, follow, walking: true, pace: 1.0, round: 0.0, seconds: 0.0, ticks: 0 }
+}
+
+pub fn Game.step(mut g: Game, input: engine_core.Controls, seconds: f32, step_ns: u64) fails { engine_ecs.EcsError } {
+    g.world.begin_step()
+    g.ticks += 1
+    g.seconds += seconds
+    if input.pressed(engine_core.Button.SPACE) {
+        g.walking = !g.walking
+        let _ = g.actor.play(g.robot, if g.walking { "walk" } else { "idle" }, engine_render.Play { fade: EASE })
+    }
+    g.pace = std.f32.clamp(g.pace + (if g.walking { seconds } else { -seconds }) / EASE, 0.0, 1.0)
+    let before = g.actor.time()
+    g.actor.advance(g.robot, seconds)
+    // Gently off and on.
+    g.round += SPEED * g.pace * g.pace * (3.0 - 2.0 * g.pace) * seconds / TRACK
+    g.world.set_transform(g.actor.entity, standing(g.round))?
+    g.world.set_transform(g.camera, filming(g.round, g.seconds))?
+    g.world.set_transform(g.follow, following(g.round))?
+    if !g.walking { return }
+    // The left foot comes down as the clip begins again, and the right one half way through it.
+    let now = g.actor.time()
+    for (foot, side, at) in [(0u64, 1.0f32, 0.0f32), (1u64, -1.0f32, 0.5f32 * CYCLE)] {
+        let landed = if at == 0.0 { now < before } else { before < at && now >= at }
+        if !landed { continue }
+        let robot = standing(g.round)
+        let place = robot.translation.add(robot.rotation.mul_vec3(v3(side * LANDS.x, 0.03, LANDS.y)))
+        g.world.set_transform(g.sparks[foot], engine_ecs.Transform { translation: place })?
+        g.world.set_particles(g.sparks[foot], engine_ecs.Particles {
+            count: engine_ecs.ParticleCount(40), life: engine_ecs.Seconds(0.55), spread: v3(0.07, 0.01, 0.16), velocity: v3(0.0, 1.1, 0.0), scatter: engine_ecs.Reach(1.5)
+            rise: -5.5, size: metres(0.012), color: v3(3.0, 9.0, 12.0), glows: true, burst: .Some(g.ticks * step_ns)
+        })?
+    }
+}
+
+pub fn Game.draw(mut g: Game, mut stage: engine_render.Stage, now_ns: u64, alpha: f32) -> u64 needs { engine_render.Renderer } fails { engine_render.RenderError, engine_ecs.EcsError } {
+    g.actor.show(g.robot, mut stage.assets)?
+    if g.actor.bone(g.robot, "chest") is .Some(chest) { g.world.set_transform(g.core, engine_ecs.Transform { translation: chest.transform_point3(v3(0.0, 0.145, 0.0)) })? }
+    if g.actor.bone(g.robot, "head") is .Some(head) {
+        // Out of its eye, the way its head faces, and a little down.
+        let ahead = head.transform_vector3(v3(0.0, -0.22, 1.0)).normalize_or_zero()
+        g.world.set_transform(g.eye, engine_ecs.Transform { translation: head.transform_point3(v3(0.0, 0.108, 0.16)), rotation: looking(ahead) })?
+    }
+    let white = math.Vec3.splat(1.0)
+    stage.words.text(.BottomLeft, math.Vec2.new(3.0, 5.6), 2.6, white, "RANGKA-7")
+    stage.words.text(.BottomLeft, math.Vec2.new(3.1, 2.6), 1.7, v3(0.55, 0.85, 1.0), if g.walking { "walking   Space: stop" } else { "standing   Space: walk" })
+    stage.draw(g.world, now_ns, alpha)?
+}
+
+/// Runs until the player quits, or with `shot`, writes one picture of the moment that many seconds in to that PNG file.
+pub fn run(shot: Option<(str, f32)>) needs { engine_render.Renderer, engine_core.Input, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(NIGHT, engine_render.SHADERS)?
+    defer engine_render.Stage.destroy(move stage)
+    stage.load_font(engine_render.FONT)?
+    let g = Game.new(mut stage)?
+    let game = engine_core.GameLoop.start(STEPS_PER_SECOND)
+    let seconds = game.step_ns().to_f32() * 1.0e-9
+    if shot is .Some((path, after)) {
+        for _ in 0..(after * STEPS_PER_SECOND.to_f32()).to_u32() { g.step(engine_core.Controls.after([]), seconds, game.step_ns())? }
+        for _ in 0..engine_render.SETTLED { let _ = g.draw(mut stage, g.ticks * game.step_ns(), 1.0)? }
+        std.sys.Fs.write(path, engine_render.capture_png()?)?
+        return
+    }
+    while game.next() is .Some(frame) {
+        for _ in 0..frame.steps {
+            game.input.begin_step()
+            g.step(game.input, seconds, game.step_ns())?
+        }
+        let _ = g.draw(mut stage, g.ticks * game.step_ns(), frame.alpha)?
+        engine_render.Renderer.present()
+    }
+}
