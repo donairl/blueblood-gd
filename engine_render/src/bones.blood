@@ -201,6 +201,9 @@ pub fn Actor.playing(x: Actor, m: Model) -> Option<str> {
     .Some(rig.clips[clip].name.clone())
 }
 
+/// How many seconds into its clip it is.
+pub fn Actor.time(x: Actor) -> f32 { x.at }
+
 /// Whether its clip has come to its end. One that loops never does.
 pub fn Actor.is_over(x: Actor, m: Model) -> bool {
     let .Some(rig) = m.rig else { return true }

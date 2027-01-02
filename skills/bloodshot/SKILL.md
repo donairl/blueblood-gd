@@ -75,6 +75,30 @@ What arrives in the game:
 | Surfaces that are seen from both sides, at twice the triangles | Transparency: it is drawn solid |
 | One moment of a film | Movement and bones |
 
+## A model that moves
+
+An export has no bones, so a model that walks gets them afterwards. `examples/robot.blood` beside this file is the
+robot of `demos/robot`, and shows one way:
+
+- Build each piece where it is when the model stands at rest, and keep the pieces of one bone and one material in a
+  mesh of their own.
+- Name each of them after you draw it, with `stage.scene3d.set_instance_name("b$bone m$look")`. The name arrives in
+  the file as the name of a node.
+- Make the left side only, and put it in twice: `push_mesh` with `Transform3D {}.scaled(-1.0, 1.0, 1.0)` mirrors it
+  and turns its triangles round.
+- `demos/robot/models/make_robot.py` reads that file, puts every point of a piece on the bone in its name, lets the
+  waist bend by giving its points to the bones of their own height, and writes the bones and the clips.
+
+A piece that is whole on one bone does not stretch, which suits a machine. Every point is moved on the CPU in each
+picture, so count points and not only triangles: the robot has 48,000, and that costs 2 ms.
+
+A shape from distances (`sdf_mesh`) gives armour its rounded plates, flat cuts and gaps, but in far too many
+triangles. Weld it and bring it down with `welded(..).decimated(..)`, and raise `max_tris` in `SdfGrid3D` when it
+says `sdf: mesh exceeds max_tris`. A gap must be wider than two cells of the grid, or it closes.
+
+Do not keep a `.blood` file for Bloodshot inside a package of this workspace, such as `demos/<name>/models/`:
+`blood` takes it for a part of that package and fails to build it.
+
 ## Show it
 
 Look at any `.glb` file as the engine draws it, in a window or as a picture:

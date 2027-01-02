@@ -70,6 +70,7 @@ blood run cube.main                # a spinning cube with one simple shader
 blood run starter.main             # a ball that jumps on a floor: the least a game needs
 blood run viewer.main              # a barrel from a model file; give it a .glb file to see another
 blood run viewer.main -- demos/viewer/models/walker.glb   # a figure that walks, waves and waits
+blood run --release robot.main     # a machine on bones walks round a hall at night: Space stops it and sends it on
 blood run --release marbles.main   # any of them, optimised
 ```
 
@@ -109,28 +110,21 @@ and the sea are all made in code. `--hear FILE.wav` writes the first twelve seco
 | Give the mouse back, then quit | Esc, Esc again |
 | The same with a gamepad | Left stick moves, right stick looks, right trigger or A throws, the shoulders go down and up, left trigger is faster |
 
-In the cloth demo the camera goes all the way round a terrace by the sea, once in 45 seconds, past two flags, two
-silk curtains and a batik blanket. Light comes through the cloth, and the five pieces are worked out side by side on
-several processor cores. Run it with `--release`:
+In the robot demo a walking machine goes round a hall at night, under lamps that shine through mist, over a wet
+floor that mirrors them, past a reactor of light in glass. It has 17 bones, a lamp in its head that turns with
+it, a core that glows behind glass in its chest, and it strikes sparks where its feet come down. Its legs are
+worked out backwards from where the feet should be, so a foot on the floor stays where it is. Space stops it and
+sends it on, and it eases from one clip into the other. A picture takes 9 ms on an RTX 2050.
 
-| Do this | With |
-|---|---|
-| Drop the blanket over the ball again | Space |
-| Quit | Esc |
+![The robot demo: a machine in white plates over a dark frame walks through mist, its head lamp cutting a beam, beside a column of light](docs/robot.png)
 
-To save one frame as a PNG instead of opening a window:
+The robot's shape is modelled in code with [Bloodshot](https://github.com/anomalyco/bloodshot), in
+`skills/bloodshot/examples/robot.blood`: plates carved from rounded blocks with flat cuts and gaps, a helmet cut
+across for one long eye, a waist of bellows, pistons, and hands with fingers, in 53,500 triangles. An export from
+Bloodshot does not move, so `demos/robot/models/make_robot.py`, a Python script without dependencies, puts each
+piece on its bone and writes the two clips. It writes the hall as well. This is the robot as Bloodshot renders it:
 
-```sh
-SDL_VIDEODRIVER=offscreen blood run gallery.main -- --shot gallery.png
-```
-
-`cloth.main`, `cube.main`, `marbles.main` and `temple.main` take `--shot` too, and `viewer.main` after the name of a model file. With a number after the file, `temple.main` shows one of
-its views on foot (0 to 8), or the gliding camera after that many seconds.
-
-## Use it in a project of your own
-
-[docs/new-project.md](docs/new-project.md) shows how to start a game from `demos/starter`, either in this
-repository or in one of its own. There is also a [skill for AI agents](skills/blueblood/SKILL.md).
+![The robot standing in a grey studio: white armour, orange marks, blue lights at its joints and a round core in its chest](docs/robot-model.png)
 
 ## Models
 
@@ -140,7 +134,7 @@ repository or in one of its own. There is also a [skill for AI agents](skills/bl
 ![The viewer demo: an oak barrel with four iron hoops on a grey floor](docs/barrel.png)
 
 [skills/bloodshot](skills/bloodshot/SKILL.md) is a guide, also for AI agents, to making such a model and putting it
-into a game.
+into a game. It covers a model that moves too: the robot above is its second example.
 
 A file with bones and clips moves. The viewer plays the clips of `walker.glb` one after the other, four seconds
 each. Its helmet is glass that is seen through. The figure is made by `demos/viewer/models/make_walker.py`, a

@@ -1,0 +1,12 @@
+Package {
+    name: "robot"
+    entry: "robot.main"
+    caps: [.Fs, .Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "engine_core" }
+        Dep { name: "engine_ecs" }
+        Dep { name: "engine_render" }
+        Dep { name: "engine_platform", allow_ffi: true }
+        Dep { name: "math", source: .Blood }
+    ]
+}

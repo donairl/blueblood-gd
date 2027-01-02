@@ -1,0 +1,101 @@
+namespace robot
+
+priv const SMALL: engine_render.Size = engine_render.Size { width: 64, height: 48 }
+priv const TICK: f32 = 1.0 / 60.0
+
+priv fn quiet() -> engine_core.Controls { engine_core.Controls.after([]) }
+priv fn space() -> engine_core.Controls { engine_core.Controls.after([engine_core.InputEvent.Down { button: engine_core.Button.SPACE }]) }
+
+test "the robot has its bones and clips, and a foot on the ground stays where it is while the body goes on" {
+    provide { std.sys.Host, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        let stage = engine_render.Stage.new(NIGHT, engine_render.SHADERS)?
+        defer engine_render.Stage.destroy(move stage)
+        let m = stage.assets.load_model(ROBOT, stage.surface)?
+        let .Some(rig) = m.rig else { fail engine_render.RenderError.Invalid { what: "no bones" } }
+        assert rig.bones.len() == 18 && rig.clips.len() == 2 && rig.clips[0].name == "walk" && rig.clips[1].name == "idle"
+        assert (rig.clips[0].seconds - CYCLE).abs() < 0.0001 && m.parts.len() == 9
+        // It stands on the floor, 2.4 m to the tip of its aerial.
+        assert m.low.y.abs() < 0.003 && m.high.y > 2.3 && m.high.y < 2.45 && (m.low.x + m.high.x).abs() < 0.03
+
+        let (.Some(walk), .Some(left), .Some(right)) = (rig.clip("walk"), rig.bone("foot.L"), rig.bone("foot.R")) else { fail engine_render.RenderError.Invalid { what: "no feet" } }
+        let (pose, places): (Vec<engine_ecs.Transform>, Vec<math.Transform>) = ([], [])
+        // Each foot is down for six tenths of the clip: the left from its start, the right from half way.
+        for (foot, from) in [(left, 0.0f32), (right, 0.5f32)] {
+            let (first, highest) = (math.Vec3.ZERO, 0.0f32)
+            for k in 0..100u32 {
+                let share = k.to_f32() / 100.0
+                let t = (from + share) * CYCLE
+                rig.pose(.Some(walk), t - CYCLE * std.f32.floor(t / CYCLE), mut pose)
+                rig.place(pose, mut places)
+                // Where its ankle is on the floor, with the robot as far on as its speed takes it.
+                let ankle = places[foot].translation.add(math.Vec3.new(0.0, 0.0, SPEED * share * CYCLE))
+                if k == 0 { first = ankle }
+                if share < 0.59 {
+                    assert ankle.distance(first) < 0.006 && (ankle.y - 0.12).abs() < 0.002
+                    // And its sole is flat on it.
+                    assert places[foot].transform_vector3(math.Vec3.new(0.0, 1.0, 0.0)).y > 0.9999
+                }
+                highest = std.f32.max(highest, ankle.y)
+            }
+            assert highest > 0.24 && (first.z - LANDS.y).abs() < 0.005 && (first.x.abs() - LANDS.x).abs() < 0.005
+        }
+    }
+}
+
+test "it goes round the track, stops and goes on at Space, and strikes sparks where its feet come down" {
+    provide { std.sys.Host, engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        {
+            let stage = engine_render.Stage.new(NIGHT, engine_render.SHADERS)?
+            defer engine_render.Stage.destroy(move stage)
+            let g = Game.new(mut stage)?
+            let step_ns = 16_666_667u64
+            for _ in 0..120u32 { g.step(quiet(), TICK, step_ns)? }
+            // Two seconds at its speed, on the track and facing along it.
+            assert (g.round * TRACK - 2.0 * SPEED).abs() < 0.01
+            let at = g.world.transform(g.actor.entity)?
+            assert (math.Vec3.new(at.translation.x, 0.0, at.translation.z).length() - TRACK).abs() < 0.001 && at.translation.y == 0.0
+            let ahead = at.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, 1.0))
+            assert ahead.dot(math.Vec3.new(-std.f32.sin(g.round), 0.0, std.f32.cos(g.round))) > 0.9999
+            // Both feet have come down by now, each where the robot was then: behind it, on the floor.
+            for foot in 0..2u64 {
+                let sparks = g.world.transform(g.sparks[foot])?.translation
+                assert g.world.particles().index_of(g.sparks[foot]) is .Some(_) && sparks.y < 0.05 && sparks.distance(at.translation) < 1.2
+            }
+            // The camera keeps it whole in the picture, and the lamp on the reactor points at it.
+            for _ in 0..40u32 {
+                for _ in 0..90u32 { g.step(quiet(), TICK, step_ns)? }
+                let (eye, robot) = (g.world.transform(g.camera)?, g.world.transform(g.actor.entity)?.translation.add(math.Vec3.new(0.0, 1.18, 0.0)))
+                let away = robot.sub(eye.translation)
+                assert away.length() > 3.1 && away.length() < 6.5 && eye.translation.y > 0.6
+                assert eye.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).dot(away.normalize_or_zero()) > 0.999
+                let lamp = g.world.transform(g.follow)?
+                assert lamp.rotation.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).dot(robot.sub(lamp.translation).normalize_or_zero()) > 0.995
+            }
+
+            g.step(space(), TICK, step_ns)?
+            assert !g.walking && g.actor.playing(g.robot) == .Some("idle")
+            for _ in 0..60u32 { g.step(quiet(), TICK, step_ns)? }
+            let stood = g.round
+            for _ in 0..60u32 { g.step(quiet(), TICK, step_ns)? }
+            assert g.round == stood && g.pace == 0.0
+            g.step(space(), TICK, step_ns)?
+            for _ in 0..120u32 { g.step(quiet(), TICK, step_ns)? }
+            assert g.walking && g.actor.playing(g.robot) == .Some("walk") && g.pace == 1.0 && g.round > stood + 0.15
+
+            // A picture: the robot's nine meshes are given their form, and its lamps are where its bones are.
+            let updates = engine_render.HeadlessStats.stats().updates
+            let drawn = g.draw(mut stage, g.ticks * step_ns, 1.0)?
+            assert engine_render.HeadlessStats.stats().updates - updates == 9 && drawn > 10
+            assert g.world.transform(g.core)?.translation.y > 1.4 && g.world.transform(g.eye)?.translation.y > 1.9
+        }
+        assert engine_render.HeadlessStats.stats().live == 0
+    }
+}
+
+test "it runs until one quits" {
+    provide { std.sys.Host, engine_core.Input.QuitAfter(3), engine_render.Renderer.Headless(SMALL, std.u64.MAX) } {
+        run(.None)?
+        let s = engine_render.HeadlessStats.stats()
+        assert s.presents == 3 && s.live == 0
+    }
+}
