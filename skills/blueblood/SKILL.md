@@ -55,6 +55,7 @@ runs one package's tests.
 | `engine_render` | `Stage`, `Assets`, `Material`, `Words`, meshes, GLSL in `shaders/` | no OpenGL calls |
 | `engine_platform` | SDL3 (window, `Speakers`, gamepads) and OpenGL | `ffi` |
 | `engine_web` | The same for browsers: `Web`, `WebSpeakers`, `WebClock`, and JavaScript in `page/` | `ffi` |
+| `web_build` | `blood run web_build.main -- PACKAGE OUT [--serve]`: a game for the browser | no engine package |
 
 Keep foreign calls in `engine_platform` and `engine_web`. Something new that the GPU has to do is a function of the `Renderer`
 service in `engine_render/src/render.blood`, and it needs all three backends: `engine_platform/src/desktop.blood`,

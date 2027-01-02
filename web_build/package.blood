@@ -1,0 +1,6 @@
+Package {
+    name: "web_build"
+    entry: "web_build.main"
+    caps: [.Fs, .Env, .Stdio, .Process, .Net, .Clock, .Scheduler]
+    deps: []
+}

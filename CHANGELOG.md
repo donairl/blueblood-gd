@@ -3,6 +3,13 @@
 Versions are Git tags. Until 1.0, a new middle number may change the API; what then has to be changed in a game is
 under "Changed".
 
+## Unreleased
+
+### Changed
+
+- Games for the browser are built with `blood run web_build.main -- PACKAGE OUT`, a program in Blood, in place of the
+  Python script `engine_web/build.py`. What it makes is the same.
+
 ## 0.3.0 - 2027-01-02
 
 ### Added
