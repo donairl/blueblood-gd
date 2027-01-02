@@ -13,13 +13,17 @@ priv fn lone_ball() -> Physics fails { engine_ecs.EcsError, PhysicsError } {
     p
 }
 
+/// Stops the benchmark: without the ball it would measure something else.
+priv fn no_ball() -> Physics {
+    assert false
+    Physics.new()
+}
+
 /// Of 2401 points that keep apart, over that ball, as in `demos/cloth`.
 pub fn bench_cloth_blanket(mut b: std.perf.Bencher) -> u64 {
     let p = try { lone_ball()? } catch {
-        e => {
-            assert e.message() == "no failure"
-            Physics.new()
-        }
+        engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle => no_ball()
+        PhysicsError.BadMesh { .. } | PhysicsError.Massless | PhysicsError.NoBody => no_ball()
     }
     let side = Length(2.4)
     let c = Cloth.new(Weave { columns: Strands(49), rows: Strands(49), width: side, height: side, heft: Heft(0.3), keeps_apart: true }, math.Vec3.new(0.1, 1.8, 0.0), math.Quat.from_rotation_x(-0.5 * std.f32.PI))
