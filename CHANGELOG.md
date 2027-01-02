@@ -9,6 +9,9 @@ under "Changed".
 
 - Games for the browser are built with `blood run web_build.main -- PACKAGE OUT`, a program in Blood, in place of the
   Python script `engine_web/build.py`. What it makes is the same.
+- The engine's font, the temple's textures and the models of the viewer and the robot demo are made by `make_assets`, in
+  Blood, with a short bash script beside each. They were Python scripts. The textures and models come out the same; the
+  font and the temple's button and hints are drawn anew and look almost the same.
 
 ## 0.3.0 - 2027-01-02
 

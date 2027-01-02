@@ -1,0 +1,155 @@
+/// What models are built of: parts with one material each, and the shapes that go into them.
+namespace make_assets
+
+/// Which bones a point follows, and how much: up to four, the most first, 1 together.
+@derive(Copy)
+pub struct Grip { bones: [u8; 4], shares: [f64; 4] }
+
+priv fn grip(pairs: [(u8, f64)]) -> Grip {
+    let held: Vec<(u8, f64)> = []
+    for (bone, share) in pairs {
+        if share <= 0.0 { continue }
+        held.push((bone, share))
+        let at = held.len() - 1
+        while at > 0 && held[at - 1].1 < share {
+            held[at] = held[at - 1]
+            at -= 1
+        }
+        held[at] = (bone, share)
+    }
+    let g = Grip { bones: [0u8; 4], shares: [0.0f64; 4] }
+    let total = 0.0f64
+    for i in 0..std.num.min(held.len(), 4) { total += held[i].1 }
+    for i in 0..std.num.min(held.len(), 4) {
+        g.bones[i] = held[i].0
+        g.shares[i] = held[i].1 / total
+    }
+    g
+}
+
+/// All that has one material.
+pub struct Part { points: Vec<P3> = [], normals: Vec<P3> = [], on: Vec<Grip> = [], corners: Vec<u32> = [] }
+
+/// A shape on its own. Its triangles may face either way: `Part.add` turns them to face as their normals do.
+pub struct Shape { points: Vec<P3> = [], normals: Vec<P3> = [], triangles: Vec<(u64, u64, u64)> = [] }
+
+pub fn Part.add(mut p: Part, s: Shape) {
+    let base = p.points.len()
+    p.points.append_copy(s.points)
+    for n in s.normals { p.normals.push(n.unit()) }
+    for t in s.triangles {
+        let (a, b, c) = t
+        let face = s.points[b].sub(s.points[a]).cross(s.points[c].sub(s.points[a]))
+        let inward = face.dot(s.normals[a].add(s.normals[b]).add(s.normals[c])) < 0.0
+        p.corners.push((base + a).to_u32())
+        p.corners.push((base + if inward { c } else { b }).to_u32())
+        p.corners.push((base + if inward { b } else { c }).to_u32())
+    }
+}
+
+/// Two directions across `along`, and `along` itself, all as long as 1.
+priv fn across(along: P3) -> (P3, P3, P3) {
+    let w = along.unit()
+    let u = w.cross(if std.f64.abs(w.x) < 0.9 { X } else { Y }).unit()
+    (u, w.cross(u), w)
+}
+
+priv fn angle(k: u64, of: u64) -> f64 { TAU * k.to_f64() / of.to_f64() }
+priv fn around_at(u: P3, v: P3, t: f64) -> P3 { u.scale(std.f64.cos(t)).add(v.scale(std.f64.sin(t))) }
+
+/// A round bar from `a` to `b`, as thick as `r0` at the one and `r1` at the other. Without `ends` it is a pipe.
+priv fn bar(a: P3, b: P3, r0: f64, r1: f64, around: u64, ends: bool) -> Shape {
+    let (u, v, w) = across(b.sub(a))
+    let s = Shape {}
+    for (at, r) in [(a, r0), (b, r1)] {
+        for k in 0..around {
+            let out = around_at(u, v, angle(k, around))
+            s.points.push(at.add(out.scale(r)))
+            s.normals.push(out)
+        }
+    }
+    for k in 0..around {
+        let n = (k + 1) % around
+        s.triangles.push((k, n, around + k))
+        s.triangles.push((n, around + n, around + k))
+    }
+    if !ends { return s }
+    for (at, r, face) in [(a, r0, w.scale(-1.0)), (b, r1, w)] {
+        let first = s.points.len()
+        for k in 0..around {
+            s.points.push(at.add(around_at(u, v, angle(k, around)).scale(r)))
+            s.normals.push(face)
+        }
+        s.points.push(at)
+        s.normals.push(face)
+        for k in 0..around { s.triangles.push((first + around, first + k, first + (k + 1) % around)) }
+    }
+    s
+}
+
+priv fn box(middle: P3, half: P3, q: Turn) -> Shape {
+    let s = Shape {}
+    let sides = [half.x, half.y, half.z]
+    for axis in 0..3u64 {
+        for side in [-1.0f64, 1.0] {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3)
+            let first = s.points.len()
+            let n = [0.0f64; 3]
+            n[axis] = side
+            for (sa, sb) in [(-1.0f64, -1.0f64), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let p = [0.0f64; 3]
+                p[axis] = side * sides[axis]
+                p[a] = sa * sides[a]
+                p[b] = sb * sides[b]
+                s.points.push(middle.add(q.of(p3(p[0], p[1], p[2]))))
+                s.normals.push(q.of(p3(n[0], n[1], n[2])))
+            }
+            s.triangles.push((first, first + 1, first + 2))
+            s.triangles.push((first, first + 2, first + 3))
+        }
+    }
+    s
+}
+
+/// A ring that stands `wide` from `middle`, around the vertical, as thick as `thick`.
+priv fn ring(middle: P3, wide: f64, thick: f64, around: u64, tube: u64) -> Shape {
+    let (u, v, w) = across(Y)
+    let s = Shape {}
+    for k in 0..around {
+        let out = around_at(u, v, angle(k, around))
+        let at = middle.add(out.scale(wide))
+        let out = out.unit()
+        for j in 0..tube {
+            let n = around_at(out, w, angle(j, tube))
+            s.points.push(at.add(n.scale(thick)))
+            s.normals.push(n)
+        }
+    }
+    for k in 0..around {
+        for j in 0..tube {
+            let (here, next) = (k * tube, (k + 1) % around * tube)
+            let (a, b, c, d) = (here + j, here + (j + 1) % tube, next + j, next + (j + 1) % tube)
+            s.triangles.push((a, b, c))
+            s.triangles.push((b, d, c))
+        }
+    }
+    s
+}
+
+/// A flat ring that lies at the height `y`, seen from above.
+priv fn band(y: f64, inner: f64, outer: f64, around: u64) -> Shape {
+    let s = Shape {}
+    for k in 0..around {
+        let t = angle(k, around)
+        for r in [inner, outer] {
+            s.points.push(p3(r * std.f64.cos(t), y, r * std.f64.sin(t)))
+            s.normals.push(Y)
+        }
+    }
+    for k in 0..around {
+        let (a, c) = (2 * k, 2 * ((k + 1) % around))
+        s.triangles.push((a, a + 1, c))
+        s.triangles.push((a + 1, c + 1, c))
+    }
+    s
+}

@@ -1,0 +1,114 @@
+/// The textures of demos/temple, which are all its own. Each tiles. `*_data` has height or streaks in red, roughness in
+/// green and a second noise in blue.
+namespace make_assets
+
+priv const N: u64 = 1024
+priv const BARK_N: u64 = 512
+
+/// Writes them all into `folder`. The order matters: each takes its random numbers after the one before.
+priv fn temple(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let d = dice(7)
+    stone(folder, mut d)?
+    forest_floor(folder, mut d)?
+    bark(folder, mut d)?
+    water(folder, mut d)?
+}
+
+priv fn png(p: Picture) -> Vec<u8> fails { Trouble } { try { image.png_encode(image.Image { w: p.width.to_u32(), h: p.height.to_u32(), pixels: p.pixels.clone() })? } catch { e => fail Trouble { text: "a picture: $e" } } }
+
+priv fn save_picture(folder: str, name: str, p: Picture) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } { save(std.path.join(folder, "$name.png"), png(p)?)? }
+
+priv fn colored(n: u64, f: |u64| -> P3) -> Picture {
+    let p = picture(n, n)
+    for i in 0..n * n { p.put(i, f(i)) }
+    p
+}
+
+priv fn clip(x: f64) -> f64 { std.f64.min(std.f64.max(x, 0.0), 1.0) }
+
+/// Andesite: grey volcanic stone with pits, chips, cracks and lichen.
+priv fn stone(folder: str, mut d: Dice) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let broad = noise(mut d, N, 1.7, 1.0)
+    let fine = noise(mut d, N, 0.9, 12.0)
+    let (near, _) = cells(mut d, N, 2600)
+    let pitted = noise(mut d, N, 1.2, 4.0)
+    let pits = field(N) { i => smooth(5.5, 1.5, near.v[i]) * smooth(0.35, 0.7, pitted.v[i]) }
+    let (a, b) = cells(mut d, N, 26)
+    let crooked = noise(mut d, N, 1.4, 3.0)
+    let broken = noise(mut d, N, 1.5, 2.0)
+    let cracks = field(N) { i => smooth(3.2, 0.0, std.f64.abs(b.v[i] - a.v[i] + (crooked.v[i] - 0.5) * 60.0)) * smooth(0.5, 0.75, broken.v[i]) }
+    let height = field(N) { i => broad.v[i] * 0.5 + fine.v[i] * 0.34 - pits.v[i] * 0.32 - cracks.v[i] * 0.6 }
+    let grown = noise(mut d, N, 1.25, 5.0)
+    save_picture(folder, "stone", colored(N) { i =>
+        let bare = mix(p3(0.235, 0.225, 0.21), p3(0.47, 0.45, 0.41), clip(0.55 * broad.v[i] + 0.5 * fine.v[i] - 0.05))
+        let lichen = smooth(0.80, 0.90, grown.v[i]) * smooth(0.3, 0.6, fine.v[i])
+        mix(bare, p3(0.60, 0.61, 0.52), 0.55 * lichen).scale(1.0 - 0.5 * pits.v[i] - 0.6 * cracks.v[i])
+    })?
+    save_picture(folder, "stone_normal", normals(blur(height, 0.8), 7.0))?
+    let other = noise(mut d, N, 1.5, 3.0)
+    save_picture(folder, "stone_data", colored(N) { i => p3(height.v[i] * 0.9 + 0.1, 0.72 + 0.25 * fine.v[i], other.v[i]) })?
+}
+
+/// Soil under dead leaves and twigs.
+priv fn forest_floor(folder: str, mut d: Dice) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let height = noise(mut d, N, 1.3, 3.0)
+    for i in 0..N * N { height.v[i] *= 0.35 }
+    let soil = noise(mut d, N, 1.0, 5.0)
+    let floor: Vec<P3> = soil.v.map { t => mix(p3(0.085, 0.06, 0.038), p3(0.19, 0.135, 0.085), t) }
+    let colors = [p3(0.36, 0.20, 0.08), p3(0.27, 0.15, 0.07), p3(0.45, 0.30, 0.11), p3(0.20, 0.13, 0.07), p3(0.30, 0.30, 0.10), p3(0.16, 0.20, 0.07)]
+    let leaves = 1500u64
+    for k in 0..leaves {
+        let long = d.between(22.0, 52.0)
+        let turned = d.between(0.0, TAU)
+        let wide = long * d.between(0.28, 0.46)
+        let cy = d.below(N)
+        let cx = d.below(N)
+        let shade = d.between(0.7, 1.2)
+        let color = colors[d.below(6)].scale(shade)
+        let curl = d.between(-1.0, 1.0)
+        let (c, s) = (std.f64.cos(turned), std.f64.sin(turned))
+        let r = long.to_u64() + 2
+        for gy in 0..=2 * r {
+            for gx in 0..=2 * r {
+                let (x, y) = (gx.to_f64() - r.to_f64(), gy.to_f64() - r.to_f64())
+                let (u, v) = ((x * c + y * s) / long, (-x * s + y * c) / wide)
+                let (off, edge) = (std.f64.abs(v), std.f64.pow(clip(1.0 - u * u), 0.8) * (1.0 - 0.25 * u))
+                if off >= edge { continue }
+                let side = std.f64.rem_euclid((off * 1.1 - u) * 6.0, 1.0) - 0.5
+                let vein = std.f64.exp(-(v / 0.05) * (v / 0.05)) + 0.5 * std.f64.exp(-side * side / 0.01)
+                let at = (cy + N + gy - r) % N * N + (cx + N + gx - r) % N
+                floor[at] = color.scale((0.85 + 0.25 * vein) * (0.8 + 0.2 * (1.0 - off / edge)))
+                height.v[at] = 0.35 + 0.35 * k.to_f64() / leaves.to_f64() + 0.12 * off * curl + 0.05 * u - 0.03 * vein
+            }
+        }
+    }
+    let light = noise(mut d, N, 1.4, 2.0)
+    save_picture(folder, "floor", colored(N) { i => floor[i].scale(0.75 + 0.5 * light.v[i]) })?
+    save_picture(folder, "floor_normal", normals(blur(height, 0.9), 5.5))?
+    let rough = noise(mut d, N, 1.0, 6.0)
+    let other = noise(mut d, N, 1.6, 2.0)
+    save_picture(folder, "floor_data", colored(N) { i => p3(height.v[i], 0.62 + 0.3 * rough.v[i], other.v[i]) })?
+}
+
+/// Ridges along the trunk.
+priv fn bark(folder: str, mut d: Dice) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let ridges = noise_along(mut d, BARK_N, 1.15, 3.0, 1.0, 5.0)
+    let fine = noise(mut d, BARK_N, 1.0, 10.0)
+    let height = field(BARK_N) { i => std.f64.pow(std.f64.abs(ridges.v[i] * 2.0 - 1.0), 0.7) * 0.7 + fine.v[i] * 0.3 }
+    let light = noise(mut d, BARK_N, 1.5, 2.0)
+    save_picture(folder, "bark", colored(BARK_N) { i => mix(p3(0.10, 0.075, 0.055), p3(0.36, 0.30, 0.235), clip(height.v[i])).scale(0.8 + 0.4 * light.v[i]) })?
+    save_picture(folder, "bark_normal", normals(blur(height, 0.8), 5.0))?
+    let other = noise(mut d, BARK_N, 1.5, 3.0)
+    save_picture(folder, "bark_data", colored(BARK_N) { i => p3(height.v[i], 0.88, other.v[i]) })?
+}
+
+/// Small waves, and what falls: streaks in red, foam in green and cells in blue.
+priv fn water(folder: str, mut d: Dice) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let waves = noise(mut d, BARK_N, 2.1, 4.0)
+    save_picture(folder, "ripples_normal", normals(blur(waves, 1.0), 9.0))?
+    let (a, b) = cells(mut d, BARK_N, 190)
+    let patches = noise(mut d, BARK_N, 1.3, 3.0)
+    let streaks = noise_along(mut d, BARK_N, 1.0, 2.0, 1.0, 11.0)
+    let foam = noise(mut d, BARK_N, 1.25, 2.0)
+    save_picture(folder, "falling", colored(BARK_N) { i => p3(streaks.v[i], foam.v[i], std.f64.pow(clip(1.0 - (b.v[i] - a.v[i]) / 13.0), 1.5) * (0.4 + 0.6 * patches.v[i])) })?
+}

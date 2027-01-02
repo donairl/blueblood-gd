@@ -1,3 +1,4 @@
+| `make_assets` | Makes the font, the textures of the temple, and the walker, robot and hall models. Each has a bash script beside its files that runs it |
 # Blueblood
 
 A small, modular 3D game engine prototype written in [Blood](https://github.com/anomalyco/blood), a
@@ -131,8 +132,8 @@ sends it on, and it eases from one clip into the other. A picture takes 9 ms on 
 The robot's shape is modelled in code with [Bloodshot](https://github.com/anomalyco/bloodshot), in
 `skills/bloodshot/examples/robot.blood`: plates carved from rounded blocks with flat cuts and gaps, a helmet cut
 across for one long eye, a waist of bellows, pistons, and hands with fingers, in 53,500 triangles. An export from
-Bloodshot does not move, so `demos/robot/models/make_robot.py`, a Python script without dependencies, puts each
-piece on its bone and writes the two clips. It writes the hall as well. This is the robot as Bloodshot renders it:
+Bloodshot does not move, so `demos/robot/models/make_robot.sh` puts each piece on its
+bone and writes the two clips. It writes the hall as well. This is the robot as Bloodshot renders it:
 
 ![The robot standing in a grey studio: white armour, orange marks, blue lights at its joints and a round core in its chest](docs/robot-model.png)
 
@@ -147,8 +148,7 @@ piece on its bone and writes the two clips. It writes the hall as well. This is 
 into a game. It covers a model that moves too: the robot above is its second example.
 
 A file with bones and clips moves. The viewer plays the clips of `walker.glb` one after the other, four seconds
-each. Its helmet is glass that is seen through. The figure is made by `demos/viewer/models/make_walker.py`, a
-Python script without dependencies:
+each. Its helmet is glass that is seen through. The figure is made by `demos/viewer/models/make_walker.sh`:
 
 ![The viewer demo: a small figure in an orange suit and a glass helmet, in the middle of a step](docs/walker.png)
 

@@ -1,0 +1,69 @@
+/// Points, directions and turns in `f64`: models are worked out finely and rounded once, when they are written.
+namespace make_assets
+
+priv const TAU: f64 = 2.0 * std.f64.PI
+
+@derive(Copy, Eq)
+pub struct P3 { x: f64, y: f64, z: f64 }
+
+priv const X: P3 = P3 { x: 1.0, y: 0.0, z: 0.0 }
+priv const Y: P3 = P3 { x: 0.0, y: 1.0, z: 0.0 }
+priv const Z: P3 = P3 { x: 0.0, y: 0.0, z: 1.0 }
+
+priv fn p3(x: f64, y: f64, z: f64) -> P3 { P3 { x, y, z } }
+pub fn P3.add(a: P3, b: P3) -> P3 { p3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn P3.sub(a: P3, b: P3) -> P3 { p3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn P3.scale(a: P3, s: f64) -> P3 { p3(a.x * s, a.y * s, a.z * s) }
+pub fn P3.dot(a: P3, b: P3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn P3.cross(a: P3, b: P3) -> P3 { p3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn P3.length(a: P3) -> f64 { std.f64.sqrt(a.dot(a)) }
+
+/// As long as 1. What has no direction points up.
+pub fn P3.unit(a: P3) -> P3 {
+    let far = a.length()
+    if far > 1.0e-15 { a.scale(1.0 / far) } else { Y }
+}
+
+/// From 0 at `low` to 1 at `high`, slowly at both ends.
+priv fn smooth(low: f64, high: f64, x: f64) -> f64 {
+    let t = std.f64.min(std.f64.max((x - low) / (high - low), 0.0), 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A turn, as a quaternion.
+@derive(Copy)
+pub struct Turn { x: f64, y: f64, z: f64, w: f64 }
+
+priv const STILL: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+/// By `angle` about `axis`, which is as long as 1.
+priv fn turn(axis: P3, angle: f64) -> Turn {
+    let s = std.f64.sin(angle / 2.0)
+    Turn { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: std.f64.cos(angle / 2.0) }
+}
+
+/// The turn `b`, and then `a`.
+pub fn Turn.after(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn Turn.back(q: Turn) -> Turn { Turn { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+pub fn Turn.of(q: Turn, v: P3) -> P3 {
+    let u = p3(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+/// The shortest turn that takes the direction `a` to `b`.
+priv fn arc(a: P3, b: P3) -> Turn {
+    let c = a.cross(b)
+    let w = 1.0 + a.dot(b)
+    let far = std.f64.sqrt(c.dot(c) + w * w)
+    if far > 1.0e-9 { Turn { x: c.x / far, y: c.y / far, z: c.z / far, w: w / far } } else { turn(X, std.f64.PI) }
+}

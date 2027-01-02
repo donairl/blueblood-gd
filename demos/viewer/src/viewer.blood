@@ -13,7 +13,7 @@ priv const DAY: engine_render.Sky = engine_render.Sky {
     ground: math.Vec3 { x: 0.20, y: 0.19, z: 0.18 }
 }
 
-/// Made by `make_walker.py` beside it: a figure on bones with three clips and a helmet that is seen through.
+/// Made by `make_walker.sh` beside it: a figure on bones with three clips and a helmet that is seen through.
 pub const WALKER: str = "demos/viewer/models/walker.glb"
 
 /// How long each clip of a model plays before the next.

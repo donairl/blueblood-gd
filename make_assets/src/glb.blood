@@ -1,0 +1,215 @@
+/// Writes models as binary glTF 2.0, and reads the little of it that `robot` needs.
+namespace make_assets
+
+pub struct Look { name: str, color: P3, metal: f64, rough: f64, glow: Option<P3> = .None, strength: f64 = 1.0, seen: f64 = 1.0 }
+
+/// `at` is where the bone is in the model, not from its parent.
+pub struct Bone { name: str, parent: Option<u64>, at: P3 }
+
+/// How a model stands in one moment. Every moment of a clip names the same bones in the same order.
+pub struct Pose { turns: Vec<(u64, Turn)> = [], moves: Vec<(u64, P3)> = [], sizes: Vec<(u64, P3)> = [] }
+
+/// A clip that ends as it begins. `at` is asked for `keys` moments of it.
+pub struct Clip { name: str, seconds: f64, keys: u64, at: fn(f64) -> Pose }
+
+priv const FLOATS: u64 = 5126
+priv const WORDS: u64 = 5125
+priv const SHORTS: u64 = 5123
+priv const BYTES: u64 = 5121
+
+pub struct Glb { bin: std.bytes.Bytes = std.bytes.Bytes.new(), views: Vec<str> = [], accessors: Vec<str> = [] }
+
+priv fn listed(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+priv fn numbers(v: [f64]) -> str { listed(v.map { x => "$x" }) }
+priv fn triple(p: P3) -> str { numbers([p.x, p.y, p.z]) }
+
+/// Begins a row of numbers in the binary part, where a float may stand.
+pub fn Glb.begin(mut g: Glb) -> u64 {
+    while g.bin.len() % 4 != 0 { g.bin.push_byte(0) }
+    g.bin.len()
+}
+
+/// Ends the row that began at `start`, and returns its number.
+pub fn Glb.end(mut g: Glb, start: u64, kind: str, code: u64, count: u64, bounds: str) -> u64 {
+    g.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":${g.bin.len() - start}}")
+    g.accessors.push("{\"bufferView\":${g.views.len() - 1},\"componentType\":$code,\"count\":$count,\"type\":\"$kind\"$bounds}")
+    g.accessors.len() - 1
+}
+
+pub fn Glb.put(mut g: Glb, x: f64) { g.bin.push_u32_le(x.to_f32().to_bits()) }
+
+pub fn Glb.places(mut g: Glb, points: [P3], bounded: bool) -> u64 {
+    let start = g.begin()
+    let (low, high) = (points[0], points[0])
+    for p in points {
+        for x in [p.x, p.y, p.z] { g.put(x) }
+        low = p3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
+        high = p3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z))
+    }
+    g.end(start, "VEC3", FLOATS, points.len(), if bounded { ",\"min\":${triple(low)},\"max\":${triple(high)}" } else { "" })
+}
+
+pub fn Glb.part(mut g: Glb, p: Part, material: u64) -> str {
+    let attributes = "\"POSITION\":${g.places(p.points, true)},\"NORMAL\":${g.places(p.normals, false)}"
+    if !p.on.is_empty() {
+        let start = g.begin()
+        for o in p.on { for b in o.bones { g.bin.push_byte(b) } }
+        attributes = "$attributes,\"JOINTS_0\":${g.end(start, "VEC4", BYTES, p.on.len(), "")}"
+        start = g.begin()
+        for o in p.on { for s in o.shares { g.put(s) } }
+        attributes = "$attributes,\"WEIGHTS_0\":${g.end(start, "VEC4", FLOATS, p.on.len(), "")}"
+    }
+    let wide = p.points.len() > 65_535
+    let start = g.begin()
+    for c in p.corners { if wide { g.bin.push_u32_le(c) } else { g.bin.push_u16_le(c.to_u16()) } }
+    let corners = g.end(start, "SCALAR", if wide { WORDS } else { SHORTS }, p.corners.len(), "")
+    "{\"attributes\":{$attributes},\"indices\":$corners,\"material\":$material}"
+}
+
+pub fn Look.json(k: Look) -> str {
+    let out = "{\"name\":\"${k.name}\",\"pbrMetallicRoughness\":{\"baseColorFactor\":${numbers([k.color.x, k.color.y, k.color.z, k.seen])},\"metallicFactor\":${k.metal},\"roughnessFactor\":${k.rough}}"
+    if k.glow is .Some(glow) { out = "$out,\"emissiveFactor\":${triple(glow)},\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":${k.strength}}}" }
+    if k.seen < 1.0 { out = "$out,\"alphaMode\":\"BLEND\"" }
+    "$out}"
+}
+
+/// The way back from the model into each bone. No bone is turned at rest, so it is only a move.
+pub fn Glb.binds(mut g: Glb, bones: [Bone]) -> u64 {
+    let start = g.begin()
+    for b in bones { for x in [1.0f64, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -b.at.x, -b.at.y, -b.at.z, 1.0] { g.put(x) } }
+    g.end(start, "MAT4", FLOATS, bones.len(), "")
+}
+
+pub fn Glb.clip(mut g: Glb, c: Clip) -> str {
+    let poses: Vec<Pose> = []
+    let start = g.begin()
+    for k in 0..=c.keys {
+        let t = c.seconds * k.to_f64() / c.keys.to_f64()
+        g.put(t)
+        poses.push((c.at)(if k < c.keys { t } else { 0.0 }))
+    }
+    let when = g.end(start, "SCALAR", FLOATS, c.keys + 1, ",\"min\":[0.0],\"max\":[${c.seconds}]")
+    let (channels, samplers): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..poses[0].turns.len() {
+        let start = g.begin()
+        let last = STILL
+        for k in 0..poses.len() {
+            let q = poses[k].turns[i].1
+            // The same turn can be written two ways. Each is written the way that is nearest the one before.
+            if k > 0 && q.x * last.x + q.y * last.y + q.z * last.z + q.w * last.w < 0.0 { q = Turn { x: -q.x, y: -q.y, z: -q.z, w: -q.w } }
+            for x in [q.x, q.y, q.z, q.w] { g.put(x) }
+            last = q
+        }
+        let out = g.end(start, "VEC4", FLOATS, poses.len(), "")
+        add_channel(mut channels, mut samplers, when, out, poses[0].turns[i].0, "rotation")
+    }
+    for i in 0..poses[0].moves.len() {
+        let out = g.places(poses.map { p => p.moves[i].1 }, false)
+        add_channel(mut channels, mut samplers, when, out, poses[0].moves[i].0, "translation")
+    }
+    for i in 0..poses[0].sizes.len() {
+        let out = g.places(poses.map { p => p.sizes[i].1 }, false)
+        add_channel(mut channels, mut samplers, when, out, poses[0].sizes[i].0, "scale")
+    }
+    "{\"name\":\"${c.name}\",\"channels\":${listed(channels)},\"samplers\":${listed(samplers)}}"
+}
+
+priv fn add_channel(mut channels: Vec<str>, mut samplers: Vec<str>, when: u64, out: u64, bone: u64, path: str) {
+    channels.push("{\"sampler\":${samplers.len()},\"target\":{\"node\":$bone,\"path\":\"$path\"}}")
+    samplers.push("{\"input\":$when,\"output\":$out}")
+}
+
+/// A whole file. `parts` go with `looks`, and those without points are left out. Without `bones` the model stands still.
+priv fn glb(name: str, looks: [Look], parts: [Part], bones: [Bone], clips: [Clip]) -> std.bytes.Bytes {
+    let g = Glb {}
+    let (primitives, used): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..parts.len() {
+        if parts[i].points.is_empty() { continue }
+        primitives.push(g.part(parts[i], used.len()))
+        used.push(looks[i].json())
+    }
+    let nodes: Vec<str> = []
+    for i in 0..bones.len() {
+        let children: Vec<str> = []
+        for j in 0..bones.len() { if bones[j].parent == .Some(i) { children.push("$j") } }
+        let at = if bones[i].parent is .Some(p) { bones[i].at.sub(bones[p].at) } else { bones[i].at }
+        nodes.push("{\"name\":\"${bones[i].name}\",\"translation\":${triple(at)}${if children.is_empty() { "" } else { ",\"children\":${listed(children)}" }}}")
+    }
+    let moving = ""
+    if bones.is_empty() { nodes.push("{\"name\":\"$name\",\"mesh\":0}") } else {
+        nodes.push("{\"name\":\"$name\",\"mesh\":0,\"skin\":0}")
+        let joints: Vec<str> = []
+        for i in 0..bones.len() { joints.push("$i") }
+        let binds = g.binds(bones)
+        let moves: Vec<str> = []
+        for c in clips { moves.push(g.clip(c)) }
+        moving = ",\"skins\":[{\"joints\":${listed(joints)},\"inverseBindMatrices\":$binds,\"skeleton\":0}],\"animations\":${listed(moves)}"
+    }
+    let _ = g.begin()
+    let roots = if bones.is_empty() { "0" } else { "0,${bones.len()}" }
+    let text = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"make_assets\"},\"scene\":0,\"meshes\":[{\"primitives\":${listed(primitives)}}],\"materials\":${listed(used)},\"extensionsUsed\":[\"KHR_materials_emissive_strength\"],\"nodes\":${listed(nodes)},\"scenes\":[{\"nodes\":[$roots]}]$moving,\"buffers\":[{\"byteLength\":${g.bin.len()}}],\"bufferViews\":${listed(g.views)},\"accessors\":${listed(g.accessors)}}"
+    while text.len() % 4 != 0 { text.push(" ") }
+    let out = std.bytes.Bytes.new()
+    for word in [0x46546C67u64, 2, 28 + text.len() + g.bin.len(), text.len(), 0x4E4F534A] { out.push_u32_le(word.to_u32()) }
+    out.push_str(text)
+    for word in [g.bin.len(), 0x004E4942] { out.push_u32_le(word.to_u32()) }
+    out.push_bytes(g.bin)
+    out
+}
+
+@derive(Copy, std.Json)
+pub struct InView { byteOffset: u64 = 0, byteStride: Option<u64> }
+@derive(std.Json)
+pub struct InAccessor { bufferView: u64, byteOffset: u64 = 0, componentType: u64, count: u64, type: str }
+@derive(Copy, std.Json)
+pub struct InAttributes { POSITION: u64, NORMAL: u64, JOINTS_0: Option<u64>, WEIGHTS_0: Option<u64> }
+@derive(Copy, std.Json)
+pub struct InPrimitive { attributes: InAttributes, indices: u64, material: u64 = 0 }
+@derive(std.Json)
+pub struct InMesh { primitives: Vec<InPrimitive> }
+@derive(std.Json)
+pub struct InNode { name: str = "", mesh: Option<u64>, matrix: Option<Vec<f64>> }
+@derive(std.Json)
+pub struct InMaterial { name: str = "" }
+@derive(std.Json)
+pub struct InDoc { accessors: Vec<InAccessor>, bufferViews: Vec<InView>, meshes: Vec<InMesh>, nodes: Vec<InNode>, materials: Vec<InMaterial> = [] }
+
+priv fn word_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+
+/// The description in a `.glb` file, and where its binary part begins.
+priv fn read_glb(file: [u8]) -> (InDoc, u64) fails { Trouble } {
+    if file.len() < 28 || word_at(file, 0) != 0x46546C67 { fail Trouble { text: "this is no .glb file" } }
+    let n = word_at(file, 12).to_u64()
+    if 28 + n > file.len() { fail Trouble { text: "the .glb file is cut off" } }
+    let doc = try { std.json.decode<InDoc>(std.text.from_utf8_lossy(file[20..20 + n]))? } catch { e => fail Trouble { text: "the .glb file: ${e.format()}" } }
+    (doc, 28 + n)
+}
+
+/// The numbers of an accessor, one after the other. They are trusted to lie in the file.
+priv fn read_numbers(doc: InDoc, bin: [u8], which: u64) -> Vec<f64> fails { Trouble } {
+    let a = doc.accessors[which].clone()
+    let view = doc.bufferViews[a.bufferView]
+    let wide = match a.type { "SCALAR" => 1u64, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => fail Trouble { text: "${a.type} is not read here" } }
+    let size = match a.componentType { 5126 | 5125 => 4u64, 5123 => 2, 5121 => 1, _ => fail Trouble { text: "numbers of kind ${a.componentType} are not read here" } }
+    let step = view.byteStride ?? wide * size
+    let out: Vec<f64> = []
+    for k in 0..a.count {
+        for i in 0..wide {
+            let at = view.byteOffset + a.byteOffset + k * step + i * size
+            out.push(match a.componentType {
+                5126 => std.f32.from_bits(word_at(bin, at)).to_f64()
+                5125 => word_at(bin, at).to_f64()
+                5123 => (bin[at].to_u32() | (bin[at + 1].to_u32() << 8)).to_f64()
+                _ => bin[at].to_f64()
+            })
+        }
+    }
+    out
+}
+
+priv fn read_places(doc: InDoc, bin: [u8], which: u64) -> Vec<P3> fails { Trouble } {
+    let v = read_numbers(doc, bin, which)?
+    let out: Vec<P3> = []
+    for k in 0..v.len() / 3 { out.push(p3(v[k * 3], v[k * 3 + 1], v[k * 3 + 2])) }
+    out
+}

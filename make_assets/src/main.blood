@@ -1,0 +1,64 @@
+namespace make_assets
+
+priv const USAGE: str = "usage: blood run --release make_assets.main -- WHAT   (from the workspace root)
+
+Makes the files that the engine and its demos come with. WHAT is one of
+    walker OUT.glb               the figure of demos/viewer
+    robot PARTS.glb OUT.glb      the machine of demos/robot, from Bloodshot's file or from the robot.glb there is
+    hall OUT.glb                 the place it walks in
+    temple FOLDER MEDIUM.ttf BOLD.ttf   the textures of demos/temple
+    font FONT.ttf OUT.png OUT.blood     the engine's font and the widths of its letters"
+
+/// What was wrong, in words for the person at the keyboard.
+pub struct Trouble { pub text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try {
+            if !make(args)? {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            }
+            0
+        } catch {
+            Trouble { text } => report(text)
+            std.sys.IoError { path, kind } => report("$path: $kind")
+        }
+    }
+}
+
+priv fn report(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("make_assets: $text")
+    1
+}
+
+/// Returns false if the words make no sense.
+priv fn make(args: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    if args.is_empty() { return false }
+    match (args[0], args.len()) {
+        ("walker", 2) => save(args[1], walker())?
+        ("hall", 2) => save(args[1], hall())?
+        ("robot", 3) => {
+            let file = std.sys.Fs.read(args[1])?
+            let (doc, _) = read_glb(file)?
+            save(args[2], robot(if doc.nodes[0].name == "hips" { robot_from_before(file)? } else { robot_from_bloodshot(file)? }))?
+        }
+        ("temple", 4) => {
+            temple(args[1])?
+            labels(args[1], std.sys.Fs.read(args[2])?, std.sys.Fs.read(args[3])?)?
+        }
+        ("font", 4) => {
+            let (letters, source) = engine_font(std.sys.Fs.read(args[1])?)?
+            save(args[2], png(letters)?)?
+            save(args[3], std.bytes.of_str(source))?
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, bytes.to_vec())?
+    std.sys.Stdio.eprintln("$path: ${bytes.len()} bytes")
+}

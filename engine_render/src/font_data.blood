@@ -1,4 +1,4 @@
-// Made by fonts/make.py together with fonts/sans.png. Do not change one without the other.
+// Made by fonts/make.sh together with fonts/sans.png. Do not change one without the other.
 namespace engine_render
 
 /// The font's picture: its cells' side, the size its letters were drawn at, and how many pixels the

@@ -1,0 +1,186 @@
+/// Square pictures of one number for each pixel, which tile, and what textures are mixed from.
+namespace make_assets
+
+/// Rows from the top.
+pub struct Field { n: u64, v: Vec<f64> }
+
+priv fn field(n: u64, f: |u64| -> f64) -> Field {
+    let v: Vec<f64> = Vec.with_capacity(n * n)
+    for i in 0..n * n { v.push(f(i)) }
+    Field { n, v }
+}
+
+/// The Fourier transform of `n` complex numbers, a power of two, that begin at `at` and stand `step` apart.
+priv fn fourier(mut re: Vec<f64>, mut im: Vec<f64>, at: u64, step: u64, n: u64, turns: [(f64, f64)], back: bool) {
+    let j = 0u64
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j {
+            let (a, b) = (at + i * step, at + j * step)
+            let (r, m) = (re[a], im[a])
+            re[a] = re[b]
+            im[a] = im[b]
+            re[b] = r
+            im[b] = m
+        }
+    }
+    let size = 2u64
+    while size <= n {
+        let (half, skip) = (size / 2, n / size)
+        for k in 0..half {
+            let (c, s) = turns[k * skip]
+            let s = if back { -s } else { s }
+            let i = k
+            while i < n {
+                let (a, b) = (at + i * step, at + (i + half) * step)
+                let (r, m) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c)
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+                i += size
+            }
+        }
+        size *= 2
+    }
+}
+
+priv fn fourier_both_ways(mut re: Vec<f64>, mut im: Vec<f64>, n: u64, back: bool) {
+    let turns: Vec<(f64, f64)> = []
+    for k in 0..n / 2 { turns.push((std.f64.cos(angle(k, n)), -std.f64.sin(angle(k, n)))) }
+    for y in 0..n { fourier(mut re, mut im, y * n, 1, n, turns, back) }
+    for x in 0..n { fourier(mut re, mut im, x, n, n, turns, back) }
+}
+
+/// Random hills that tile: louder the longer they are, by `steep`, and none so long that fewer than `low` fit into the
+/// picture. From 0 to 1, evenly spread.
+priv fn noise(mut d: Dice, n: u64, steep: f64, low: f64) -> Field { noise_along(mut d, n, steep, low, 1.0, 1.0) }
+
+/// The same, but drawn out: `x` or `y` over 1 makes the hills long that way.
+priv fn noise_along(mut d: Dice, n: u64, steep: f64, low: f64, x: f64, y: f64) -> Field {
+    let re = field(n) { _ => d.normal() }.v
+    let im = field(n) { _ => 0.0 }.v
+    fourier_both_ways(mut re, mut im, n, false)
+    for i in 0..n * n {
+        let (fx, fy) = (signed(i % n, n) * x, signed(i / n, n) * y)
+        let r = std.f64.hypot(fx, fy)
+        let loud = if i == 0 || r < low { 0.0 } else { std.f64.pow(r, -steep) }
+        re[i] *= loud
+        im[i] *= loud
+    }
+    fourier_both_ways(mut re, mut im, n, true)
+    // Only the order of the heights is kept.
+    let order: Vec<(f64, u64)> = []
+    for i in 0..n * n { order.push((re[i], i)) }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for k in 0..n * n { re[order[k].1] = k.to_f64() / (n * n - 1).to_f64() }
+    Field { n, v: re }
+}
+
+priv fn signed(k: u64, n: u64) -> f64 { if k < n / 2 { k.to_f64() } else { k.to_f64() - n.to_f64() } }
+
+/// How far each pixel is from the nearest of `count` random points, and from the second nearest, in pixels.
+priv fn cells(mut d: Dice, n: u64, count: u64) -> (Field, Field) {
+    // The points are sorted into `m` x `m` squares, and a pixel looks into those around it until there can be no nearer one.
+    let m = std.num.max(std.f64.sqrt(count.to_f64()).to_u64(), 1)
+    let wide = n.to_f64() / m.to_f64()
+    let side = m.to_i64()
+    let squares: Vec<Vec<(f64, f64)>> = []
+    for _ in 0..m * m { squares.push([]) }
+    for _ in 0..count {
+        let y = d.share() * n.to_f64()
+        let x = d.share() * n.to_f64()
+        squares[std.num.min((y / wide).to_u64(), m - 1) * m + std.num.min((x / wide).to_u64(), m - 1)].push((x, y))
+    }
+    let second = field(n) { _ => 0.0 }
+    let first = field(n) { i =>
+        let (x, y) = ((i % n).to_f64(), (i / n).to_f64())
+        let (sx, sy) = ((x / wide).to_i64(), (y / wide).to_i64())
+        let (a, b) = (std.f64.MAX, std.f64.MAX)
+        let ring = 0i64
+        while ring == 0 || (b > (ring - 1).to_f64() * wide && ring <= m.to_i64()) {
+            for dy in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dy.abs() != ring && dx.abs() != ring { continue }
+                    let (qx, qy) = (sx + dx, sy + dy)
+                    let (tx, ty) = ((qx + (ring + 1) * side) % side, (qy + (ring + 1) * side) % side)
+                    let (ox, oy) = ((qx - tx).to_f64() * wide, (qy - ty).to_f64() * wide)
+                    for p in squares[(ty * side + tx).to_u64()] {
+                        let (px, py) = (p.0 + ox - x, p.1 + oy - y)
+                        let far = std.f64.sqrt(px * px + py * py)
+                        if far < a {
+                            b = a
+                            a = far
+                        } else if far < b { b = far }
+                    }
+                }
+            }
+            ring += 1
+        }
+        second.v[i] = b
+        a
+    }
+    (first, second)
+}
+
+/// Blurs by a bell curve that is `spread` pixels wide.
+priv fn blur(f: Field, spread: f64) -> Field {
+    let reach = (4.0 * spread + 0.5).to_u64()
+    let shares: Vec<f64> = []
+    let total = 0.0f64
+    for k in 0..=2 * reach {
+        let far = k.to_f64() - reach.to_f64()
+        shares.push(std.f64.exp(-0.5 * far * far / (spread * spread)))
+        total += shares[k]
+    }
+    let n = f.n
+    let down = field(n) { i =>
+        let sum = 0.0f64
+        for k in 0..=2 * reach { sum += f.v[(i / n + n + k - reach) % n * n + i % n] * shares[k] / total }
+        sum
+    }
+    field(n) { i =>
+        let sum = 0.0f64
+        for k in 0..=2 * reach { sum += down.v[i / n * n + (i % n + n + k - reach) % n] * shares[k] / total }
+        sum
+    }
+}
+
+/// Which way the surface faces, for a height; +Y is up the picture.
+priv fn normals(f: Field, strength: f64) -> Picture {
+    let n = f.n
+    let p = picture(n, n)
+    for i in 0..n * n {
+        let (x, y) = (i % n, i / n)
+        let dx = (f.v[y * n + (x + 1) % n] - f.v[y * n + (x + n - 1) % n]) * strength
+        let dy = (f.v[(y + 1) % n * n + x] - f.v[(y + n - 1) % n * n + x]) * strength
+        let far = std.f64.sqrt(dx * dx + dy * dy + 1.0)
+        let as_color = 127.0 / 255.0 / far
+        p.put(i, p3(-dx * as_color + 128.0 / 255.0, dy * as_color + 128.0 / 255.0, as_color + 128.0 / 255.0))
+    }
+    p
+}
+
+/// A picture with a colour for each pixel, from 0 to 1, without see-through.
+pub struct Picture { width: u64, height: u64, pixels: Vec<u8> }
+
+priv fn picture(width: u64, height: u64) -> Picture {
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for i in 0..width * height * 4 { pixels.push(if i % 4 == 3 { 255 } else { 0 }) }
+    Picture { width, height, pixels }
+}
+
+priv fn level(x: f64) -> u8 { (std.f64.min(std.f64.max(x, 0.0), 1.0) * 255.0 + 0.5).to_u8() }
+
+pub fn Picture.put(mut p: Picture, i: u64, c: P3) {
+    p.pixels[i * 4] = level(c.x)
+    p.pixels[i * 4 + 1] = level(c.y)
+    p.pixels[i * 4 + 2] = level(c.z)
+}
+
+priv fn mix(a: P3, b: P3, t: f64) -> P3 { a.scale(1.0 - t).add(b.scale(t)) }
