@@ -1,5 +1,5 @@
 /// A walking machine on bones goes round a hall at night: lamps through mist, a wet floor that mirrors
-/// them, and sparks under its feet. Both models are written by `models/make_robot.py`.
+/// them, and sparks under its feet. Both models are written by `models/make_robot.sh`.
 namespace robot
 
 pub const ROBOT: str = "demos/robot/models/robot.glb"
@@ -15,7 +15,7 @@ priv const STEPS_PER_SECOND: u32 = 60
 /// The moment that `--shot` shows, unless it is told another.
 pub const SHOT_AFTER: f32 = 21.0
 
-// As in `make_robot.py`: how far from the middle the track is, how fast the walk clip takes the robot, how
+// As in `make_assets/src/robot.blood` and `hall.blood`: how far from the middle the track is, how fast the walk clip takes the robot, how
 // long its two steps take, how far ahead of its middle a foot comes down and how far to the side, and where
 // the lamps hang.
 priv const TRACK: f32 = 7.0

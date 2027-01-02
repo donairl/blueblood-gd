@@ -1,0 +1,103 @@
+namespace make_assets
+
+test "the random numbers are NumPy's" {
+    // From numpy.random.default_rng(7).
+    let d = dice(7)
+    for x in [0.0012301533574825742f64, 0.2987455375084699, -0.2741378553622176] { assert (d.normal() - x).abs() < 1.0e-15 }
+    assert d.share() == 0.22520718999059186
+    for k in [56u64, 307, 291] { assert d.below(1024) == k }
+    assert (d.between(22.0, 52.0) - 22.157959136967243).abs() < 1.0e-12
+    // Enough of them to come into the tail, where the numbers are drawn another way.
+    d = dice(7)
+    let (sum, most) = (0.0f64, 0.0f64)
+    for _ in 0..200_000 {
+        let x = d.normal()
+        sum += x
+        most = std.f64.max(most, x)
+    }
+    assert (sum - 190.85261457580395).abs() < 1.0e-6 && (most - 4.522829666849905).abs() < 1.0e-12
+    assert d.share() == 0.7775087950938631
+}
+
+test "the Fourier transform there and back is the same again" {
+    let (d, n) = (dice(1), 16u64)
+    let before = field(n) { _ => d.share() }.v
+    let (re, im) = (before.clone(), field(n) { _ => 0.0 }.v)
+    fourier_both_ways(mut re, mut im, n, false)
+    let all = 0.0f64
+    for x in before { all += x }
+    assert (re[0] - all).abs() < 1.0e-9
+    fourier_both_ways(mut re, mut im, n, true)
+    for i in 0..n * n { assert (re[i] / (n * n).to_f64() - before[i]).abs() < 1.0e-12 }
+}
+
+test "the nearest points are found, also over the edge" {
+    let (n, count) = (32u64, 9u64)
+    let d = dice(3)
+    let (first, second) = cells(mut d, n, count)
+    let again = dice(3)
+    let points: Vec<(f64, f64)> = []
+    for _ in 0..count {
+        let y = again.share() * n.to_f64()
+        points.push((again.share() * n.to_f64(), y))
+    }
+    for i in 0..n * n {
+        let far: Vec<f64> = []
+        for p in points {
+            let (dx, dy) = ((p.0 - (i % n).to_f64()).abs(), (p.1 - (i / n).to_f64()).abs())
+            far.push(std.f64.hypot(std.f64.min(dx, n.to_f64() - dx), std.f64.min(dy, n.to_f64() - dy)))
+        }
+        far.sort_by { a, b => if a < b { .Less } else { .Greater } }
+        assert (first.v[i] - far[0]).abs() < 1.0e-9 && (second.v[i] - far[1]).abs() < 1.0e-9
+    }
+}
+
+test "a model that is read again is the same, and its triangles face out" {
+    let file = robot([move box_on_a_bone()])
+    let parts = robot_from_before(file.view_of())?
+    assert parts[0].points.len() == 24 && parts[0].corners.len() == 36
+    for t in 0..12u64 {
+        let c = [parts[0].corners[t * 3].to_u64(), parts[0].corners[t * 3 + 1].to_u64(), parts[0].corners[t * 3 + 2].to_u64()]
+        let face = parts[0].points[c[1]].sub(parts[0].points[c[0]]).cross(parts[0].points[c[2]].sub(parts[0].points[c[0]]))
+        assert face.dot(parts[0].normals[c[0]]) > 0.0
+    }
+    assert parts[0].on[0].bones[0] == 4 && parts[0].on[0].shares[0] == 1.0
+    // The first time the bounds are told more finely than the points are kept. After that nothing changes.
+    let again = robot(parts)
+    assert robot(robot_from_before(again.view_of())?).view_of() == again.view_of()
+    for wrong in [b"no".to_vec(), b"no model, but long enough to look".to_vec(), file.view_of()[0..200].to_vec()] { assert try { read_glb(wrong)?; false } catch { Trouble { .. } => true } }
+}
+
+priv fn box_on_a_bone() -> Part {
+    let p = Part {}
+    p.add(box(p3(0.0, 2.0, 0.0), p3(0.1, 0.2, 0.3), turn(Y, 0.5)))
+    for _ in 0..24 { p.on.push(grip([(4, 1.0)])) }
+    p
+}
+
+test "a foot on the ground stays where it is while the robot walks on" {
+    let bones = robot_bones()
+    let speed = 2.0 * STEP / CYCLE
+    let first: Option<f64> = .None
+    for k in 0..20u64 {
+        // The left foot is down for the first part of the cycle.
+        let t = CYCLE * ON_GROUND * k.to_f64() / 20.0
+        let at = place_of(bones, robot_walk(t), R_SIDE + R_LEG + 2)
+        let z = at.z + speed * t
+        assert (at.y - ANKLE_Y).abs() < 1.0e-9 && (z - (first ?? z)).abs() < 1.0e-9
+        first = .Some(z)
+    }
+}
+
+/// Where a bone is in a pose, worked out from the hips on.
+priv fn place_of(bones: [Bone], pose: Pose, bone: u64) -> P3 {
+    let at = p3(0.0, 0.0, 0.0)
+    let here: Option<u64> = .Some(bone)
+    while here is .Some(b) {
+        for t in pose.turns { if t.0 == b { at = t.1.of(at) } }
+        let from_parent = if bones[b].parent is .Some(p) { bones[b].at.sub(bones[p].at) } else { pose.moves[0].1 }
+        at = at.add(from_parent)
+        here = bones[b].parent
+    }
+    at
+}

@@ -2,12 +2,12 @@
 /// Units are metres, +Y is up, the robot looks along +Z, and it stands on the origin.
 ///
 /// This is a film for Bloodshot, not a part of the engine: see `skills/bloodshot/SKILL.md`.
-/// Every piece is named "b<bone> m<look>", so that `make_robot.py` can put it on its bone.
+/// Every piece is named "b<bone> m<look>", so that `make_robot.sh` can put it on its bone.
 namespace bloodshot.robot
 
 priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
 
-// The bones, in the order of `BONES` in make_robot.py. The right side follows the left.
+// The bones, in the order of `robot_bones` in make_assets/src/robot.blood. The right side follows the left.
 priv const HIPS: u64 = 0
 priv const SPINE: u64 = 1
 priv const CHEST: u64 = 2
@@ -23,7 +23,7 @@ priv const SHIN: u64 = 4
 priv const FOOT: u64 = 5
 priv const BONES: u64 = 17
 
-// The looks, in the order of `ROBOT_LOOKS` in make_robot.py.
+// The looks, in the order of `robot_looks` in make_assets/src/robot.blood.
 priv const STEEL: u64 = 0
 priv const DARK: u64 = 1
 priv const PLATE: u64 = 2

@@ -1,3 +1,4 @@
+| `make_assets` | Makes the font, the temple's textures and the walker, robot and hall: run the `make*.sh` beside those files | `image`, `text.font` |
 ---
 name: blueblood
 description: Build and change 3D games and demos with the Blueblood engine, which is written in the Blood language (`.blood` files, `package.blood`, `workspace.blood`). Use it to add objects, physics, lights, materials, shaders, particles or collision events, to start a new game from `demos/starter`, to work on the `engine_*` packages, or to fix a Blood compile error in this repository.

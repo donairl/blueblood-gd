@@ -1,0 +1,274 @@
+/// Letters drawn from a font's outlines: the engine's font, and the button and hints of demos/temple.
+namespace make_assets
+
+/// The edges of letters as straight lines, each from one end to the other, in pixels with y down.
+pub struct Ink { lines: Vec<(f64, f64, f64, f64)>, x: f64, y: f64, size: f64, at: (f64, f64), from_: (f64, f64) }
+
+priv fn no_ink() -> Ink { Ink { lines: [], x: 0.0, y: 0.0, size: 1.0, at: (0.0, 0.0), from_: (0.0, 0.0) } }
+
+/// Curves become this many straight pieces.
+priv const PIECES: u64 = 16
+
+pub fn Ink.to(mut k: Ink, x: f64, y: f64) {
+    let (px, py) = (k.x + x * k.size, k.y - y * k.size)
+    k.lines.push((k.at.0, k.at.1, px, py))
+    k.at = (px, py)
+}
+
+impl text.font.OutlineSink for Ink {
+    fn move_to(mut sink: Ink, x: f32, y: f32) {
+        sink.at = (sink.x + x.to_f64() * sink.size, sink.y - y.to_f64() * sink.size)
+        sink.from_ = sink.at
+    }
+    fn line_to(mut sink: Ink, x: f32, y: f32) { sink.to(x.to_f64(), y.to_f64()) }
+    fn quad_to(mut sink: Ink, cx: f32, cy: f32, x: f32, y: f32) {
+        let (ax, ay) = ((sink.at.0 - sink.x) / sink.size, (sink.y - sink.at.1) / sink.size)
+        for i in 1..=PIECES {
+            let t = i.to_f64() / PIECES.to_f64()
+            let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+            sink.to(a * ax + b * cx.to_f64() + c * x.to_f64(), a * ay + b * cy.to_f64() + c * y.to_f64())
+        }
+    }
+    fn cubic_to(mut sink: Ink, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        let (ax, ay) = ((sink.at.0 - sink.x) / sink.size, (sink.y - sink.at.1) / sink.size)
+        for i in 1..=PIECES {
+            let t = i.to_f64() / PIECES.to_f64()
+            let u = 1.0 - t
+            let (a, b, c, e) = (u * u * u, 3.0 * t * u * u, 3.0 * t * t * u, t * t * t)
+            sink.to(a * ax + b * c1x.to_f64() + c * c2x.to_f64() + e * x.to_f64(), a * ay + b * c1y.to_f64() + c * c2y.to_f64() + e * y.to_f64())
+        }
+    }
+    fn close(mut sink: Ink) {
+        sink.lines.push((sink.at.0, sink.at.1, sink.from_.0, sink.from_.1))
+        sink.at = sink.from_
+    }
+}
+
+/// Where the line at the height `y` is inside the letters: from, to, from, to.
+pub fn Ink.inside(k: Ink, y: f64) -> Vec<f64> {
+    let cuts: Vec<(f64, i64)> = []
+    for l in k.lines {
+        let (x0, y0, x1, y1) = l
+        if (y0 <= y) == (y1 <= y) { continue }
+        cuts.push((x0 + (y - y0) / (y1 - y0) * (x1 - x0), if y1 > y0 { 1 } else { -1 }))
+    }
+    cuts.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let out: Vec<f64> = []
+    let around = 0i64
+    for c in cuts {
+        let before = around
+        around += c.1
+        if (before == 0) != (around == 0) { out.push(c.0) }
+    }
+    out
+}
+
+priv fn bad_font(e: text.font.Error) -> Trouble { Trouble { text: "the font: ${e.message()}" } }
+
+/// Draws `words` into `k`, with the left end of their line at `x`, `y` and letters `size` high. Returns how wide they are.
+priv fn write_words(mut k: Ink, face: text.font.Face, words: str, x: f64, y: f64, size: f64) -> f64 fails { Trouble } {
+    let scratch = text.font.Scratch.new()
+    k.size = size / face.metrics().units_per_em.to_f64()
+    k.x = x
+    k.y = y
+    for c in std.bytes.of_str(words) {
+        let .Some(glyph) = face.glyph_id(c.to_u32()) else { fail Trouble { text: "the font has no letter for the code $c" } }
+        try { face.outline_into(glyph, mut scratch, mut k)? } catch { e => fail bad_font(e) }
+        k.x += face.advance_width(glyph).to_f64() * k.size
+    }
+    k.x - x
+}
+
+priv fn open_font(bytes: [u8]) -> text.font.Face from { bytes } fails { Trouble } {
+    try { text.font.Face.from_bytes(bytes)? } catch { e => fail bad_font(e) }
+}
+
+priv const CELL: u64 = 48
+priv const EM: u64 = 32
+/// How far the distance is told, in pixels.
+priv const REACH: u64 = 6
+priv const LEFT: u64 = 8
+priv const BASE: u64 = 36
+/// The letters are drawn this much larger, to measure finely.
+priv const FINE: u64 = 8
+priv const FIRST: u64 = 32
+priv const LAST: u64 = 126
+priv const COLUMNS: u64 = 16
+priv const ROWS: u64 = (LAST - FIRST) / COLUMNS + 1
+
+/// How far each of `wide` x `high` pixels is from the nearest one where `mask` is `which`, up to `reach`: along columns,
+/// then along rows.
+priv fn away(mask: [bool], which: bool, wide: u64, high: u64, reach: u64) -> Vec<f32> {
+    let most = reach.to_u32() + 1
+    let down: Vec<u32> = mask.map { m => if m == which { 0u32 } else { most } }
+    for i in wide..wide * high { down[i] = std.num.min(down[i], down[i - wide] + 1) }
+    for k in wide..wide * high {
+        let i = wide * high - 1 - k
+        down[i] = std.num.min(down[i], down[i + wide] + 1)
+    }
+    let out: Vec<f32> = Vec.with_capacity(wide * high)
+    for y in 0..high {
+        for x in 0..wide {
+            let best = most * most
+            for q in std.num.max(x, reach) - reach..std.num.min(x + reach + 1, wide) {
+                let (dx, dy) = (if q > x { q - x } else { x - q }.to_u32(), down[y * wide + q])
+                best = std.num.min(best, dx * dx + dy * dy)
+            }
+            out.push(std.f32.min(std.f32.sqrt(best.to_f32()), reach.to_f32()))
+        }
+    }
+    out
+}
+
+/// The engine's font: a picture with the letters of ASCII in `COLUMNS` columns, and the source that goes with it. Each
+/// pixel says how far it is from the letter's edge: half is on it, and more is inside. That keeps letters sharp at any size.
+priv fn engine_font(font: [u8]) -> (Picture, str) fails { Trouble } {
+    let face = open_font(font)?
+    let (wide, high) = (COLUMNS * CELL * FINE, ROWS * CELL * FINE)
+    let mask: Vec<bool> = []
+    for _ in 0..wide * high { mask.push(false) }
+    let widths: Vec<f64> = []
+    for code in FIRST..=LAST {
+        let (left, top) = ((code - FIRST) % COLUMNS * CELL * FINE, (code - FIRST) / COLUMNS * CELL * FINE)
+        let k = no_ink()
+        let letter = std.text.from_utf8_lossy([code.to_u8()])
+        widths.push(write_words(mut k, face, letter, (LEFT * FINE).to_f64(), (BASE * FINE).to_f64(), (EM * FINE).to_f64())? / (EM * FINE).to_f64())
+        for y in 0..CELL * FINE {
+            let cuts = k.inside(y.to_f64() + 0.5)
+            for c in 0..cuts.len() / 2 {
+                for x in std.f64.ceil(cuts[c * 2] - 0.5).to_u64()..std.num.min(std.f64.ceil(cuts[c * 2 + 1] - 0.5).to_u64(), CELL * FINE) { mask[(top + y) * wide + left + x] = true }
+            }
+        }
+    }
+    let (out, in_) = (away(mask, true, wide, high, REACH * FINE), away(mask, false, wide, high, REACH * FINE))
+    let p = picture(COLUMNS * CELL, ROWS * CELL)
+    for i in 0..p.width * p.height {
+        let sum = 0.0f64
+        for dy in 0..FINE {
+            for dx in 0..FINE {
+                let at = (i / p.width * FINE + dy) * wide + i % p.width * FINE + dx
+                sum += (out[at] - in_[at]).to_f64()
+            }
+        }
+        let far = sum / (FINE * FINE * FINE).to_f64()
+        let share = 0.5 - far / (2 * REACH).to_f64()
+        p.put(i, p3(share, share, share))
+    }
+    (move p, font_source(widths))
+}
+
+priv fn font_source(widths: [f64]) -> str {
+    let out = "// Made by fonts/make.sh together with fonts/sans.png. Do not change one without the other.
+namespace engine_render
+
+/// The font's picture: its cells' side, the size its letters were drawn at, and how many pixels the
+/// distance in it reaches, all in its pixels.
+priv const FONT_CELL: f32 = $CELL.0
+priv const FONT_EM: f32 = $EM.0
+priv const FONT_REACH: f32 = $REACH.0
+/// Where a letter begins in its cell, and the line it stands on.
+priv const FONT_LEFT: f32 = $LEFT.0
+priv const FONT_BASE: f32 = $BASE.0
+priv const FONT_COLUMNS: u64 = $COLUMNS
+priv const FONT_ROWS: u64 = $ROWS
+priv const FONT_FIRST: u8 = $FIRST
+
+/// How far each letter moves on to the next, as a share of the size, from the space to the tilde.
+priv const FONT_WIDTHS: [f32; ${widths.len()}] = [
+"
+    for i in 0..widths.len() {
+        out.push(if i % 12 == 0 { "    " } else { ", " })
+        let parts = std.f64.round(widths[i] * 10_000.0).to_u64()
+        let after = "${10_000 + parts % 10_000}"
+        out.push("${parts / 10_000}.${after[1..]}")
+        if i % 12 == 11 || i + 1 == widths.len() { out.push("\n") }
+    }
+    out.push("]\n")
+    out
+}
+
+/// A piece of a label: words, or the name of a key with an edge around it.
+pub struct Piece { words: str, size: f64, bold: bool = false, key: bool = false }
+
+priv const GAP: f64 = 22.0
+/// Between a key's name and its edge.
+priv const PAD: f64 = 18.0
+priv const CORNER: f64 = 12.0
+priv const EDGE: f64 = 3.0
+/// The lines that are measured in each row of pixels.
+priv const FINE_ROWS: u64 = 16
+
+/// Words and keys in a row, in the middle of a picture: how much of a letter is in red, and the keys' edges in green.
+priv fn label(medium: text.font.Face, bold: text.font.Face, wide: u64, high: u64, pieces: [Piece]) -> Picture fails { Trouble } {
+    let total = 0.0f64
+    for p in pieces {
+        let trial = no_ink()
+        total += write_words(mut trial, if p.bold { bold } else { medium }, p.words, 0.0, 0.0, p.size)? + if p.key { 2.0 * PAD } else { 0.0 } + GAP
+    }
+    let (ink, edges) = (field_of(wide * high), field_of(wide * high))
+    let (x, middle) = ((wide.to_f64() - total + GAP) / 2.0, high.to_f64() / 2.0)
+    for p in pieces {
+        let face = if p.bold { bold } else { medium }
+        let m = face.metrics()
+        let base = middle + (m.ascent + m.descent).to_f64() / 2.0 * p.size / m.units_per_em.to_f64()
+        let k = no_ink()
+        let began = x
+        if p.key { x += PAD }
+        x += write_words(mut k, face, p.words, x, base, p.size)?
+        if p.key { x += PAD }
+        cover(k, mut ink, wide, high)
+        if p.key { draw_edge(mut edges, wide, began, x, middle, p.size * 0.86) }
+        x += GAP
+    }
+    let out = picture(wide, high)
+    for i in 0..wide * high { out.put(i, p3(ink[i], edges[i], 0.0)) }
+    out
+}
+
+priv fn field_of(n: u64) -> Vec<f64> {
+    let v: Vec<f64> = []
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+/// Adds to each pixel the share of it that is inside the letters.
+priv fn cover(k: Ink, mut ink: Vec<f64>, wide: u64, high: u64) {
+    for row in 0..high * FINE_ROWS {
+        let cuts = k.inside((row.to_f64() + 0.5) / FINE_ROWS.to_f64())
+        for c in 0..cuts.len() / 2 {
+            let (a, b) = (std.f64.max(cuts[c * 2], 0.0), std.f64.min(cuts[c * 2 + 1], wide.to_f64()))
+            for x in a.to_u64()..std.num.min(std.f64.ceil(b).to_u64(), wide) { ink[row / FINE_ROWS * wide + x] += std.f64.max(std.f64.min(b, x.to_f64() + 1.0) - std.f64.max(a, x.to_f64()), 0.0) / FINE_ROWS.to_f64() }
+        }
+    }
+}
+
+/// The edge of a key with round corners, from `left` to `right` and `tall` up and down from `middle`.
+priv fn draw_edge(mut edges: Vec<f64>, wide: u64, left: f64, right: f64, middle: f64, tall: f64) {
+    for i in 0..edges.len() {
+        let (x, y) = ((i % wide).to_f64() + 0.5, (i / wide).to_f64() + 0.5)
+        let dx = std.f64.abs(x - (left + right) / 2.0) - (right - left) / 2.0 + CORNER
+        let dy = std.f64.abs(y - middle) - tall + CORNER
+        let out = std.f64.hypot(std.f64.max(dx, 0.0), std.f64.max(dy, 0.0)) + std.f64.min(std.f64.max(dx, dy), 0.0) - CORNER
+        // 0 in the middle of the line.
+        edges[i] = std.f64.max(edges[i], clip(EDGE / 2.0 + 0.5 - std.f64.abs(out + EDGE / 2.0)))
+    }
+}
+
+/// The button and the hints of demos/temple.
+priv fn labels(folder: str, medium_font: [u8], bold_font: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let (medium, bold) = (open_font(medium_font)?, open_font(bold_font)?)
+    let tab = Piece { words: "Tab", size: 30.0, key: true }
+    save_picture(folder, "button_walk", label(medium, bold, 720, 128, [Piece { words: "Walking Mode", size: 46.0, bold: true }, tab.clone()])?)?
+    save_picture(folder, "button_orbit", label(medium, bold, 720, 128, [Piece { words: "Cinematic Orbit Camera", size: 42.0, bold: true }, tab.clone()])?)?
+    save_picture(folder, "hint_walk", label(medium, bold, 1200, 64, hints([("W A S D", "Walk"), ("Shift", "Hurry"), ("Mouse", "Look"), ("Esc", "Free the mouse")]))?)?
+    save_picture(folder, "hint_orbit", label(medium, bold, 1200, 64, hints([("Drag", "Turn"), ("Wheel", "Closer or further"), ("Esc", "Quit")]))?)?
+}
+
+priv fn hints(all: [(str, str)]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for (key, does) in all {
+        out.push(Piece { words: key.clone(), size: 24.0, key: true })
+        out.push(Piece { words: does.clone(), size: 26.0 })
+    }
+    out
+}

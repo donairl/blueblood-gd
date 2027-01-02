@@ -1,4 +1,4 @@
 Workspace {
-    members: ["engine_math", "engine_ecs", "engine_core", "engine_physics", "engine_audio", "engine_render", "engine_platform", "engine_web", "web_build", "demos/*"]
+    members: ["engine_math", "engine_ecs", "engine_core", "engine_physics", "engine_audio", "engine_render", "engine_platform", "engine_web", "web_build", "make_assets", "demos/*"]
     toolchain: "0.0.29"
 }

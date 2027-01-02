@@ -86,8 +86,8 @@ robot of `demos/robot`, and shows one way:
   the file as the name of a node.
 - Make the left side only, and put it in twice: `push_mesh` with `Transform3D {}.scaled(-1.0, 1.0, 1.0)` mirrors it
   and turns its triangles round.
-- `demos/robot/models/make_robot.py` reads that file, puts every point of a piece on the bone in its name, lets the
-  waist bend by giving its points to the bones of their own height, and writes the bones and the clips.
+- `demos/robot/models/make_robot.sh`, whose work is done in `make_assets/src/robot.blood`, reads
+  that file, puts every point of a piece on the bone in its name, lets the waist bend by giving its points to the bones of their own height, and writes the bones and the clips.
 
 A piece that is whole on one bone does not stretch, which suits a machine. Every point is moved on the CPU in each
 picture, so count points and not only triangles: the robot has 48,000, and that costs 2 ms.

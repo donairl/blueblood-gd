@@ -1,0 +1,146 @@
+/// The random numbers of NumPy's `default_rng`: PCG64, seeded by its SeedSequence. The temple's textures were first
+/// made with those, and with these they come out the same again.
+namespace make_assets
+
+pub struct Dice {
+    /// The state, the step and the half of a number that is left over, as 64-bit halves with the high one first.
+    high: u64, low: u64, step_high: u64, step_low: u64
+    half: Option<u32> = .None
+    /// The layers of the bell curve, from the widest in: how far out each goes, and how high the curve is there.
+    edges: Vec<f64>, heights: Vec<f64>
+}
+
+priv const PCG_HIGH: u64 = 0x2360ED051FC65DA4
+priv const PCG_LOW: u64 = 0x4385DF649FCCF645
+priv const LAYERS: u64 = 256
+/// Where the curve's tail begins.
+priv const TAIL: f64 = 3.654152885361009
+/// A number between 0 and 1 from the 52 bits that `normal` takes.
+priv const FRACTION: f64 = 4503599627370496.0
+
+@overflow(wrap)
+priv fn multiply(a: u64, b: u64) -> (u64, u64) {
+    let (a1, a0, b1, b0) = (a >> 32, a & 0xFFFFFFFF, b >> 32, b & 0xFFFFFFFF)
+    let middle = a1 * b0 + ((a0 * b0) >> 32)
+    let other = a0 * b1 + (middle & 0xFFFFFFFF)
+    (a1 * b1 + (middle >> 32) + (other >> 32), a * b)
+}
+
+@overflow(wrap)
+priv fn sum(a: (u64, u64), b: (u64, u64)) -> (u64, u64) {
+    let low = a.1 + b.1
+    (a.0 + b.0 + if low < a.1 { 1 } else { 0 }, low)
+}
+
+@overflow(wrap)
+priv fn scramble(x: u32, mut by: u32, times: u32) -> u32 {
+    let v = x ^ by
+    by = by * times
+    v = v * by
+    v ^ (v >> 16)
+}
+
+@overflow(wrap)
+priv fn seeds(seed: u32) -> Vec<u64> {
+    let by = 0x43B0D7E5u32
+    let pool: Vec<u32> = []
+    for i in 0..4u64 { pool.push(scramble(if i == 0 { seed } else { 0 }, mut by, 0x931E8875)) }
+    for from_ in 0..4u64 {
+        for to in 0..4u64 {
+            if from_ == to { continue }
+            let v = 0xCA01F9DDu32 * pool[to] - 0x4973F715u32 * scramble(pool[from_], mut by, 0x931E8875)
+            pool[to] = v ^ (v >> 16)
+        }
+    }
+    by = 0x8B51F9DD
+    let out: Vec<u64> = []
+    for i in 0..4u64 {
+        let low = scramble(pool[i * 2 % 4], mut by, 0x58F38DED).to_u64()
+        out.push(low | (scramble(pool[(i * 2 + 1) % 4], mut by, 0x58F38DED).to_u64() << 32))
+    }
+    out
+}
+
+priv fn bell(x: f64) -> f64 { std.f64.exp(-0.5 * x * x) }
+
+priv fn dice(seed: u32) -> Dice {
+    let s = seeds(seed)
+    // Every layer has the same area as the lowest one with the tail.
+    let area = TAIL * bell(TAIL) + std.f64.sqrt(std.f64.PI / 2.0) * std.f64.erfc(TAIL / std.f64.sqrt(2.0))
+    let edges: Vec<f64> = []
+    for _ in 0..LAYERS { edges.push(0.0) }
+    edges[0] = area / bell(TAIL)
+    edges[LAYERS - 1] = TAIL
+    for k in 2..LAYERS {
+        let i = LAYERS - k
+        edges[i] = std.f64.sqrt(-2.0 * std.f64.ln(area / edges[i + 1] + bell(edges[i + 1])))
+    }
+    let heights = edges.map { x => bell(x) }
+    heights[0] = 1.0
+    let d = Dice { high: 0, low: 0, step_high: (s[2] << 1) | (s[3] >> 63), step_low: (s[3] << 1) | 1, edges, heights }
+    d.advance()
+    let (high, low) = sum((d.high, d.low), (s[0], s[1]))
+    d.high = high
+    d.low = low
+    d.advance()
+    d
+}
+
+@overflow(wrap)
+pub fn Dice.advance(mut d: Dice) {
+    let (high, low) = multiply(d.low, PCG_LOW)
+    let (high, low) = sum((high + d.high * PCG_LOW + d.low * PCG_HIGH, low), (d.step_high, d.step_low))
+    d.high = high
+    d.low = low
+}
+
+pub fn Dice.bits(mut d: Dice) -> u64 {
+    d.advance()
+    let (x, by) = (d.high ^ d.low, d.high >> 58)
+    if by == 0 { x } else { (x >> by) | (x << (64 - by)) }
+}
+
+/// From 0 up to 1.
+pub fn Dice.share(mut d: Dice) -> f64 { (d.bits() >> 11).to_f64() / 9007199254740992.0 }
+pub fn Dice.between(mut d: Dice, low: f64, high: f64) -> f64 { low + (high - low) * d.share() }
+
+/// A whole number under `n`. Two of these share 64 bits.
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    let unfair = (0x1_0000_0000u64 - n) % n
+    while true {
+        let half = if d.half is .Some(h) {
+            d.half = .None
+            h
+        } else {
+            let all = d.bits()
+            d.half = .Some((all >> 32).to_u32())
+            (all & 0xFFFFFFFF).to_u32()
+        }
+        let m = half.to_u64() * n
+        if (m & 0xFFFFFFFF) >= unfair { return m >> 32 }
+    }
+    0
+}
+
+/// From the bell curve with a middle of 0 and a spread of 1.
+pub fn Dice.normal(mut d: Dice) -> f64 {
+    while true {
+        let r = d.bits()
+        let i = r & 0xFF
+        let far = (r >> 9) & 0xF_FFFF_FFFF_FFFF
+        let x = far.to_f64() * (d.edges[i] / FRACTION)
+        let signed = if (r >> 8) & 1 == 1 { -x } else { x }
+        // Inside the next layer up, and so under the curve for certain.
+        let inner = if i == 0 { TAIL } else if i == 1 { 0.0 } else { d.edges[i - 1] }
+        if far.to_f64() < std.f64.trunc(inner / d.edges[i] * FRACTION) { return signed }
+        if i == 0 {
+            while true {
+                let out = -std.f64.log1p(-d.share()) / TAIL
+                let up = -std.f64.log1p(-d.share())
+                if up + up > out * out { return if (far >> 8) & 1 == 1 { -(TAIL + out) } else { TAIL + out } }
+            }
+        }
+        if (d.heights[i - 1] - d.heights[i]) * d.share() + d.heights[i] < bell(x) { return signed }
+    }
+    0.0
+}

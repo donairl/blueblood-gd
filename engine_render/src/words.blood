@@ -2,7 +2,7 @@
 namespace engine_render
 
 /// The engine's own font, for programs that run from the root of its workspace: Noto Sans Medium, as
-/// `fonts/make.py` drew it.
+/// `fonts/make.sh` drew it.
 pub const FONT: str = "engine_render/fonts/sans.png"
 
 /// A place on the screen that words are fastened to, so that they stay there in a window of any shape.

@@ -1,0 +1,197 @@
+/// A walking machine of our own design, 2.4 m tall on 17 bones, with two clips, "walk" and "idle". The legs are
+/// worked out backwards from where the feet should be, so a foot on the ground stays where it is while the body goes on.
+/// Its shape is modelled in Bloodshot, in skills/bloodshot/examples/robot.blood. An export from there has no bones and
+/// does not move: here each piece goes on its bone. Metres, +Y up, and the robot faces +Z.
+namespace make_assets
+
+priv const HIPS: P3 = P3 { x: 0.0, y: 1.10, z: 0.0 }
+priv const SPINE_Y: f64 = 1.24
+priv const CHEST_Y: f64 = 1.50
+priv const LEG_X: f64 = 0.17
+priv const THIGH_Y: f64 = 1.05
+priv const KNEE_Y: f64 = 0.58
+priv const ANKLE_Y: f64 = 0.12
+priv const UPPER: f64 = THIGH_Y - KNEE_Y
+priv const LOWER: f64 = KNEE_Y - ANKLE_Y
+
+// The bones, by their places in `robot_bones`.
+priv const R_SPINE: u64 = 1
+priv const R_CHEST: u64 = 2
+priv const R_NECK: u64 = 3
+priv const R_HEAD: u64 = 4
+/// The left shoulder, elbow, hand, thigh, shin and foot, and then the right ones.
+priv const R_SIDE: u64 = 5
+priv const R_LEG: u64 = 3
+
+priv fn robot_bones() -> Vec<Bone> {
+    let out = [
+        Bone { name: "hips", parent: .None, at: HIPS }
+        Bone { name: "spine", parent: .Some(0), at: p3(0.0, SPINE_Y, 0.0) }
+        Bone { name: "chest", parent: .Some(R_SPINE), at: p3(0.0, CHEST_Y, 0.0) }
+        Bone { name: "neck", parent: .Some(R_CHEST), at: p3(0.0, 1.88, 0.0) }
+        Bone { name: "head", parent: .Some(R_NECK), at: p3(0.0, 2.00, 0.0) }
+    ].to_vec()
+    for (side, s) in [("L", 1.0f64), ("R", -1.0)] {
+        let first = out.len()
+        out.push(Bone { name: "shoulder.$side", parent: .Some(R_CHEST), at: p3(s * 0.36, 1.80, 0.0) })
+        out.push(Bone { name: "elbow.$side", parent: .Some(first), at: p3(s * 0.38, 1.40, 0.0) })
+        out.push(Bone { name: "hand.$side", parent: .Some(first + 1), at: p3(s * 0.38, 1.02, 0.0) })
+        out.push(Bone { name: "thigh.$side", parent: .Some(0), at: p3(s * LEG_X, THIGH_Y, 0.0) })
+        out.push(Bone { name: "shin.$side", parent: .Some(first + 3), at: p3(s * LEG_X, KNEE_Y, 0.0) })
+        out.push(Bone { name: "foot.$side", parent: .Some(first + 4), at: p3(s * LEG_X, ANKLE_Y, 0.0) })
+    }
+    out
+}
+
+priv fn robot_looks() -> Vec<Look> {
+    [
+        Look { name: "steel", color: p3(0.56, 0.58, 0.62), metal: 1.0, rough: 0.30 }
+        Look { name: "dark", color: p3(0.045, 0.05, 0.055), metal: 0.7, rough: 0.42 }
+        Look { name: "plate", color: p3(0.86, 0.87, 0.88), metal: 0.0, rough: 0.28 }
+        Look { name: "paint", color: p3(0.95, 0.22, 0.03), metal: 0.0, rough: 0.32 }
+        Look { name: "chrome", color: p3(0.92, 0.93, 0.95), metal: 1.0, rough: 0.07 }
+        Look { name: "rubber", color: p3(0.015, 0.015, 0.017), metal: 0.0, rough: 0.75 }
+        Look { name: "light", color: p3(0.0, 0.0, 0.0), metal: 0.0, rough: 1.0, glow: .Some(p3(0.15, 0.85, 1.0)), strength: 7.0 }
+        Look { name: "core", color: p3(0.0, 0.0, 0.0), metal: 0.0, rough: 1.0, glow: .Some(p3(1.0, 0.42, 0.08)), strength: 4.5 }
+        Look { name: "glass", color: p3(0.70, 0.90, 1.0), metal: 0.0, rough: 0.05, seen: 0.22 }
+    ].to_vec()
+}
+
+/// The waist bends: a point of it is on the bones of its own height.
+priv fn along_back(y: f64) -> Grip {
+    let chest = smooth(SPINE_Y, CHEST_Y, y)
+    let hips = 1.0 - smooth(HIPS.y + 0.02, SPINE_Y + 0.06, y)
+    grip([(0, hips), (R_CHEST.to_u8(), chest), (R_SPINE.to_u8(), std.f64.max(1.0 - hips - chest, 0.0))])
+}
+
+priv fn empty_parts(n: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for _ in 0..n { out.push(Part {}) }
+    out
+}
+
+/// What a piece of robot.blood is named: "b<bone> m<look>".
+priv fn bone_and_look(name: str) -> (u64, u64) fails { Trouble } {
+    let words = name.split(" ")
+    let wrong = Trouble { text: "a piece is named \"$name\" and not \"b<bone> m<look>\"" }
+    if words.len() != 2 || !words[0].starts_with("b") || !words[1].starts_with("m") { fail wrong }
+    try { (std.num.parse_u64(words[0][1..])?, std.num.parse_u64(words[1][1..])?) } catch { std.Malformed { .. } | std.Overflow => fail wrong }
+}
+
+/// The pieces that robot.blood made, each whole on the bone in its name.
+priv fn robot_from_bloodshot(file: [u8]) -> Vec<Part> fails { Trouble } {
+    let (doc, start) = read_glb(file)?
+    let bin = file[start..]
+    let (bones, parts) = (robot_bones().len(), empty_parts(robot_looks().len()))
+    for node in doc.nodes {
+        let (bone, look) = bone_and_look(node.name)?
+        let .Some(mesh) = node.mesh else { fail Trouble { text: "${node.name} has no shape" } }
+        if bone >= bones || look >= parts.len() { fail Trouble { text: "${node.name}: there is no such bone or look" } }
+        if node.matrix is .Some(m) && m != [1.0f64, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0].to_vec() { fail Trouble { text: "${node.name} is moved, which is not read here" } }
+        for prim in doc.meshes[mesh].primitives {
+            let points = read_places(doc, bin, prim.attributes.POSITION)?
+            let base = parts[look].points.len()
+            for p in points { parts[look].on.push(if bone == R_SPINE { along_back(p.y) } else { grip([(bone.to_u8(), 1.0)]) }) }
+            parts[look].points.append_copy(points)
+            for n in read_places(doc, bin, prim.attributes.NORMAL)? { parts[look].normals.push(n.unit()) }
+            for i in read_numbers(doc, bin, prim.indices)? { parts[look].corners.push((base + i.to_u64()).to_u32()) }
+        }
+    }
+    parts
+}
+
+/// The robot as it was written the last time, for when only the way it moves has changed.
+priv fn robot_from_before(file: [u8]) -> Vec<Part> fails { Trouble } {
+    let (doc, start) = read_glb(file)?
+    let bin = file[start..]
+    let (looks, parts) = (robot_looks(), empty_parts(robot_looks().len()))
+    for prim in doc.meshes[0].primitives {
+        let name = doc.materials[prim.material].name.clone()
+        let .Some(look) = looks.find_index { k => k.name == name } else { fail Trouble { text: "robot.glb has a look that is not known: $name" } }
+        let (.Some(joints), .Some(weights)) = (prim.attributes.JOINTS_0, prim.attributes.WEIGHTS_0) else { fail Trouble { text: "robot.glb has no bones: give the file from Bloodshot too" } }
+        let (bones, shares) = (read_numbers(doc, bin, joints)?, read_numbers(doc, bin, weights)?)
+        let part = Part { points: read_places(doc, bin, prim.attributes.POSITION)?, normals: read_places(doc, bin, prim.attributes.NORMAL)? }
+        for k in 0..part.points.len() {
+            let pairs: Vec<(u8, f64)> = []
+            for i in 0..4u64 { pairs.push((bones[k * 4 + i].to_u8(), shares[k * 4 + i])) }
+            part.on.push(grip(pairs))
+        }
+        for i in read_numbers(doc, bin, prim.indices)? { part.corners.push(i.to_u32()) }
+        parts[look] = move part
+    }
+    parts
+}
+
+priv const STEP: f64 = 0.52
+priv const CYCLE: f64 = 1.1
+priv const ON_GROUND: f64 = 0.6
+priv const IDLE: f64 = 5.0
+
+/// The turns of a thigh, a shin and a foot that put the ankle at a place, with the knee forward and the sole level but
+/// for `pitch`. `s` is 1 on the left and -1 on the right.
+priv fn leg(mut pose: Pose, side: u64, hips_at: P3, hips_turn: Turn, s: f64, ankle: P3, pitch: f64) {
+    let hip = hips_at.add(hips_turn.of(p3(s * LEG_X, THIGH_Y, 0.0).sub(HIPS)))
+    let d = hips_turn.back().of(ankle.sub(hip))
+    let far = std.f64.min(d.length(), UPPER + LOWER - 0.003)
+    let at_hip = std.f64.acos((UPPER * UPPER + far * far - LOWER * LOWER) / (2.0 * UPPER * far))
+    let at_knee = std.f64.PI - std.f64.acos((UPPER * UPPER + LOWER * LOWER - far * far) / (2.0 * UPPER * LOWER))
+    let thigh = arc(p3(0.0, -1.0, 0.0), d.unit()).after(turn(X, -at_hip))
+    let shin = turn(X, at_knee)
+    pose.turns.push((side + R_LEG, thigh))
+    pose.turns.push((side + R_LEG + 1, shin))
+    pose.turns.push((side + R_LEG + 2, hips_turn.after(thigh.after(shin)).back().after(turn(X, pitch))))
+}
+
+priv fn robot_walk(t: f64) -> Pose {
+    let f = t / CYCLE
+    let p = TAU * f
+    let swing = -0.085 * std.f64.cos(p)
+    let sway = p - 0.6 * std.f64.PI
+    let hips_at = p3(0.034 * std.f64.cos(sway), HIPS.y - 0.062 + 0.017 * std.f64.cos(2.0 * sway), 0.0)
+    let hips_turn = turn(Y, swing).after(turn(Z, 0.025 * std.f64.cos(sway)))
+    let pose = Pose { moves: [(0u64, hips_at)].to_vec() }
+    pose.turns.push((0, hips_turn))
+    pose.turns.push((R_SPINE, turn(Y, -0.6 * swing).after(turn(X, 0.06))))
+    pose.turns.push((R_CHEST, turn(Y, -1.3 * swing).after(turn(X, 0.03))))
+    pose.turns.push((R_NECK, turn(Y, 0.5 * swing)))
+    pose.turns.push((R_HEAD, turn(Y, 0.4 * swing).after(turn(X, -0.05))))
+    for (side, s, ahead) in [(R_SIDE, 1.0f64, f), (R_SIDE + 6, -1.0, f + 0.5)] {
+        let u = std.f64.fract(ahead)
+        let (z, y, pitch) = (STEP * (ON_GROUND - 2.0 * u), ANKLE_Y, 0.0f64)
+        if u >= ON_GROUND {
+            let a = (u - ON_GROUND) / (1.0 - ON_GROUND)
+            z = STEP * ON_GROUND * (-1.0 + 2.0 * (a - std.f64.sin(TAU * a) / TAU))
+            y = ANKLE_Y + 0.15 * std.f64.pow(std.f64.sin(std.f64.PI * a), 1.5)
+            pitch = 0.32 * std.f64.sin(TAU * a) * (1.0 - 0.4 * a)
+        }
+        leg(mut pose, side, hips_at, hips_turn, s, p3(s * (LEG_X - 0.02), y, z), pitch)
+        pose.turns.push((side, turn(X, 0.40 * std.f64.cos(TAU * ahead) + 0.05).after(turn(Z, s * 0.06))))
+        pose.turns.push((side + 1, turn(X, -0.42 + 0.22 * std.f64.cos(TAU * ahead + 0.5))))
+        pose.turns.push((side + 2, turn(X, -0.10)))
+    }
+    pose
+}
+
+priv fn robot_idle(t: f64) -> Pose {
+    let p = TAU * t / IDLE
+    let (s1, s2) = (std.f64.sin(p), std.f64.sin(2.0 * p))
+    let hips_at = p3(0.0, HIPS.y - 0.025 + 0.006 * s2, 0.0)
+    let pose = Pose { moves: [(0u64, hips_at)].to_vec() }
+    pose.turns.push((0, STILL))
+    pose.turns.push((R_SPINE, turn(X, 0.02 + 0.012 * s2)))
+    pose.turns.push((R_CHEST, turn(X, 0.012 * std.f64.sin(2.0 * p + 0.5))))
+    pose.turns.push((R_NECK, turn(Y, 0.30 * s1)))
+    pose.turns.push((R_HEAD, turn(Y, 0.32 * s1).after(turn(X, 0.06 * s2))))
+    for (side, s) in [(R_SIDE, 1.0f64), (R_SIDE + 6, -1.0)] {
+        leg(mut pose, side, hips_at, STILL, s, p3(s * LEG_X, ANKLE_Y, 0.0), 0.0)
+        pose.turns.push((side, turn(X, 0.03 * s2).after(turn(Z, s * (0.07 + 0.015 * s2)))))
+        pose.turns.push((side + 1, turn(X, -0.16 - 0.03 * std.f64.sin(2.0 * p + 1.0))))
+        pose.turns.push((side + 2, STILL))
+    }
+    pose
+}
+
+priv fn robot(parts: [Part]) -> std.bytes.Bytes {
+    let clips = [Clip { name: "walk", seconds: CYCLE, keys: 44, at: robot_walk }, Clip { name: "idle", seconds: IDLE, keys: 50, at: robot_idle }]
+    glb("robot", robot_looks(), parts, robot_bones(), clips)
+}
