@@ -99,6 +99,12 @@ pub enum InputEvent {
     /// A stick or trigger of a gamepad is now this far: a stick from -1 to 1, to the right or towards
     /// the player, and a trigger from 0 to 1.
     Tilted { axis: Axis, to: f32 }
+    /// A finger came down on the screen, at this share of the window from its top left corner. The first one is
+    /// also the left mouse button, and takes the cursor with it.
+    Touched { finger: u64, at: math.Vec2 }
+    /// A finger that is down is now here.
+    Dragged { finger: u64, at: math.Vec2 }
+    Lifted { finger: u64 }
     /// Another window has the keyboard now, so this one will not hear of keys that go up.
     Unfocused
     /// The window was closed.
@@ -127,6 +133,9 @@ pub struct Controls {
     pub moved: math.Vec2 = math.Vec2 {}
     /// How many notches the wheel turned since the last step, away from the player.
     pub scrolled: f32 = 0.0
+    /// The fingers on the screen, the one that has been down longest first. Like the mouse's way this belongs to
+    /// the frame; see `tapped` for presses.
+    pub touches: Vec<Touch> = []
     /// Whether Escape ends the game. Turn it off while Escape has to do something else.
     pub escape_quits: bool = true
     /// What no step has seen yet.
@@ -134,6 +143,8 @@ pub struct Controls {
     priv down: Vec<Button> = []
     priv pressed: Vec<Button> = []
     priv released: Vec<Button> = []
+    /// Where fingers came down in this step.
+    priv taps: Vec<math.Vec2> = []
     /// How far each `Axis` is, in their order.
     priv tilts: [f32; 6] = [0.0; 6]
 }
@@ -149,6 +160,7 @@ pub fn Controls.after(events: [InputEvent]) -> Controls {
 /// Takes in one frame's events. Returns false if the player wants to leave.
 priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
     c.moved = math.Vec2 {}
+    for i in 0..c.touches.len() { c.touches[i].moved = math.Vec2 {} }
     for e in events {
         match e {
             .Quit => { return false }
@@ -165,7 +177,7 @@ priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
             }
             _ => {
                 if c.escape_quits && e == (InputEvent.Down { button: Button.ESCAPE }) { return false }
-                c.waiting.push(e)
+                if take_touch(mut c.touches, e) { c.waiting.push(e) }
             }
         }
     }
@@ -176,6 +188,7 @@ priv fn take_events(mut c: Controls, events: [InputEvent]) -> bool {
 pub fn Controls.begin_step(mut c: Controls) {
     c.pressed.clear()
     c.released.clear()
+    c.taps.clear()
     c.scrolled = 0.0
     let later: Vec<InputEvent> = []
     for e in std.mem.take(mut c.waiting) {
@@ -199,7 +212,8 @@ pub fn Controls.begin_step(mut c: Controls) {
             }
             .Unfocused => { c.released.append_move(std.mem.take(mut c.down)) }
             .Scrolled { by } => { c.scrolled += by }
-            .Moved { .. } | .Tilted { .. } | .Quit => {}
+            .Touched { at, .. } => { c.taps.push(at) }
+            .Moved { .. } | .Tilted { .. } | .Dragged { .. } | .Lifted { .. } | .Quit => {}
         }
     }
     c.waiting = move later

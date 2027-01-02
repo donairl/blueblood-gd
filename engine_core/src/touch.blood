@@ -1,0 +1,67 @@
+namespace engine_core
+
+/// A finger on the screen. Places are shares of the window from its top left corner, as the cursor's are.
+@derive(Copy, Eq)
+pub struct Touch {
+    /// Tells fingers apart for as long as they are down.
+    pub finger: u64
+    /// Where it came down.
+    pub from: math.Vec2
+    /// Where it is now.
+    pub at: math.Vec2
+    /// How far it moved since the last frame.
+    pub moved: math.Vec2 = math.Vec2 {}
+}
+
+/// The finger as a stick whose middle is where it came down: `x` to the right and `y` away from the player, as
+/// `Controls.stick` has it, and never longer than 1. It is pushed all the way `reach` from there, as a share of the
+/// window's height. `aspect` is the window's width by its height.
+pub fn Touch.stick(t: Touch, reach: f32, aspect: f32) -> math.Vec2 {
+    let way = t.at.sub(t.from)
+    let raw = math.Vec2.new(way.x * aspect, -way.y).scale(1.0 / std.f32.max(reach, 0.001))
+    raw.scale(1.0 / std.f32.max(raw.length(), 1.0))
+}
+
+priv fn is_within(at: math.Vec2, low: math.Vec2, high: math.Vec2) -> bool { at.x >= low.x && at.y >= low.y && at.x < high.x && at.y < high.y }
+
+/// The finger that came down in the part of the window from `low` to `high`, wherever it has gone since. Of several,
+/// the one that has been down longest. Give each thing on the screen a part of its own, and no finger does two.
+pub fn Controls.touch_from(c: Controls, low: math.Vec2, high: math.Vec2) -> Option<Touch> {
+    for t in c.touches { if is_within(t.from, low, high) { return .Some(t) } }
+    .None
+}
+
+/// Whether a finger came down in that part of the window in this step: a button on the screen.
+pub fn Controls.tapped(c: Controls, low: math.Vec2, high: math.Vec2) -> bool {
+    for at in c.taps { if is_within(at, low, high) { return true } }
+    false
+}
+
+/// Takes in what fingers do. Returns whether a step has to hear of it too.
+priv fn take_touch(mut touches: Vec<Touch>, e: InputEvent) -> bool {
+    match e {
+        .Touched { finger, at } => {
+            touches.retain { t => t.finger != finger }
+            touches.push(Touch { finger, from: at, at })
+            true
+        }
+        .Dragged { finger, at } => {
+            for i in 0..touches.len() {
+                if touches[i].finger == finger {
+                    touches[i].moved = touches[i].moved.add(at.sub(touches[i].at))
+                    touches[i].at = at
+                }
+            }
+            false
+        }
+        .Lifted { finger } => {
+            touches.retain { t => t.finger != finger }
+            false
+        }
+        .Unfocused => {
+            touches.clear()
+            true
+        }
+        _ => true
+    }
+}

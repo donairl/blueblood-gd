@@ -1,0 +1,149 @@
+namespace engine_web
+
+// Where shaders find the uniform blocks, and how big those are: see `engine_render/shaders`.
+priv const FRAME: u32 = 0
+priv const OBJECT: u32 = 1
+priv const SHADOWS: u32 = 2
+priv const LAMPS: u32 = 3
+priv const ENVIRONMENT: u32 = 4
+priv const PARTICLES: u32 = 5
+priv const FRAME_BYTES: u32 = 224
+priv const OBJECT_BYTES: u32 = 96
+priv const SHADOW_BYTES: u32 = 1312
+priv const LAMP_BYTES: u32 = 1040
+priv const ENVIRONMENT_BYTES: u32 = 160
+priv const PARTICLE_BYTES: u32 = 160
+
+priv const OUT_OF_MEMORY: u32 = 0x0505
+priv const LOG_CAP: u64 = 4096
+
+/// The name of what was made, or why it was not.
+priv fn made(object: u32, what: str) -> u32 needs { Page } fails { engine_render.RenderError } {
+    if object != 0 { return object }
+    let code = Page.gl_error()
+    if code == OUT_OF_MEMORY { fail engine_render.RenderError.OutOfMemory }
+    fail engine_render.RenderError.Device { what: what.clone(), code }
+}
+
+priv fn canvas_size() -> engine_render.Size needs { Page } {
+    engine_render.Size {
+        width: engine_render.Extent(std.num.clamp<u32>(Page.width(), 1, 16384))
+        height: engine_render.Extent(std.num.clamp<u32>(Page.height(), 1, 16384))
+    }
+}
+
+/// How to draw is all in the page. So are the GPU objects, and this layer keeps nothing: a game provides it anew for
+/// every picture.
+priv fn draw_with(mesh: engine_render.Mesh, shader: engine_render.Shader, pictures: [u32], params: engine_render.ObjectParams, mode: u32, share: f32) needs { Page } {
+    Page.write_object(OBJECT, OBJECT_BYTES, params)
+    for unit in 0..pictures.len() { Page.bind(unit.to_u32(), pictures[unit]) }
+    // Mirroring a model turns its triangles the other way round.
+    Page.draw_mesh(mesh.raw.object, shader.raw, mode, mode != DRAW_OVERLAY && params.model.determinant() < 0.0, share)
+}
+
+/// A canvas with WebGL2, and the player in front of it.
+///
+/// A page cannot wait for its game, so the browser calls the game once for every picture and not the other way
+/// round. See `demos/web_starter` for what that looks like.
+pub layer Web: engine_render.Renderer, engine_core.Input needs { Page } {
+    fn poll() -> Vec<engine_core.InputEvent> { poll_page() }
+    /// A browser only gives the mouse to a page that the player has just clicked on. If it refuses, the page asks
+    /// again at the next click.
+    fn lock_mouse(locked: bool) -> bool {
+        Page.lock_mouse(locked)
+        true
+    }
+    fn cursor() -> math.Vec2 {
+        let (x, y) = (0.0f32, 0.0f32)
+        Page.cursor(mut x, mut y)
+        math.Vec2.new(x, y)
+    }
+
+    fn create_mesh(vertices: [f32], indices: [u32]) -> engine_render.Mesh fails { engine_render.RenderError } {
+        engine_render.check_mesh(vertices, indices)?
+        let object = made(Page.create_mesh(vertices, indices), "mesh upload")?
+        engine_render.Mesh.from_raw(engine_render.RawMesh { object, buffer: object, index_count: indices.len().to_u32(), index_offset: vertices.len() * 4 })
+    }
+    fn destroy_mesh(move mesh: engine_render.Mesh) { Page.destroy(engine_render.Mesh.into_raw(move mesh).object) }
+    fn update_mesh(mesh: engine_render.Mesh, vertices: [f32]) fails { engine_render.RenderError } {
+        engine_render.check_update(mesh, vertices)?
+        Page.update_mesh(mesh.raw.object, vertices)
+    }
+    fn create_shader(vert: str, frag: str) -> engine_render.Shader fails { engine_render.RenderError } {
+        let program = Page.create_shader(std.bytes.of_str(vert), std.bytes.of_str(frag))
+        if program == 0 {
+            let text: Vec<u8> = Vec.filled(LOG_CAP, 0u8)
+            let len = std.num.min(Page.shader_log(mut text).to_u64(), LOG_CAP)
+            fail engine_render.RenderError.Shader { log: std.text.from_utf8_slice(text[0..len]) ?? "driver log is not UTF-8" }
+        }
+        engine_render.Shader.from_raw(program)
+    }
+    fn destroy_shader(move shader: engine_render.Shader) { Page.destroy(engine_render.Shader.into_raw(move shader)) }
+    fn create_texture(size: engine_render.Size, rgba: [u8], kind: engine_render.TextureKind) -> engine_render.Texture fails { engine_render.RenderError } {
+        engine_render.check_texture(size, rgba)?
+        engine_render.Texture.from_raw(made(Page.create_texture(size.width, size.height, rgba, kind == .Color), "texture upload")?)
+    }
+    fn destroy_texture(move texture: engine_render.Texture) { Page.destroy(engine_render.Texture.into_raw(move texture)) }
+    fn create_target(size: engine_render.Size) -> engine_render.Target fails { engine_render.RenderError } {
+        let object = made(Page.create_target(size.width, size.height, size.halvings() + 1), "offscreen target")?
+        engine_render.Target.from_raw(engine_render.RawTarget { size, draw_buffer: object, draw_color: object, draw_depth: object, resolve_buffer: object, color: object })
+    }
+    fn destroy_target(move target: engine_render.Target) { Page.destroy(engine_render.Target.into_raw(move target).color) }
+    fn create_shadow_map(side: engine_render.Extent, layers: engine_render.Layers) -> engine_render.ShadowMap fails { engine_render.RenderError } {
+        let object = made(Page.create_shadow_map(side, layers), "shadow map")?
+        engine_render.ShadowMap.from_raw(engine_render.RawShadowMap { side, texture: object, buffer: object })
+    }
+    fn destroy_shadow_map(move map: engine_render.ShadowMap) { Page.destroy(engine_render.ShadowMap.into_raw(move map).texture) }
+    fn create_cube_map(side: engine_render.Extent, levels: u32, texels: [f32]) -> engine_render.CubeMap fails { engine_render.RenderError } {
+        engine_render.check_cube_map(side, levels, texels)?
+        engine_render.CubeMap.from_raw(made(Page.create_cube_map(side, levels, texels), "cube map upload")?)
+    }
+    fn destroy_cube_map(move map: engine_render.CubeMap) { Page.destroy(engine_render.CubeMap.into_raw(move map)) }
+
+    fn window_size() -> engine_render.Size { canvas_size() }
+    fn begin_frame(clear: math.Vec3) { Page.begin_pass(0, clear.x, clear.y, clear.z) }
+    fn begin_pass(target: engine_render.Target, clear: math.Vec3) { Page.begin_pass(target.raw.draw_buffer, clear.x, clear.y, clear.z) }
+    fn begin_shadow_pass(map: engine_render.ShadowMap, layer: u32) { Page.begin_shadow_pass(map.raw.buffer, layer) }
+    fn set_last(source: engine_render.Target) { Page.bind(8, source.raw.color) }
+    fn set_frame(params: engine_render.FrameParams) { Page.write_frame(FRAME, FRAME_BYTES, params) }
+    fn set_lamps(params: engine_render.LampList) { Page.write_lamps(LAMPS, LAMP_BYTES, params) }
+    fn set_shadows(params: engine_render.ShadowParams, sun: engine_render.ShadowMap, lamps: engine_render.ShadowMap, view: engine_render.ShadowMap) {
+        Page.write_shadows(SHADOWS, SHADOW_BYTES, params)
+        Page.bind(3, sun.raw.texture)
+        Page.bind(4, lamps.raw.texture)
+        Page.bind(7, view.raw.texture)
+    }
+    fn set_environment(params: engine_render.EnvironmentParams, reflections: engine_render.CubeMap, returned: engine_render.Texture) {
+        Page.write_environment(ENVIRONMENT, ENVIRONMENT_BYTES, params)
+        Page.bind(5, reflections.raw)
+        Page.bind(6, returned.raw)
+    }
+    fn draw(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams) {
+        draw_with(mesh, shader, [albedo.raw, normal.raw, metal_rough.raw], params, DRAW_SOLID, 1.0)
+    }
+    fn draw_mixed(mesh: engine_render.Mesh, shader: engine_render.Shader, albedo: engine_render.Texture, normal: engine_render.Texture, metal_rough: engine_render.Texture, params: engine_render.ObjectParams, share: f32) {
+        draw_with(mesh, shader, [albedo.raw, normal.raw, metal_rough.raw], params, DRAW_MIXED, share)
+    }
+    fn draw_overlay(mesh: engine_render.Mesh, shader: engine_render.Shader, picture: engine_render.Texture, params: engine_render.ObjectParams) {
+        draw_with(mesh, shader, [picture.raw], params, DRAW_OVERLAY, 1.0)
+    }
+    fn shrink(target: engine_render.Target, shader: engine_render.Shader) { Page.shrink(target.raw.color, shader.raw) }
+    fn draw_fullscreen(shader: engine_render.Shader, source: engine_render.Target) { Page.draw_fullscreen(shader.raw, source.raw.color) }
+    fn draw_background(shader: engine_render.Shader) { Page.draw_background(shader.raw) }
+    fn draw_particles(shader: engine_render.Shader, params: engine_render.ParticleParams) {
+        Page.write_particles(PARTICLES, PARTICLE_BYTES, params)
+        Page.draw_particles(shader.raw, std.num.max(params.count, 0).to_u32())
+    }
+
+    fn read_rgba() -> Vec<u8> fails { engine_render.RenderError } {
+        let now = canvas_size()
+        let out: Vec<u8> = Vec.filled(now.width.to_u64() * now.height.to_u64() * 4, 0u8)
+        Page.read_pixels(mut out)
+        let code = Page.gl_error()
+        if code == OUT_OF_MEMORY { fail engine_render.RenderError.OutOfMemory }
+        if code != 0 { fail engine_render.RenderError.Device { what: "drawing", code } }
+        out
+    }
+    /// The browser shows the canvas when the game gives the page back to it.
+    fn present() {}
+}

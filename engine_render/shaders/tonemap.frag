@@ -36,6 +36,7 @@ vec3 srgb(vec3 c) {
 // Level `level` of the picture, smoothed by a cubic B-spline so that its texels do not show. Four
 // looks between texels add up the 4 x 4 around the point.
 vec3 smooth_level(int level) {
+    float lod = float(level);
     vec2 size = vec2(textureSize(u_picture, level));
     vec2 at = v_uv * size - 0.5;
     vec2 f = fract(at);
@@ -47,8 +48,8 @@ vec3 smooth_level(int level) {
     vec2 a = (floor(at) - 0.5 + w1 / near) / size;
     vec2 b = (floor(at) + 1.5 + w3 / (1.0 - near)) / size;
     return mix(
-        mix(textureLod(u_picture, b, level).rgb, textureLod(u_picture, vec2(a.x, b.y), level).rgb, near.x),
-        mix(textureLod(u_picture, vec2(b.x, a.y), level).rgb, textureLod(u_picture, a, level).rgb, near.x), near.y);
+        mix(textureLod(u_picture, b, lod).rgb, textureLod(u_picture, vec2(a.x, b.y), lod).rgb, near.x),
+        mix(textureLod(u_picture, vec2(b.x, a.y), lod).rgb, textureLod(u_picture, a, lod).rgb, near.x), near.y);
 }
 
 // The picture as light spreads in a lens: as much from each level, which are each twice as wide.

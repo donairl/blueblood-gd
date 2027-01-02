@@ -61,3 +61,13 @@ test "without speakers, sound still takes its time" {
     // More is played after what is left.
     assert frames_left(lasts_until(until, 7 * second + second / 20, 4800), 7 * second + second / 20) == 7200
 }
+
+test "a finger on the screen is read from the right places" {
+    let (x, y) = ((0.25f32).to_bits().to_u64(), (0.75f32).to_bits().to_u64())
+    // What the device is called does not matter.
+    let place = [(16u64, 7u64), (24u64, 3u64), (32u64, x), (36u64, y)]
+    let at = math.Vec2.new(0.25, 0.75)
+    assert read_event(event_with(0x700, place)) == .Some(engine_core.InputEvent.Touched { finger: 3, at })
+    assert read_event(event_with(0x702, place)) == .Some(engine_core.InputEvent.Dragged { finger: 3, at })
+    for lifted in [0x701u64, 0x703u64] { assert read_event(event_with(lifted, place)) == .Some(engine_core.InputEvent.Lifted { finger: 3 }) }
+}
