@@ -1,0 +1,13 @@
+Package {
+    name: "engine_web"
+    caps: []
+    deps: [
+        Dep { name: "engine_audio" }
+        Dep { name: "engine_core" }
+        Dep { name: "engine_render" }
+        Dep { name: "math", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["web_*"]
+    }
+}

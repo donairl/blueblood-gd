@@ -100,8 +100,7 @@ the game plays the same on slow and fast computers, and the engine smooths the m
 
 ## What is missing
 
-There is no gamepad input yet, and no sound or text. Models from files do not move by themselves. The engine
-does not save changed buttons to a file: `bindings.all` has what to write there.
+The engine does not save changed buttons to a file: `bindings.all` has what to write there.
 
 ## If it does not start
 

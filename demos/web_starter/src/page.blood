@@ -1,0 +1,56 @@
+namespace web_starter
+
+/// The page calls this once, and keeps the number for `game_frame`. 0 means that the game could not start.
+@export("game_start")
+pub fn start() -> u64 {
+    provide { engine_web.Page, engine_web.WebClock, engine_web.Web, std.sys.MemFs } {
+        try {
+            engine_web.unpack_files()?
+            match std.hot.try_box_new(Game.new()?) {
+                .Ok(state) => state
+                .Err(game) => {
+                    Game.destroy(move game)
+                    0
+                }
+            }
+        } catch {
+            engine_render.RenderError.Shader { log } => failed("shader error: $log")
+            engine_render.RenderError.Device { what, code } => failed("graphics driver error $code: $what")
+            engine_render.RenderError.Invalid { what } => failed(what)
+            std.sys.IoError { path, kind } => failed("$path: $kind (is it among the page's files?)")
+            engine_render.RenderError.OutOfMemory | engine_render.RenderError.Window { .. } => failed("out of GPU memory")
+            std.Malformed { at } => failed("a shader file is not UTF-8 (byte $at)")
+            engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle | engine_physics.PhysicsError.BadMesh { .. } | engine_physics.PhysicsError.Massless | engine_physics.PhysicsError.NoBody => failed("the world could not be built")
+        }
+    }
+}
+
+/// The page calls this for every picture, until it returns false.
+@export("game_frame")
+pub fn frame(state: u64) -> bool {
+    provide { engine_web.Page, engine_web.WebClock, engine_web.Web, engine_web.WebSpeakers } {
+        let goes_on = std.hot.try_with_box_mut<Game, bool>(state) { mut g => play(mut g) } ?? false
+        if !goes_on { if std.hot.try_box_take<Game>(state) is .Some(g) { Game.destroy(move g) } }
+        goes_on
+    }
+}
+
+priv fn play(mut g: Game) -> bool needs { engine_web.Page, engine_render.Renderer, engine_core.Input, engine_audio.Speaker, std.sys.Clock } {
+    try { g.frame()? } catch {
+        engine_render.RenderError.Device { what, code } => stop("graphics driver error $code: $what")
+        engine_render.RenderError.Shader { log } => stop(log)
+        engine_render.RenderError.Invalid { what } => stop(what)
+        engine_render.RenderError.OutOfMemory | engine_render.RenderError.Window { .. } => stop("out of GPU memory")
+        engine_ecs.EcsError.Full | engine_ecs.EcsError.Stale | engine_ecs.EcsError.Cycle | engine_physics.PhysicsError.BadMesh { .. } | engine_physics.PhysicsError.Massless | engine_physics.PhysicsError.NoBody => stop("the world broke")
+    }
+}
+
+priv fn stop(why: str) -> bool needs { engine_web.Page } {
+    engine_web.report(why)
+    false
+}
+
+priv fn failed(why: str) -> u64 needs { engine_web.Page } {
+    engine_web.report(why)
+    0
+}

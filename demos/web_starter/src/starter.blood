@@ -1,0 +1,144 @@
+/// The smallest game for a browser that uses the whole engine: copy this folder to start one of your own.
+/// `docs/web.md` explains how.
+namespace web_starter
+
+priv const SKY: engine_render.Sky = engine_render.Sky {
+    zenith: math.Vec3 { x: 0.03, y: 0.06, z: 0.16 }
+    horizon: math.Vec3 { x: 0.20, y: 0.17, z: 0.24 }
+    ground: math.Vec3 { x: 0.05, y: 0.05, z: 0.06 }
+}
+
+/// What the player can do.
+@derive(Copy, Eq)
+priv enum Action { Jump }
+
+/// What the game keeps between pictures. Linear, for it holds what is on the GPU.
+pub linear struct Game {
+    priv stage: engine_render.Stage
+    priv time: engine_core.GameLoop
+    priv world: engine_ecs.World
+    priv physics: engine_physics.Physics
+    priv sounds: engine_audio.Mixer
+    priv thud: engine_audio.SoundHandle
+    priv keys: engine_core.Bindings<Action>
+    priv ball: engine_ecs.Entity
+    priv lamp: engine_ecs.Entity
+    priv steps: u64
+}
+
+/// Loads what the game needs and lays out its world.
+pub fn Game.new() -> Game needs { engine_render.Renderer, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+    let stage = engine_render.Stage.new(SKY, engine_render.SHADERS)?
+    errdefer engine_render.Stage.destroy(move stage)
+    stage.load_font(engine_render.FONT)?
+    let white = math.Vec3.splat(1.0)
+    let box = stage.assets.add_mesh(engine_render.cube([white, white, white, white, white, white]))?
+    let sphere = stage.assets.add_mesh(engine_render.sphere(32))?
+    let floor_look = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.splat(0.16), roughness: engine_render.Unit(0.22) })
+    let red = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.new(0.8, 0.06, 0.04), roughness: engine_render.Unit(0.25) })
+    let steel = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.splat(0.75), metallic: engine_render.Unit(1.0), roughness: engine_render.Unit(0.15) })
+    let light = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.splat(0.0), emissive: math.Vec3.new(8.0, 4.0, 1.2) })
+    let glass = stage.assets.add_material(engine_render.Material { shader: stage.surface, tint: math.Vec3.new(0.1, 0.5, 0.7), roughness: engine_render.Unit(0.08), opacity: engine_render.Unit(0.4) })
+
+    let (world, physics) = (engine_ecs.World.new(64), engine_physics.Physics.new())
+    let camera = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 2.6, 8.5), rotation: math.Quat.from_rotation_x(-0.17) })?
+    world.set_camera(camera, engine_ecs.Camera { occlusion: engine_ecs.Reach(0.5), bloom: engine_ecs.Share(0.08), mirror: engine_ecs.Reach(8.0) })?
+    world.set_fog(camera, engine_ecs.Fog { density: engine_ecs.Reach(0.03), forward: engine_ecs.Turn(0.5) })?
+    let to_light = math.Vec3.new(0.5, 0.8, 0.4).normalize_or_zero()
+    let sun = world.spawn(engine_ecs.Transform { rotation: math.Quat.from_rotation_arc(math.Vec3.new(0.0, 0.0, 1.0), to_light) })?
+    world.set_light(sun, engine_ecs.Light { color: math.Vec3.new(0.9, 1.0, 1.3) })?
+
+    // A body without mass stays where it is put.
+    let floor = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, -0.5, 0.0), scale: math.Vec3.new(24.0, 1.0, 24.0) })?
+    world.set_mesh(floor, box, floor_look)?
+    physics.set_body(world, floor, engine_physics.Body { shape: engine_physics.Shape.Box { x: engine_physics.Length(12.0), y: engine_physics.Length(0.5), z: engine_physics.Length(12.0) } })?
+    for (x, height) in [(-3.2f32, 1.2f32), (-2.0f32, 2.2f32), (2.2f32, 1.7f32)] {
+        let pillar = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(x, height * 0.5, -1.6), scale: math.Vec3.new(0.7, height, 0.7) })?
+        world.set_mesh(pillar, box, steel)?
+    }
+    let pane = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(1.9, 0.9, 0.9), rotation: math.Quat.from_rotation_y(-0.5), scale: math.Vec3.new(1.6, 1.8, 0.06) })?
+    world.set_mesh(pane, box, glass)?
+    let ball = world.spawn(engine_ecs.Transform { translation: math.Vec3.new(0.0, 4.0, 0.0) })?
+    world.set_mesh(ball, sphere, red)?
+    physics.set_body(world, ball, engine_physics.Body { shape: engine_physics.Shape.Sphere { radius: engine_physics.Length(0.5) }, mass: engine_physics.Mass(1.0), restitution: engine_ecs.Share(0.7) })?
+
+    let lamp = world.spawn(engine_ecs.Transform { translation: lamp_place(0.0), scale: math.Vec3.splat(0.12) })?
+    world.set_mesh(lamp, sphere, light)?
+    world.set_lamp(lamp, engine_ecs.Lamp { color: math.Vec3.new(7.0, 3.6, 1.2), beam: .Point })?
+    world.set_particles(lamp, engine_ecs.Particles { count: 60, life: engine_ecs.Seconds(1.4), velocity: math.Vec3.new(0.0, 4.0, 0.0), scatter: engine_ecs.Reach(6.0), rise: -3.0, size: engine_ecs.Distance(0.02), color: math.Vec3.new(6.0, 2.6, 0.7), glows: true })?
+
+    let sounds = engine_audio.Mixer.new()
+    let boing = engine_audio.tone(.Sine, engine_audio.Pitch(190.0), engine_audio.Span(0.5))
+    boing.ring_out(engine_audio.Span(0.08))
+    let thud = sounds.add(move boing)
+    let keys = engine_core.Bindings { all: [
+        engine_core.Binding { action: Action.Jump, button: engine_core.Button.SPACE }
+        engine_core.Binding { action: Action.Jump, button: engine_core.Button.MOUSE_LEFT }
+        engine_core.Binding { action: Action.Jump, button: engine_core.Button.PAD_SOUTH }
+    ].to_vec() }
+    Game { stage: move stage, time: engine_core.GameLoop.start(60), world, physics, sounds: move sounds, thud, keys, ball, lamp, steps: 0 }
+}
+
+pub fn Game.destroy(move g: Game) needs { engine_render.Renderer } {
+    let Game { stage, .. } = move g
+    engine_render.Stage.destroy(move stage)
+}
+
+/// The lamp goes round the ball.
+priv fn lamp_place(seconds: f32) -> math.Vec3 { math.Vec3.new(2.4 * std.f32.sin(seconds * 0.7), 1.9, 1.2 + 1.4 * std.f32.cos(seconds * 0.7)) }
+
+/// Advances the game by one fixed step. Game rules go here.
+pub fn Game.step(mut g: Game) fails { engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let seconds = g.time.step_ns().to_f32() * 1.0e-9
+    g.time.input.begin_step()
+    g.world.begin_step()
+    g.steps += 1
+    g.world.set_transform(g.lamp, engine_ecs.Transform { translation: lamp_place(g.steps.to_f32() * seconds), scale: math.Vec3.splat(0.12) })?
+    if g.keys.pressed(g.time.input, .Jump) {
+        g.physics.push(g.ball, math.Vec3.new(0.0, 5.0, 0.0), g.world.transform(g.ball)?.translation)?
+        let _ = g.sounds.play(g.thud, engine_audio.Playing {})
+    }
+    g.physics.step(mut g.world, seconds)?
+}
+
+/// One picture. Returns false once the player has left.
+pub fn Game.frame(mut g: Game) -> bool needs { engine_render.Renderer, engine_core.Input, engine_audio.Speaker, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError } {
+    let .Some(frame) = g.time.next() else { return false }
+    for _ in 0..frame.steps { g.step()? }
+    g.sounds.pump()
+    g.stage.words.text(.BottomLeft, math.Vec2.new(3.0, 3.0), 2.6, math.Vec3.splat(0.9), "Space, a click or a tap: jump")
+    let _ = g.stage.draw(g.world, std.sys.Clock.now(), frame.alpha)?
+    engine_render.Renderer.present()
+    true
+}
+
+test "the ball lands on the floor, jumps when asked to, and the game frees everything" {
+    let screen = engine_render.Size { width: 64, height: 48 }
+    let jump = [engine_core.InputEvent.Down { button: engine_core.Button.SPACE }].to_vec()
+    let script: Vec<Vec<engine_core.InputEvent>> = []
+    for _ in 0..600 { script.push([]) }
+    script.push(move jump)
+    for _ in 0..20 { script.push([]) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, engine_core.Input.Script(script), engine_render.Renderer.Headless(screen, std.u64.MAX), engine_audio.Speaker.Silent } {
+        std.sys.Fs.make_dir_all(engine_render.SHADERS)?
+        for name in engine_render.SHADER_FILES { std.sys.Fs.write(std.path.join(engine_render.SHADERS, name), b"glsl")? }
+        std.sys.Fs.make_dir_all("engine_render/fonts")?
+        std.sys.Fs.write(engine_render.FONT, image.png_encode(image.Image { w: 1, h: 1, pixels: [255u8, 255u8, 255u8, 255u8] })?)?
+        std.sys.Clock.Test.set_step(std.time.millis(9))
+        play_through()?
+        assert engine_render.HeadlessStats.stats().live == 0
+    }
+}
+
+/// What `frame` shows when the player jumps in the 601st picture and leaves after the 621st.
+priv fn play_through() needs { engine_render.Renderer, engine_core.Input, engine_audio.Speaker, std.sys.Fs, std.sys.Clock } fails { engine_render.RenderError, engine_ecs.EcsError, engine_physics.PhysicsError, std.sys.IoError, std.Malformed } {
+    let g = Game.new()?
+    defer Game.destroy(move g)
+    for _ in 0..600 { assert g.frame()? }
+    assert (g.world.transform(g.ball)?.translation.y - 0.5).abs() < 0.02
+    for _ in 0..3 { assert g.frame()? }
+    assert g.sounds.playing() == 1
+    for _ in 0..18 { assert g.frame()? }
+    assert g.world.transform(g.ball)?.translation.y > 1.0
+    assert !g.frame()?
+}

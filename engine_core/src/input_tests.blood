@@ -184,3 +184,46 @@ test "the way to go is the keys and the stick together, and no faster along a di
     assert (both.length() - 1.0).abs() < 0.001 && both.x == both.y
     assert way([.Tilted { axis: .LeftX, to: -1.0 }]).x == -1.0
 }
+
+priv fn touched(finger: u64, x: f32, y: f32) -> InputEvent { InputEvent.Touched { finger, at: math.Vec2.new(x, y) } }
+priv fn dragged(finger: u64, x: f32, y: f32) -> InputEvent { InputEvent.Dragged { finger, at: math.Vec2.new(x, y) } }
+
+priv const SCREEN_LOW: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+priv const SCREEN_MIDDLE: math.Vec2 = math.Vec2 { x: 0.5, y: 0.0 }
+priv const SCREEN_HALF: math.Vec2 = math.Vec2 { x: 0.5, y: 1.0 }
+priv const SCREEN_HIGH: math.Vec2 = math.Vec2 { x: 1.0, y: 1.0 }
+
+test "fingers keep apart, and each belongs to where it came down" {
+    let c = Controls {}
+    assert take_events(mut c, [touched(7, 0.2, 0.5), touched(9, 0.8, 0.5)])
+    // The left one wanders into the right half, in two goes.
+    assert take_events(mut c, [dragged(7, 0.4, 0.5), dragged(7, 0.6, 0.5), dragged(8, 0.0, 0.0)])
+    assert c.touch_from(SCREEN_LOW, SCREEN_HALF) is .Some(left) && left.finger == 7 && left.at.x == 0.6 && (left.moved.x - 0.4).abs() < 0.0001
+    assert c.touch_from(SCREEN_MIDDLE, SCREEN_HIGH) is .Some(right) && right.finger == 9 && right.moved == math.Vec2 {}
+    assert take_events(mut c, [InputEvent.Lifted { finger: 7 }])
+    assert c.touch_from(SCREEN_LOW, SCREEN_HALF) is .None && c.touches.len() == 1
+    // How far it moved is for one frame.
+    assert take_events(mut c, [dragged(9, 0.9, 0.5)]) && take_events(mut c, [])
+    assert c.touches[0].moved == math.Vec2 {} && c.touches[0].at.x == 0.9
+    assert take_events(mut c, [InputEvent.Unfocused]) && c.touches.is_empty()
+}
+
+test "a tap is seen in exactly one step, even if the finger is gone already" {
+    let c = Controls {}
+    assert take_events(mut c, [touched(1, 0.8, 0.5), InputEvent.Lifted { finger: 1 }])
+    assert c.touches.is_empty() && !c.tapped(SCREEN_LOW, SCREEN_HIGH)
+    c.begin_step()
+    assert c.tapped(SCREEN_MIDDLE, SCREEN_HIGH) && !c.tapped(SCREEN_LOW, SCREEN_HALF)
+    c.begin_step()
+    assert !c.tapped(SCREEN_LOW, SCREEN_HIGH)
+}
+
+test "a finger is a stick that is as far to the side as it is up, and no longer than 1" {
+    let t = Touch { finger: 0, from: math.Vec2.new(0.2, 0.6), at: math.Vec2.new(0.25, 0.6) }
+    // A twentieth of a window twice as wide as high is a tenth of its height.
+    assert t.stick(0.2, 2.0).distance(math.Vec2.new(0.5, 0.0)) < 0.0001
+    t.at = math.Vec2.new(0.2, 0.5)
+    assert t.stick(0.2, 2.0).distance(math.Vec2.new(0.0, 0.5)) < 0.0001
+    t.at = math.Vec2.new(0.9, 0.0)
+    assert (t.stick(0.2, 2.0).length() - 1.0).abs() < 0.0001
+}

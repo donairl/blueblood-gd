@@ -1,0 +1,17 @@
+Package {
+    name: "web_starter"
+    caps: []
+    deps: [
+        Dep { name: "engine_audio" }
+        Dep { name: "engine_core" }
+        Dep { name: "engine_ecs" }
+        Dep { name: "engine_physics" }
+        Dep { name: "engine_render" }
+        Dep { name: "engine_web", allow_ffi: true }
+        Dep { name: "math", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["game_*"] }
+}

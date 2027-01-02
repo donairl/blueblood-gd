@@ -1,0 +1,28 @@
+namespace engine_web
+
+test "what the page tells of becomes what the game reads" {
+    let down = read_event(1.0, 44.0, 0.0, 0.0)
+    assert down == .Some(engine_core.InputEvent.Down { button: engine_core.Button.SPACE })
+    assert read_event(2.0, 513.0, 0.0, 0.0) == .Some(engine_core.InputEvent.Up { button: engine_core.Button.MOUSE_LEFT })
+    assert read_event(3.0, 2.0, -3.0, 0.0) == .Some(engine_core.InputEvent.Moved { by: math.Vec2.new(2.0, -3.0) })
+    assert read_event(4.0, -1.0, 0.0, 0.0) == .Some(engine_core.InputEvent.Scrolled { by: -1.0 })
+    assert read_event(5.0, 5.0, 0.5, 0.0) == .Some(engine_core.InputEvent.Tilted { axis: engine_core.Axis.RightTrigger, to: 0.5 })
+    assert read_event(6.0, 0.0, 0.0, 0.0) == .Some(engine_core.InputEvent.Unfocused)
+    assert read_event(7.0, 0.0, 0.0, 0.0) == .Some(engine_core.InputEvent.Quit)
+    let at = math.Vec2.new(0.25, 0.75)
+    assert read_event(8.0, 1.0, 0.25, 0.75) == .Some(engine_core.InputEvent.Touched { finger: 1, at })
+    assert read_event(9.0, 1.0, 0.25, 0.75) == .Some(engine_core.InputEvent.Dragged { finger: 1, at })
+    assert read_event(10.0, 1.0, 0.0, 0.0) == .Some(engine_core.InputEvent.Lifted { finger: 1 })
+    // Nothing that a page could get wrong may stop the game.
+    assert read_event(5.0, 6.0, 1.0, 0.0) == .None && read_event(5.0, -1.0, 1.0, 0.0) == .None
+    assert read_event(0.0, 0.0, 0.0, 0.0) == .None && read_event(99.0, 0.0, 0.0, 0.0) == .None
+}
+
+test "uniform blocks are as big as the shaders think" {
+    assert std.mem.size_of<engine_render.FrameParams>() == FRAME_BYTES.to_u64()
+    assert std.mem.size_of<engine_render.ObjectParams>() == OBJECT_BYTES.to_u64()
+    assert std.mem.size_of<engine_render.ShadowParams>() == SHADOW_BYTES.to_u64()
+    assert std.mem.size_of<engine_render.LampList>() == LAMP_BYTES.to_u64()
+    assert std.mem.size_of<engine_render.EnvironmentParams>() == ENVIRONMENT_BYTES.to_u64()
+    assert std.mem.size_of<engine_render.ParticleParams>() == PARTICLE_BYTES.to_u64()
+}

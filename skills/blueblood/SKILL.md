@@ -17,7 +17,8 @@ In a game that has the engine as a submodule, the paths below are inside that su
    collisions, a button on the screen, wind and water in shaders, many plants from a few meshes), `demos/cloth` (a
    few flags, curtains and a blanket, with light that comes through the cloth in `fabric.frag`), `demos/robot` (a
    model on bones that walks, made in Bloodshot and put on its bones by a script, lamps and sparks that follow its
-   bones, a camera that films it). To start a game, follow `docs/new-project.md`.
+   bones, a camera that films it). To start a game, follow `docs/new-project.md`, or
+   `docs/web.md` and `demos/web_starter` for one in a browser.
 2. Look names up instead of guessing:
    - `blood show engine_physics.Body --sig` for anything in the workspace, `blood map --sig engine_ecs` for a
      whole package
@@ -52,14 +53,19 @@ runs one package's tests.
 | `engine_physics` | `Physics`, `Body`, `Shape`, joints, events, ray casts, `Cloth` | `engine_ecs` |
 | `engine_audio` | `Sound`, `Mixer`, the `Speaker` service | `math` |
 | `engine_render` | `Stage`, `Assets`, `Material`, `Words`, meshes, GLSL in `shaders/` | no OpenGL calls |
-| `engine_platform` | SDL3 (window, `Speakers`, gamepads) and OpenGL | the only package with `ffi` |
+| `engine_platform` | SDL3 (window, `Speakers`, gamepads) and OpenGL | `ffi` |
+| `engine_web` | The same for browsers: `Web`, `WebSpeakers`, `WebClock`, and JavaScript in `page/` | `ffi` |
 
-Keep foreign calls in `engine_platform`. Something new that the GPU has to do is a function of the `Renderer`
-service in `engine_render/src/render.blood`, and it needs both backends: `engine_platform/src/desktop.blood`
-and the headless one in `engine_render/src/headless.blood`.
+Keep foreign calls in `engine_platform` and `engine_web`. Something new that the GPU has to do is a function of the `Renderer`
+service in `engine_render/src/render.blood`, and it needs all three backends: `engine_platform/src/desktop.blood`,
+the headless one in `engine_render/src/headless.blood`, and `engine_web/src/web.blood` with what it asks of
+`engine_web/page/blueblood.js`.
 
 If you change a struct that a shader reads, such as `FrameParams`, change its GLSL block in
-`engine_render/shaders`, its `..._BYTES` in `engine_platform/src/gl.blood` and its size test together.
+`engine_render/shaders`, its `..._BYTES` in `engine_platform/src/gl.blood`, `engine_web/src/web.blood` and
+`BLOCK_BYTES` in `engine_web/page/blueblood.js`, and its size test together.
+
+Shaders serve browsers too: after touching one, run `node --test engine_web/page/`. `docs/web.md` says what to avoid.
 
 ## Recipes
 
@@ -254,6 +260,10 @@ a different small `after`, or sixty of them a second hum. In tests provide `engi
 A gamepad needs no setting up: bind `engine_core.Button.PAD_SOUTH` and the like to actions as keys are, read
 sticks with `input.stick(.Left)` (x to the right, y away from the player, never longer than 1), or both at once
 with `bindings.way(input, .Left, .Right, .Back, .Ahead, .Left)`. Triggers are buttons too: `PAD_RIGHT_TRIGGER`.
+
+The first finger on a touch screen is `MOUSE_LEFT` and the cursor too. For more fingers, `input.touch_from(low, high)`
+is the one that came down in that part of the window, `touch.stick(reach, aspect)` makes it a stick, and
+`input.tapped(low, high)` is a button on the screen, for one step. `docs/web.md` has an example.
 
 A screenshot of a world that stands still: draw `engine_render.SETTLED` pictures before `capture_png`, as the
 demos do with `--shot`. Surfaces gather what shades them over several pictures, and the first few are grainy.

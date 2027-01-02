@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blueblood</title>
+<style>
+    html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #said { position: fixed; inset: 0; display: grid; place-items: center; padding: 2rem; pointer-events: none;
+            font: 1rem/1.5 system-ui, sans-serif; color: #cfd6e4; white-space: pre-wrap; }
+    #said:empty { display: none; }
+</style>
+<canvas id="game"></canvas>
+<div id="said" role="status">Loading …</div>
+<script type="module">
+    import { start } from "./blueblood.js";
+    const said = document.getElementById("said");
+    let reported = "";
+    const broke = (error) => { said.textContent = reported || error.message; console.error(error); };
+    try {
+        const files = await (await fetch("files.json")).json();
+        await start({
+            canvas: document.getElementById("game"),
+            wasm: "game.wasm",
+            files,
+            say: (text) => { reported = text; },
+            ended: (error) => {
+                if (error || reported) broke(error ?? new Error(reported));
+                else said.textContent = "The end. Reload the page to play again.";
+            },
+        });
+        said.textContent = "";
+    } catch (error) {
+        broke(error);
+    }
+</script>
+</html>

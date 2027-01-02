@@ -31,9 +31,10 @@ and opens its window with SDL3.
 - **Game loop**: fixed simulation steps, with drawing interpolated between them, so the simulation does
   not depend on the frame rate. Pictures come no more often than the screen shows them, also where vsync
   does not work.
-- **Input**: keyboard, mouse and gamepads, through named actions whose buttons can be changed. Every press
+- **Input**: keyboard, mouse, touch and gamepads, through named actions whose buttons can be changed. Every press
   counts exactly once at any frame rate, and the mouse can be locked to turn a camera. Sticks have a dead
-  middle, and triggers count as buttons too.
+  middle, and triggers count as buttons too. Several fingers are told apart, any of them can be a stick, and the
+  first is a mouse as well.
 - **Sound**: many sounds at once, each with its volume, side and speed, looping or not, and softer and to one
   side when it has a place in the world. Sounds are WAV files, or made in code from waves and noise.
 - **Text**: words and plain panels over the picture, fastened to a corner, an edge or the middle of the window,
@@ -52,7 +53,8 @@ and opens its window with SDL3.
 
 ## Requirements
 
-- Linux on x86-64. Other systems are not set up: only Linux has link settings.
+- Linux on x86-64. Other systems are not set up: only Linux has link settings. Games can also be built for
+  [browsers](docs/web.md), which takes `wasm-ld` and Python.
 - Blood 0.0.29, the version `workspace.blood` pins, and Clang 16 or newer, which Blood needs
 - SDL3 and libOpenGL (part of GLVND), with their development files
 - A graphics driver with OpenGL 4.5
@@ -75,6 +77,12 @@ blood run --release marbles.main   # any of them, optimised
 ```
 
 Press Esc or close the window to quit.
+
+A game can run in a browser as well, with WebGL2: see [docs/web.md](docs/web.md).
+
+```sh
+python3 engine_web/build.py web_starter build/web --serve   # then open http://localhost:8000
+```
 
 In the temple demo a camera glides round the clearing until you click the button at the bottom, which
 changes between it and walking:
@@ -153,15 +161,16 @@ Python script without dependencies:
 | `engine_audio` | Sounds and the mixer that plays them together, without any calls to the system |
 | `engine_render` | Meshes, materials, textures, shaders, text and the drawing passes, without any OpenGL calls |
 | `engine_platform` | The SDL3 window, speakers and gamepads, and the OpenGL 4.5 backend |
+| `engine_web` | The same for a browser: WebGL2, WebAudio, and a page to show it in |
 | `demos/*` | Programs that use the engine |
 
 A few rules hold throughout:
 
-- **All foreign and unsafe code is in `engine_platform`.** The other engine packages are plain checked
+- **All foreign and unsafe code is in `engine_platform` and `engine_web`.** The other engine packages are plain checked
   Blood.
 - **GPU objects are linear types**, so the compiler refuses code that forgets to free one.
 - **The renderer and input are services.** `engine_render` says what it needs, and the program provides
-  either the real backend or a headless one for tests.
+  the desktop, the browser or a headless backend for tests.
 - **Limits are in the types.** A field of view or a step rate outside its range is not a valid value.
 
 ## Test
@@ -171,6 +180,8 @@ blood check
 blood lint
 blood test
 ```
+
+`node --test engine_web/page/` checks that browsers would take every shader; it needs `glslangValidator`.
 
 The tests need no window or GPU. Many of them generate random input; to try more of it, natively and
 fast:
