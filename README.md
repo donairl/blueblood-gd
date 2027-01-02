@@ -51,6 +51,8 @@ and opens its window with SDL3.
 
 ![The cloth demo: a red and white flag, a pirates' flag, silk curtains and a batik blanket over a golden ball, on a terrace by the sea at sunset](docs/cloth.png)
 
+What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Requirements
 
 - Linux on x86-64. Other systems are not set up: only Linux has link settings. Games can also be built for
